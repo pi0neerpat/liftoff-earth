@@ -1,0 +1,39 @@
+# Unity generated
+src/GoogleEarthViewer/[Ll]ibrary/
+src/GoogleEarthViewer/[Tt]emp/
+src/GoogleEarthViewer/[Oo]bj/
+src/GoogleEarthViewer/[Bb]uild/
+src/GoogleEarthViewer/[Bb]uilds/
+src/GoogleEarthViewer/[Ll]ogs/
+src/GoogleEarthViewer/UserSettings/
+src/GoogleEarthViewer/MemoryCaptures/
+src/GoogleEarthViewer/autotest/
+src/GoogleEarthViewer/build.log
+src/GoogleEarthViewer/*.csproj
+src/GoogleEarthViewer/*.sln
+src/GoogleEarthViewer/*.user
+# Windows directory junction made by tools/setup_viewer_links.ps1 (recreate it; see README). Its .meta file IS tracked.
+src/GoogleEarthViewer/Assets/Shared
+# .NET / IDE
+bin/
+obj/
+.vs/
+*.suo
+*.user
+# Python
+tools/.venv/
+__pycache__/
+# Outputs and packages
+/Build/
+out/
+dist/
+# Secrets / personal config
+*.pem
+*.key
+.env
+viewer.json
+*.apk
+*.log
+
+# macOS
+.DS_Store

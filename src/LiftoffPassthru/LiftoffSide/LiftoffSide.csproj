@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>LiftoffPassthru.Liftoff</AssemblyName>
+    <RootNamespace>LiftoffPassthru</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <DebugType>none</DebugType>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <!-- VirtualBox share V: = the host's Liftoff install -->
+    <LiftoffDir Condition="'$(LiftoffDir)' == ''">V:\</LiftoffDir>
+    <!-- Mac shell paths such as "$GAME_ROOT" usually lack a trailing slash. A -p: value cannot be reassigned, so normalize a copy. -->
+    <LiftoffRoot>$([MSBuild]::EnsureTrailingSlash('$(LiftoffDir)'))</LiftoffRoot>
+    <LiftoffManagedDir Condition="'$(LiftoffManagedDir)' == ''">$(LiftoffRoot)Liftoff_Data/Managed</LiftoffManagedDir>
+    <Managed Condition="'$(Managed)' == ''">$(LiftoffManagedDir)/</Managed>
+    <LiftoffBepInExDir Condition="'$(LiftoffBepInExDir)' == ''">$(LiftoffRoot)BepInEx</LiftoffBepInExDir>
+    <LiftoffDeployDir Condition="'$(LiftoffDeployDir)' == ''">$(LiftoffBepInExDir)/plugins/LiftoffPassthru</LiftoffDeployDir>
+    <!-- Preserve historical Windows deployment; other hosts must request it explicitly. -->
+    <DeployLiftoff Condition="'$(DeployLiftoff)' == '' and '$(OS)' == 'Windows_NT'">true</DeployLiftoff>
+    <DeployLiftoff Condition="'$(DeployLiftoff)' == ''">false</DeployLiftoff>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+  </ItemGroup>
+  <!-- Liftoff's own assemblies, read from the user's install at compile time; never copied. -->
+  <ItemGroup>
+    <GameDll Include="$(LiftoffBepInExDir)/core/BepInEx.dll;$(LiftoffBepInExDir)/core/0Harmony.dll;$(Managed)Assembly-CSharp.dll;$(Managed)Rewired_Core.dll;$(Managed)UnityEngine.dll;$(Managed)UnityEngine.CoreModule.dll;$(Managed)UnityEngine.PhysicsModule.dll;$(Managed)UnityEngine.TerrainModule.dll;$(Managed)UnityEngine.TerrainPhysicsModule.dll;$(Managed)UnityEngine.ImageConversionModule.dll;$(Managed)UnityEngine.AudioModule.dll" />
+    <Reference Include="@(GameDll->'%(FullPath)')" Private="false" />
+  </ItemGroup>
+  <Target Name="DeployToLiftoff" AfterTargets="Build" Condition="'$(DeployLiftoff)' == 'true' and Exists('$(LiftoffBepInExDir)')">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(LiftoffDeployDir)" ContinueOnError="WarnAndContinue" Retries="0" />
+    <Message Importance="high" Text="Deployed $(TargetFileName) to $(LiftoffDeployDir)" />
+  </Target>
+</Project>
