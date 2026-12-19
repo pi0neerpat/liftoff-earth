@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en" data-theme="horizon">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Liftoff Earth · Design System &amp; Menu Board</title>
+  <link rel="icon" href="../assets/icons/icon-orbital-quad.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@900&amp;family=Chakra+Petch:ital,wght@1,700&amp;family=Fredoka:wght@700&amp;family=Orbitron:wght@900&amp;display=swap">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="components.css">
+  <link rel="stylesheet" href="race-builder.css">
+  <script defer src="race-builder-3d.js"></script>
+  <script defer src="race-builder.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <svg class="svg-defs" aria-hidden="true" focusable="false" width="0" height="0">
+    <defs>
+      <linearGradient id="orbital-horizon-bloom" x1="0%" y1="50%" x2="100%" y2="50%">
+        <stop offset="0%" stop-color="#38bdf8" stop-opacity="0"/>
+        <stop offset="18%" stop-color="#38bdf8" stop-opacity=".85"/>
+        <stop offset="46%" stop-color="#8eeaff" stop-opacity=".95"/>
+        <stop offset="62%" stop-color="#ffbe73" stop-opacity=".95"/>
+        <stop offset="84%" stop-color="#f97316" stop-opacity=".85"/>
+        <stop offset="100%" stop-color="#e56a38" stop-opacity="0"/>
+      </linearGradient>
+      <linearGradient id="orbital-horizon-rim" x1="0%" y1="50%" x2="100%" y2="50%">
+        <stop offset="0%" stop-color="#38bdf8" stop-opacity="0"/>
+        <stop offset="11%" stop-color="#4cc9f8" stop-opacity=".92"/>
+        <stop offset="34%" stop-color="#8aeaff" stop-opacity="1"/>
+        <stop offset="52%" stop-color="#f2fcff" stop-opacity="1"/>
+        <stop offset="68%" stop-color="#ffc678" stop-opacity="1"/>
+        <stop offset="89%" stop-color="#f97316" stop-opacity=".92"/>
+        <stop offset="100%" stop-color="#e56a38" stop-opacity="0"/>
+      </linearGradient>
+      <linearGradient id="orbital-horizon-core" x1="0%" y1="50%" x2="100%" y2="50%">
+        <stop offset="0%" stop-color="#9beeff" stop-opacity="0"/>
+        <stop offset="22%" stop-color="#e0f9ff" stop-opacity=".88"/>
+        <stop offset="50%" stop-color="#ffffff" stop-opacity="1"/>
+        <stop offset="76%" stop-color="#ffe4b8" stop-opacity=".92"/>
+        <stop offset="100%" stop-color="#ff9b42" stop-opacity="0"/>
+      </linearGradient>
+      <filter id="orbital-glow-wide" x="-25%" y="-140%" width="150%" height="380%">
+        <feGaussianBlur stdDeviation="3.4"/>
+      </filter>
+      <filter id="orbital-glow-soft" x="-20%" y="-100%" width="140%" height="300%">
+        <feGaussianBlur stdDeviation="1.15" result="blur"/>
+        <feMerge>
+          <feMergeNode in="blur"/>
+          <feMergeNode in="SourceGraphic"/>
+        </feMerge>
+      </filter>
+    </defs>
+  </svg>
+  <header class="board-header">
+    <div class="masthead">
+      <a class="identity" href="#brand"><span data-brand-header>Liftoff Earth</span><small>Design System &amp; Menu Board</small></a>
+      <span class="model badge">GPT-6.3-Astra (Codex CLI)</span>
+      <button type="button" class="button primary" data-action="launch-onboarding">Launch Onboarding <span aria-hidden="true">↗</span></button>
+    </div>
+    <div class="board-controls">
+      <nav aria-label="Board sections">
+        <a href="#menus">Interactive Menus</a><a href="#brand">Brand &amp; Storefronts</a><a href="#onboarding">Onboarding Flow</a><a href="#system">Base Template &amp; Components</a><a href="#icons">Icon Options</a>
+      </nav>
+      <div id="theme-controls" class="theme-controls" aria-label="Board style"></div>
+    </div>
+  </header>
+  <main>
+    <section id="brand" aria-labelledby="brand-title">
+      <div class="section-heading">
+        <div><h1 id="brand-title">Brand &amp; Storefronts</h1><p>Choose a wordmark to preview it across the storefront concepts and the Viewer menus.</p></div>
+      </div>
+      <div class="brand-options" id="brand-options" role="group" aria-label="Brand mark"></div>
+      <div class="brand-controls">
+        <div id="brand-lockup"></div>
+        <div id="brand-view"></div>
+      </div>
+      <div id="brand-previews"></div>
+    </section>
+    <section id="menus" aria-labelledby="menus-title">
+      <div class="section-heading">
+        <div><h2 id="menus-title">Interactive Menus</h2><p>Explore the Liftoff Earth Viewer from launch to landing.</p></div>
+        <div class="segmented" id="screens" aria-label="Viewer screen">
+          <button type="button" data-screen="home">Home</button>
+          <button type="button" data-screen="preview">Place Preview</button>
+          <button type="button" data-screen="pause">Pause</button>
+          <button type="button" data-screen="race">Race Builder</button>
+        </div>
+      </div>
+      <div id="menu-content" class="console"></div>
+    </section>
+    <section id="onboarding" aria-labelledby="onboarding-title">
+      <div class="section-heading"><div><h2 id="onboarding-title">Onboarding Flow</h2><p>Set up the Viewer for your first offline Free Flight.</p></div></div>
+      <div id="onboarding-content" class="panel walkthrough"></div>
+    </section>
+    <section id="system" aria-labelledby="system-title">
+      <div class="section-heading"><div><h2 id="system-title">Base Template &amp; Components</h2><p>Inspect the active material and try the controls it shapes.</p></div></div>
+      <div class="system-grid">
+        <article class="panel library"><h3>Design Tokens Inspector</h3><div id="tokens-inspector"></div></article>
+        <article class="panel library">
+          <h3>Base Template Blueprint</h3>
+          <div class="blueprint" aria-label="Viewer layout blueprint">
+            <div class="soft">Top Bar</div><div class="soft">Primary Panel</div><div class="well">Viewport Stage</div><div class="soft">Drawer / Inspector</div><div class="soft">Shortcut Footer</div>
+          </div>
+        </article>
+      </div>
+      <article class="panel library catalog">
+        <h3>Interactive Component Catalog</h3>
+        <div class="catalog-grid">
+          <div><h4>Buttons</h4><div class="row"><button type="button" class="button primary" data-action="catalog-toast">Primary</button><button type="button" class="button" data-action="catalog-toast">Secondary</button><button type="button" class="button" disabled>Disabled</button></div></div>
+          <div><h4>Segmented Controls</h4><div class="segmented" id="catalog-segments" aria-label="Example detail level"></div></div>
+          <div><h4>Toggles &amp; Sliders</h4><label class="toggle-line">Tile cache <input type="checkbox" role="switch" class="toggle" checked></label><label>Detail <output id="catalog-value">65%</output><input aria-label="Example detail slider" type="range" value="65" data-input="catalog-range"></label></div>
+          <div><h4>Inputs &amp; Validation</h4><label>Place name<input type="text" placeholder="e.g. Portofino" data-input="catalog-validation" aria-describedby="catalog-validation"></label><small id="catalog-validation" aria-live="polite">Enter at least 3 characters.</small></div>
+          <div><h4>Badges &amp; Keyboard Hints</h4><div class="row"><span class="badge good">Linked</span><span class="badge">Live Stream</span><kbd>Esc</kbd><kbd>Space</kbd></div></div>
+          <div><h4>Place Card</h4><button type="button" class="button catalog-place" data-action="catalog-place"><strong>Portofino</strong><small>Italy · 44.3030, 9.2090</small><span class="badge">Cached 286 MB</span></button></div>
+          <div><h4>Banners &amp; Toasts</h4><p class="banner">Free Flight is ready.</p><button type="button" class="button" data-action="catalog-toast">Show toast</button></div>
+          <div><h4>Dialog</h4><button type="button" class="button" data-action="catalog-dialog">Try confirmation</button></div>
+        </div>
+      </article>
+    </section>
+    <section id="icons" aria-labelledby="icons-title">
+      <div class="section-heading"><div><h2 id="icons-title">Icon Options</h2><p>Compare alternate emblems at app and system sizes.</p></div></div>
+      <div id="icon-options" class="icon-options"></div>
+      <div class="icon-contexts">
+        <article class="panel context"><h3>macOS Dock / App Tile</h3><div class="dock"><img data-active-icon src="../assets/icons/icon-orbital-quad.png" width="128" height="128" alt=""></div></article>
+        <article class="panel context"><h3>App Header Lockup</h3><div class="soft lockup"><img data-active-icon src="../assets/icons/icon-orbital-quad.png" width="32" height="32" alt=""><strong>Liftoff Earth</strong></div></article>
+        <article class="panel context"><h3>Splash / Launch Card</h3><div class="splash well"><img data-active-icon src="../assets/icons/icon-orbital-quad.png" width="64" height="64" alt=""><strong>Liftoff Earth</strong><span class="loading" aria-hidden="true"></span></div></article>
+        <article class="panel context"><h3>Favicon &amp; Tray Sizes</h3><div class="row sizes"><div><img data-active-icon src="../assets/icons/icon-orbital-quad.png" width="32" height="32" alt=""><small>32 px</small></div><div><img data-active-icon src="../assets/icons/icon-orbital-quad.png" width="16" height="16" alt=""><small>16 px</small></div></div></article>
+      </div>
+    </section>
+  </main>
+  <dialog id="modal" aria-labelledby="modal-title"><div id="modal-body"></div></dialog>
+  <div id="notice" class="notice" role="status" aria-live="polite"></div>
+</body>
+</html>

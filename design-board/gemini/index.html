@@ -1,0 +1,953 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="stratosphere">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Liftoff Earth — Design System &amp; Menu Board (Gemini)</title>
+  <link id="dynamic-favicon" rel="icon" type="image/png" href="../assets/icons/icon-orbital-quad.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="tokens.css" />
+  <link rel="stylesheet" href="components.css" />
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <!-- ======================================================================
+       Persistent Design Board Header & Live 3-Theme Switcher
+       ====================================================================== -->
+  <header class="board-header">
+    <div class="board-header-inner">
+      <div class="board-brand">
+        <img class="brand-icon js-app-icon" src="../assets/icons/icon-orbital-quad.png" alt="Liftoff Earth icon" />
+        <div class="brand-titles">
+          <div class="brand-title-row">
+            <span class="brand-name">Liftoff Earth</span>
+            <span class="agent-badge">Gemini (Antigravity)</span>
+          </div>
+          <span class="brand-sub">Design System &amp; Menu Board</span>
+        </div>
+      </div>
+
+      <div class="theme-switcher" role="group" aria-label="Switch visual theme">
+        <button type="button" class="theme-pill is-active" data-set-theme="stratosphere" aria-pressed="true">
+          <span class="theme-dot dot-stratosphere"></span>
+          <span>Stratosphere Slate</span>
+        </button>
+        <button type="button" class="theme-pill" data-set-theme="ember" aria-pressed="false">
+          <span class="theme-dot dot-ember"></span>
+          <span>Tarmac Ember</span>
+        </button>
+        <button type="button" class="theme-pill" data-set-theme="aurora" aria-pressed="false">
+          <span class="theme-dot dot-aurora"></span>
+          <span>Aurora Obsidian</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="board-nav-bar" aria-label="Board sections">
+    <div class="nav-tabs" role="tablist">
+      <button type="button" class="nav-tab is-active" role="tab" aria-selected="true" data-section="menus">Interactive Menus</button>
+      <button type="button" class="nav-tab" role="tab" aria-selected="false" data-section="onboarding">Onboarding Flow</button>
+      <button type="button" class="nav-tab" role="tab" aria-selected="false" data-section="system">Base Template &amp; Components</button>
+      <button type="button" class="nav-tab" role="tab" aria-selected="false" data-section="icons">Icon Options</button>
+    </div>
+    <button type="button" class="btn btn-primary btn-sm" id="btn-launch-onboarding">Launch Onboarding</button>
+  </nav>
+
+  <main class="board-main">
+    <!-- ====================================================================
+         SECTION 1: Interactive Redesigned App Menus
+         ==================================================================== -->
+    <section id="section-menus" class="board-section is-active" aria-label="Interactive App Menus">
+      <div class="section-intro">
+        <div>
+          <h2>Interactive App Menus</h2>
+          <p>Click through all four Liftoff Earth screens. Every place card, launch pin, sky slider, race gate, and setting responds live in the current dark neumorphic theme.</p>
+        </div>
+        <div class="segmented" role="tablist" aria-label="App screen switcher">
+          <button type="button" class="seg-btn is-active" data-screen="home">Home</button>
+          <button type="button" class="seg-btn" data-screen="preview">Place Preview</button>
+          <button type="button" class="seg-btn" data-screen="pause">In-Flight Pause</button>
+          <button type="button" class="seg-btn" data-screen="race">Race Builder</button>
+        </div>
+      </div>
+
+      <div class="app-viewport-shell">
+        <!-- ================= SCREEN 1: HOME SCREEN ================= -->
+        <div id="screen-home" class="app-screen is-active">
+          <div class="home-stage">
+            <div class="earth-backdrop" aria-hidden="true">
+              <div class="starfield"></div>
+              <div class="globe-wrap">
+                <div class="globe-halo"></div>
+                <div class="globe-sphere"></div>
+              </div>
+              <div class="nasa-credit">Earth imagery: NASA Visible Earth</div>
+            </div>
+
+            <div class="app-topbar">
+              <div class="app-topbar-left">
+                <img class="brand-icon js-app-icon" src="../assets/icons/icon-orbital-quad.png" alt="Liftoff Earth" />
+                <span class="app-topbar-title">Liftoff Earth</span>
+                <span class="badge badge-accent" id="home-active-theme-badge">Stratosphere Slate</span>
+              </div>
+              <div class="catalog-row">
+                <button type="button" class="btn btn-ghost btn-sm" id="home-open-onboarding">Setup guide</button>
+                <button type="button" class="btn btn-sm" id="home-quit-btn">Quit</button>
+              </div>
+            </div>
+
+            <div class="home-body">
+              <!-- Left Column: Sort, Add Place, Scrollable Place Cards -->
+              <div class="home-col-left">
+                <div class="home-panel places-panel">
+                  <div class="places-toolbar">
+                    <div class="segmented segmented-full" role="group" aria-label="Sort places">
+                      <button type="button" class="seg-btn is-active" data-sort="favorites">Favorites</button>
+                      <button type="button" class="seg-btn" data-sort="recent">Recent</button>
+                      <button type="button" class="seg-btn" data-sort="az">A-Z</button>
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-open-add-place">+ Add place</button>
+                  <div class="places-list" id="home-places-list" aria-label="Saved flight locations"></div>
+                </div>
+              </div>
+
+              <!-- Center Backdrop Focal Readout -->
+              <div class="home-col-center">
+                <div class="globe-pin-pill">
+                  <span class="pulse-dot"></span>
+                  <span id="globe-focus-label">Portofino, Italy</span>
+                  <span class="mono" id="globe-focus-coords">44.3030, 9.2090</span>
+                </div>
+              </div>
+
+              <!-- Right Column: Selected Place Preview + Collapsible Settings -->
+              <div class="home-col-right">
+                <div class="home-panel selected-preview-card" id="home-selected-card">
+                  <!-- Populated dynamically by app.js -->
+                </div>
+
+                <div class="home-panel">
+                  <button type="button" class="settings-trigger" id="settings-toggle-btn" aria-expanded="true">
+                    <span>Settings</span>
+                    <span id="settings-chevron">▾</span>
+                  </button>
+                  <div class="settings-body" id="settings-body">
+                    <div>
+                      <span class="field-label">Tile detail</span>
+                      <div class="segmented segmented-full" role="group" aria-label="Tile detail level">
+                        <button type="button" class="seg-btn" data-detail="slow">Slow</button>
+                        <button type="button" class="seg-btn is-active" data-detail="balanced">Balanced</button>
+                        <button type="button" class="seg-btn" data-detail="high">High detail</button>
+                      </div>
+                    </div>
+
+                    <div class="toggle-row">
+                      <div class="toggle-label">
+                        <span>Tile cache</span>
+                        <small id="cache-disk-summary">1.41 GB stored locally</small>
+                      </div>
+                      <button type="button" class="neu-switch" id="toggle-tile-cache" role="switch" aria-checked="true" aria-label="Enable tile cache"></button>
+                    </div>
+
+                    <button type="button" class="btn btn-sm" id="btn-open-cache-folder">Open Cache Folder</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="app-footer-hints">
+              <div class="hint-group">
+                <span class="hint-item"><kbd class="kbd">↑</kbd><kbd class="kbd">↓</kbd> Choose</span>
+                <span class="hint-item"><kbd class="kbd">Enter</kbd> Fly</span>
+                <span class="hint-item">Click place to preview</span>
+              </div>
+              <span class="mono" id="home-footer-count">7 locations</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- ================= SCREEN 2: PLACE PREVIEW & LAUNCH PIN ================= -->
+        <div id="screen-preview" class="app-screen">
+          <div class="app-topbar">
+            <div class="app-topbar-left">
+              <button type="button" class="btn btn-sm" id="preview-back-btn">← Back</button>
+              <div>
+                <div class="app-topbar-title" id="preview-place-name">Portofino</div>
+                <div class="mono" style="font-size:11.5px;color:var(--text-secondary);" id="preview-place-coords">44.3030, 9.2090</div>
+              </div>
+              <span class="badge badge-cached" id="preview-cache-badge">Cached 286 MB</span>
+            </div>
+            <button type="button" class="btn btn-sm" id="preview-open-builder">Race Builder</button>
+          </div>
+
+          <div class="preview-layout">
+            <div class="launch-map-panel">
+              <div class="map-controls-bar">
+                <div class="segmented" role="group" aria-label="Map layer mode">
+                  <button type="button" class="seg-btn is-active" data-map-mode="satellite">Satellite</button>
+                  <button type="button" class="seg-btn" data-map-mode="map">Map</button>
+                </div>
+                <div class="catalog-row">
+                  <span class="mono" style="font-size:12px;color:var(--text-secondary);" id="map-zoom-label">Zoom 1.0x</span>
+                  <button type="button" class="btn btn-sm btn-icon" id="map-zoom-out" aria-label="Zoom out">−</button>
+                  <button type="button" class="btn btn-sm btn-icon" id="map-zoom-in" aria-label="Zoom in">+</button>
+                  <button type="button" class="btn btn-sm" id="map-reset-pin">Reset pin</button>
+                </div>
+              </div>
+
+              <div class="map-stage" id="launch-map-stage" tabindex="0" aria-label="6 km by 6 km launch zone map. Click to place launch pin.">
+                <div class="map-surface mode-satellite" id="launch-map-surface"></div>
+                <div class="launch-zone-grid">
+                  <span class="zone-label">6 km × 6 km launch zone</span>
+                </div>
+                <div class="center-anchor" title="Default place center"></div>
+                <svg class="pin-vector-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+                  <line id="pin-vector-line" x1="50" y1="50" x2="50" y2="50" stroke="var(--accent-1)" stroke-width="0.6" stroke-dasharray="1.8 1.4" opacity="0.85"></line>
+                </svg>
+                <div class="launch-pin" id="launch-pin-marker">
+                  <div class="pin-head"></div>
+                </div>
+              </div>
+
+              <div class="map-readout-bar">
+                <div>
+                  <span style="font-size:11.5px;color:var(--text-muted);display:block;">Launch offset</span>
+                  <strong class="mono" id="launch-offset-readout">0.0 km Center</strong>
+                </div>
+                <div>
+                  <span style="font-size:11.5px;color:var(--text-muted);display:block;">Pin coordinates</span>
+                  <strong class="mono" id="launch-pin-coords">44.3030, 9.2090</strong>
+                </div>
+                <span style="font-size:12px;color:var(--text-secondary);">Click anywhere inside the grid to move spawn</span>
+              </div>
+            </div>
+
+            <aside class="neu-panel" style="padding:16px;display:flex;flex-direction:column;gap:14px;">
+              <div>
+                <h3 style="margin:0 0 4px;font-size:15px;">Ready for launch</h3>
+                <p style="margin:0;font-size:12.5px;color:var(--text-secondary);" id="preview-place-note">3D Tiles collision mesh streams automatically to Liftoff when you enter flight.</p>
+              </div>
+              <button type="button" class="btn btn-primary btn-lg" id="preview-fly-now">Fly now</button>
+
+              <div style="border-top:1px solid var(--border-subtle);padding-top:12px;display:flex;flex-direction:column;gap:10px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;">
+                  <strong style="font-size:13.5px;">Built Races</strong>
+                  <span class="badge" id="preview-races-count">2 courses</span>
+                </div>
+                <div class="race-list" id="preview-races-list"></div>
+              </div>
+            </aside>
+          </div>
+        </div>
+
+        <!-- ================= SCREEN 3: IN-FLIGHT PAUSE & ENVIRONMENT ================= -->
+        <div id="screen-pause" class="app-screen">
+          <div class="flight-viewport" id="flight-viewport">
+            <div class="flight-sky" id="flight-sky"></div>
+            <div class="flight-celestial" id="flight-celestial"></div>
+            <div class="flight-clouds" id="flight-clouds"></div>
+
+            <!-- Stylized mountain & coastal ridge silhouette -->
+            <svg class="flight-terrain" viewBox="0 0 1200 320" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M0,210 L140,145 L280,185 L430,96 L590,175 L760,82 L940,152 L1100,114 L1200,146 L1200,320 L0,320 Z" fill="rgba(12, 18, 29, 0.72)"></path>
+              <path d="M0,255 L190,190 L370,225 L540,164 L740,224 L950,178 L1200,216 L1200,320 L0,320 Z" fill="rgba(7, 11, 19, 0.92)"></path>
+            </svg>
+
+            <div class="flight-fog" id="flight-fog"></div>
+            <div class="flight-headlight" id="flight-headlight" style="opacity:0;"></div>
+            <div class="flight-props" id="flight-props">
+              <div class="prop-arc left"></div>
+              <div class="prop-arc right"></div>
+            </div>
+
+            <!-- Top-left FPS & Perf Overlays -->
+            <div class="flight-hud-top">
+              <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-start;">
+                <div class="fps-pill" id="hud-fps-pill">
+                  <span class="pulse-dot" style="background:var(--status-success);box-shadow:0 0 8px var(--status-success);"></span>
+                  <span id="hud-fps-text">58 FPS · 1% 49 · 17.2ms</span>
+                </div>
+                <div class="perf-overlay-card" id="hud-perf-card" style="display:none;">
+                  <span>3D Tiles loaded</span><strong>148 / 256 MB</strong>
+                  <span>Collision tris</span><strong>42,810</strong>
+                  <span>Liftoff UDP link</span><strong style="color:var(--status-success);">1.4 ms</strong>
+                  <span>Detail profile</span><strong id="perf-detail-readout">Balanced</strong>
+                </div>
+              </div>
+              <div class="badge" id="flight-env-summary" style="background:rgba(10,14,22,0.74);color:var(--text-primary);">Golden · 18:15 · Partly Cloudy</div>
+            </div>
+
+            <!-- Main Layer: Left Pause Drawer + Bottom-Right Shortcut Reference -->
+            <div class="flight-main-layer">
+              <div class="pause-drawer">
+                <div class="pause-head">
+                  <h3>Paused</h3>
+                  <span class="badge badge-accent" id="pause-active-location">Portofino</span>
+                </div>
+
+                <div class="pause-action-row">
+                  <button type="button" class="btn btn-primary btn-sm" id="pause-resume-btn">Resume</button>
+                  <button type="button" class="btn btn-sm" id="pause-reset-btn">Reset Drone</button>
+                  <button type="button" class="btn btn-sm" id="pause-home-btn">Home</button>
+                </div>
+
+                <div class="segmented segmented-full" role="tablist" aria-label="Pause drawer tabs">
+                  <button type="button" class="seg-btn is-active" data-pause-tab="flight">Flight</button>
+                  <button type="button" class="seg-btn" data-pause-tab="environment">Environment</button>
+                </div>
+
+                <!-- Flight Tab -->
+                <div class="pause-tab-body" id="pause-tab-flight">
+                  <div class="toggle-row">
+                    <div class="toggle-label">
+                      <span>FPS Counter</span>
+                      <small>Top-left frame timing bar</small>
+                    </div>
+                    <button type="button" class="neu-switch" id="toggle-fps" role="switch" aria-checked="true" aria-label="Toggle FPS Counter"></button>
+                  </div>
+
+                  <div class="toggle-row">
+                    <div class="toggle-label">
+                      <span>Perf Overlay</span>
+                      <small>Tile budget, mesh tris &amp; UDP latency</small>
+                    </div>
+                    <button type="button" class="neu-switch" id="toggle-perf" role="switch" aria-checked="false" aria-label="Toggle Perf Overlay"></button>
+                  </div>
+
+                  <div class="toggle-row">
+                    <div class="toggle-label">
+                      <span>Hide Propellers</span>
+                      <small>Clean cinematic camera view</small>
+                    </div>
+                    <button type="button" class="neu-switch" id="toggle-props" role="switch" aria-checked="false" aria-label="Toggle Hide Propellers"></button>
+                  </div>
+
+                  <div>
+                    <span class="field-label">Detail Level</span>
+                    <div class="segmented segmented-full" role="group" aria-label="In-flight detail level">
+                      <button type="button" class="seg-btn" data-detail="slow">Slow</button>
+                      <button type="button" class="seg-btn is-active" data-detail="balanced">Balanced</button>
+                      <button type="button" class="seg-btn" data-detail="high">High detail</button>
+                    </div>
+                  </div>
+
+                  <button type="button" class="btn" id="pause-open-race-builder">Open Race Builder</button>
+                </div>
+
+                <!-- Environment Tab -->
+                <div class="pause-tab-body" id="pause-tab-environment" style="display:none;">
+                  <div>
+                    <span class="field-label">Time of Day</span>
+                    <div class="preset-grid" role="group" aria-label="Time of day presets">
+                      <button type="button" class="preset-chip" data-tod="dawn">Dawn</button>
+                      <button type="button" class="preset-chip" data-tod="day">Day</button>
+                      <button type="button" class="preset-chip is-active" data-tod="golden">Golden</button>
+                      <button type="button" class="preset-chip" data-tod="dusk">Dusk</button>
+                      <button type="button" class="preset-chip" data-tod="night">Night</button>
+                    </div>
+                  </div>
+
+                  <div class="slider-wrap">
+                    <div class="slider-head">
+                      <span>Solar clock</span>
+                      <span class="slider-val" id="tod-clock-readout">18:15</span>
+                    </div>
+                    <input type="range" class="neu-slider" id="tod-slider" min="300" max="1380" step="15" value="1095" aria-label="Time of day from 05:00 to 23:00" />
+                  </div>
+
+                  <div>
+                    <span class="field-label">Sky &amp; Clouds</span>
+                    <div class="preset-grid preset-grid-4" role="group" aria-label="Cloud cover">
+                      <button type="button" class="preset-chip" data-clouds="clear">Clear</button>
+                      <button type="button" class="preset-chip is-active" data-clouds="partly">Partly Cloudy</button>
+                      <button type="button" class="preset-chip" data-clouds="overcast">Overcast</button>
+                      <button type="button" class="preset-chip" data-clouds="hazy">Hazy</button>
+                    </div>
+                  </div>
+
+                  <div class="toggle-row">
+                    <div class="toggle-label">
+                      <span>Distance Fog</span>
+                      <small>Atmospheric horizon blending</small>
+                    </div>
+                    <button type="button" class="neu-switch" id="toggle-fog" role="switch" aria-checked="true" aria-label="Toggle Distance Fog"></button>
+                  </div>
+
+                  <div class="toggle-row">
+                    <div class="toggle-label">
+                      <span>Night Headlight</span>
+                      <small>Forward LED beam on drone nose</small>
+                    </div>
+                    <button type="button" class="neu-switch" id="toggle-headlight" role="switch" aria-checked="false" aria-label="Toggle Night Headlight"></button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="shortcut-card">
+                <h4>Shortcut Reference</h4>
+                <div class="shortcut-grid">
+                  <span class="shortcut-item"><kbd class="kbd">Esc</kbd> Pause</span>
+                  <span class="shortcut-item"><kbd class="kbd">R</kbd> Reset</span>
+                  <span class="shortcut-item"><kbd class="kbd">T</kbd> Time</span>
+                  <span class="shortcut-item"><kbd class="kbd">P</kbd> Perf</span>
+                  <span class="shortcut-item"><kbd class="kbd">B</kbd> Builder</span>
+                  <span class="shortcut-item"><kbd class="kbd">↑/↓</kbd> Tilt</span>
+                  <span class="shortcut-item"><kbd class="kbd">G</kbd> Ghost</span>
+                  <span class="shortcut-item"><kbd class="kbd">L/U</kbd> Light</span>
+                  <span class="shortcut-item"><kbd class="kbd">F5</kbd> Reload</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ================= SCREEN 4: RACE BUILDER ================= -->
+        <div id="screen-race" class="app-screen">
+          <div class="race-builder-stage">
+            <div class="builder-perspective-grid" aria-hidden="true"></div>
+
+            <div class="builder-hud-pill">
+              <div class="catalog-row">
+                <button type="button" class="btn btn-sm" id="builder-back-races">← Races</button>
+                <input type="text" class="neu-input builder-name-input" id="builder-race-name" value="Harbor Ridge Sprint" aria-label="Race course name" />
+              </div>
+
+              <div class="segmented" role="group" aria-label="Race format">
+                <button type="button" class="seg-btn is-active" data-race-type="Lap">Lap</button>
+                <button type="button" class="seg-btn" data-race-type="Point-to-Point">Point-to-Point</button>
+              </div>
+
+              <button type="button" class="btn btn-sm" id="builder-exit-pause">Exit to Pause</button>
+            </div>
+
+            <div class="builder-body">
+              <aside class="neu-floating builder-panel">
+                <div style="display:flex;align-items:center;justify-content:space-between;">
+                  <strong style="font-size:14px;">Course Builder</strong>
+                  <span class="badge badge-accent" id="builder-gate-count">3 gates</span>
+                </div>
+
+                <button type="button" class="btn btn-primary" id="btn-place-gate">+ Place Gate (Space)</button>
+
+                <div class="gates-list" id="builder-gates-list" aria-label="Placed race gates"></div>
+
+                <div class="catalog-row" style="justify-content:space-between;">
+                  <button type="button" class="btn btn-sm" id="btn-gate-undo">Undo</button>
+                  <button type="button" class="btn btn-sm btn-danger" id="btn-gate-clear">Clear</button>
+                  <button type="button" class="btn btn-sm" id="btn-gate-save">Save</button>
+                </div>
+
+                <button type="button" class="btn btn-primary" id="btn-start-race">Start Race</button>
+              </aside>
+
+              <div class="builder-canvas" id="builder-canvas" aria-label="3D Race Gate Viewport">
+                <div class="builder-canvas-hint">Click a gate to select · Press <kbd class="kbd">Space</kbd> or click canvas to place gate</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         SECTION 2: Great User Onboarding Experience (4-Step Walkthrough)
+         ==================================================================== -->
+    <section id="section-onboarding" class="board-section" aria-label="User Onboarding Walkthrough">
+      <div class="section-intro">
+        <div>
+          <h2>First-Run Onboarding Flow</h2>
+          <p>Four focused setup steps covering visual calibration, local Google Maps API key validation, Liftoff offline handshake, and first launch spot handoff.</p>
+        </div>
+      </div>
+
+      <div id="onboarding-inline-host">
+        <div class="neu-panel onboarding-card" id="onboarding-widget">
+          <div class="stepper-bar" role="tablist" aria-label="Onboarding steps">
+            <button type="button" class="step-node is-active" data-ob-step="1">
+              <span class="step-badge">1</span>
+              <span class="step-title">Visual calibration</span>
+            </button>
+            <button type="button" class="step-node" data-ob-step="2">
+              <span class="step-badge">2</span>
+              <span class="step-title">Maps API key</span>
+            </button>
+            <button type="button" class="step-node" data-ob-step="3">
+              <span class="step-badge">3</span>
+              <span class="step-title">Connect Liftoff</span>
+            </button>
+            <button type="button" class="step-node" data-ob-step="4">
+              <span class="step-badge">4</span>
+              <span class="step-title">First launch spot</span>
+            </button>
+          </div>
+
+          <!-- Step 1: Welcome & Visual Calibration -->
+          <div class="onboard-pane is-active" data-ob-pane="1">
+            <h3 style="margin:0 0 6px;font-size:19px;">Welcome to Liftoff Earth</h3>
+            <p style="margin:0;color:var(--text-secondary);font-size:13.5px;">Fly real Google 3D Tiles and Cesium lunar sites using your Liftoff quadcopter physics. Choose your cockpit theme and check shadow contrast on your display.</p>
+
+            <div class="theme-choice-grid">
+              <button type="button" class="theme-choice-card is-selected" data-set-theme="stratosphere">
+                <div class="theme-swatch-bar" style="background:linear-gradient(90deg,#1a2130,#38bdf8,#4f46e5);"></div>
+                <strong>Stratosphere Slate</strong>
+                <div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">Cool indigo slate with ion-blue telemetry glow.</div>
+              </button>
+              <button type="button" class="theme-choice-card" data-set-theme="ember">
+                <div class="theme-swatch-bar" style="background:linear-gradient(90deg,#221c1a,#fbbf24,#e11d48);"></div>
+                <strong>Tarmac Ember</strong>
+                <div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">Warm anodized carbon with golden-hour accents.</div>
+              </button>
+              <button type="button" class="theme-choice-card" data-set-theme="aurora">
+                <div class="theme-swatch-bar" style="background:linear-gradient(90deg,#162023,#34d399,#8b5cf6);"></div>
+                <strong>Aurora Obsidian</strong>
+                <div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">Deep pine obsidian with emerald-violet highlights.</div>
+              </button>
+            </div>
+
+            <div class="calibration-box">
+              <div class="neu-panel calib-specimen">
+                Extruded Panel
+                <div style="font-size:11.5px;color:var(--text-secondary);font-weight:400;margin-top:4px;">Raised top-left specular rim</div>
+              </div>
+              <div class="neu-well calib-specimen">
+                Recessed Well
+                <div style="font-size:11.5px;color:var(--text-secondary);font-weight:400;margin-top:4px;">Sunken inset cavity shadow</div>
+              </div>
+            </div>
+
+            <label class="checklist-item">
+              <input type="checkbox" id="ob-calib-check" />
+              <span><strong>Confirm dark-depth calibration:</strong> I can clearly distinguish the extruded panel from the recessed well on this display.</span>
+            </label>
+          </div>
+
+          <!-- Step 2: Google Maps API Key Setup -->
+          <div class="onboard-pane" data-ob-pane="2">
+            <h3 style="margin:0 0 6px;font-size:19px;">Google Maps API Key Setup</h3>
+            <p style="margin:0;color:var(--text-secondary);font-size:13.5px;">Liftoff Earth streams photorealistic 3D Tiles directly from Google Cloud using your own key.</p>
+
+            <div class="micro-guide-grid">
+              <div class="neu-card">
+                <strong style="font-size:13px;">1. Enable two APIs</strong>
+                <p style="margin:5px 0 0;font-size:12px;color:var(--text-secondary);">Turn on <em>Map Tiles API</em> and <em>Geocoding API</em> in Google Cloud Console.</p>
+              </div>
+              <div class="neu-card">
+                <strong style="font-size:13px;">2. Set a budget alert</strong>
+                <p style="margin:5px 0 0;font-size:12px;color:var(--text-secondary);">Add a low monthly billing cap so casual flying stays inside your free tier.</p>
+              </div>
+              <div class="neu-card">
+                <strong style="font-size:13px;">3. Stored locally only</strong>
+                <p style="margin:5px 0 0;font-size:12px;color:var(--text-secondary);">Saved in your local config file and never uploaded to third-party servers.</p>
+              </div>
+            </div>
+
+            <div style="margin-top:14px;">
+              <label class="field-label" for="ob-api-key-input">Google Maps API Key</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <input type="text" class="neu-input mono" id="ob-api-key-input" placeholder="AIzaSy..." autocomplete="off" spellcheck="false" style="flex:1;min-width:240px;" />
+                <button type="button" class="btn btn-sm" id="ob-toggle-key-mask">Mask</button>
+                <button type="button" class="btn btn-sm" id="ob-fill-demo-key">Fill Demo Key</button>
+              </div>
+              <div id="ob-key-feedback" style="font-size:12px;margin-top:7px;color:var(--text-muted);">Must start with <span class="mono">AIza</span>, contain no spaces, and be at least 30 characters.</div>
+              <div id="ob-key-masked-preview" class="mono" style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;display:none;"></div>
+            </div>
+          </div>
+
+          <!-- Step 3: Connect Liftoff (Offline Free Flight) -->
+          <div class="onboard-pane" data-ob-pane="3">
+            <h3 style="margin:0 0 6px;font-size:19px;">Connect Liftoff (Offline Free Flight)</h3>
+            <p style="margin:0 0 14px;color:var(--text-secondary);font-size:13.5px;">Complete these three quick settings in Liftoff so collision streaming and frame pacing stay silky smooth.</p>
+
+            <label class="checklist-item">
+              <input type="checkbox" class="js-liftoff-check" checked />
+              <span><strong>Start Liftoff offline</strong> — keeps telemetry strictly local and prevents multiplayer conflicts.</span>
+            </label>
+            <label class="checklist-item">
+              <input type="checkbox" class="js-liftoff-check" checked />
+              <span><strong>Disable AO, Bloom, and DoF</strong> in Liftoff graphics settings for crisp 3D Tiles compositing.</span>
+            </label>
+            <label class="checklist-item">
+              <input type="checkbox" class="js-liftoff-check" />
+              <span><strong>Start Free Flight</strong> with your preferred quadcopter and radio profile loaded.</span>
+            </label>
+
+            <div class="neu-well telemetry-link-box">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="pulse-dot" id="ob-link-dot" style="background:var(--status-warning);box-shadow:0 0 10px var(--status-warning);"></span>
+                  <strong id="ob-link-status">Waiting for Liftoff telemetry…</strong>
+                </div>
+                <div class="mono" id="ob-link-detail" style="font-size:11.5px;color:var(--text-muted);margin-top:4px;">UDP 127.0.0.1:9001 · Idle</div>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="ob-simulate-link">Simulate Liftoff Link</button>
+            </div>
+          </div>
+
+          <!-- Step 4: Pick First Launch Spot & Quick Controls -->
+          <div class="onboard-pane" data-ob-pane="4">
+            <h3 style="margin:0 0 6px;font-size:19px;">Pick Your First Launch Spot</h3>
+            <p style="margin:0;color:var(--text-secondary);font-size:13.5px;">Select where Liftoff Earth opens first. You can add any coordinates or Google Maps URL later.</p>
+
+            <div class="starter-grid" id="ob-starter-grid">
+              <button type="button" class="starter-spot is-selected" data-starter-id="portofino">
+                <strong>Portofino, Italy</strong>
+                <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">Mediterranean harbor cliffs · Cached 286 MB</div>
+              </button>
+              <button type="button" class="starter-spot" data-starter-id="colorado-springs">
+                <strong>Colorado Springs, US</strong>
+                <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">Red rock formations &amp; foothills · Cached 412 MB</div>
+              </button>
+              <button type="button" class="starter-spot" data-starter-id="fira">
+                <strong>Fira, Greece</strong>
+                <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">Santorini caldera edge · Live Stream</div>
+              </button>
+              <button type="button" class="starter-spot" data-starter-id="the-moon">
+                <strong>The Moon</strong>
+                <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">Cesium Moon Terrain · 3 lunar landing sites</div>
+              </button>
+            </div>
+
+            <div class="neu-well" style="padding:12px 14px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+              <span style="font-size:12.5px;font-weight:600;">Essential flight keys</span>
+              <div class="hint-group">
+                <span class="hint-item"><kbd class="kbd">Esc</kbd> Pause</span>
+                <span class="hint-item"><kbd class="kbd">R</kbd> Reset drone</span>
+                <span class="hint-item"><kbd class="kbd">↑/↓</kbd> Camera tilt</span>
+                <span class="hint-item"><kbd class="kbd">B</kbd> Race Builder</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="onboard-footer">
+            <button type="button" class="btn btn-sm" id="ob-prev-btn" disabled>Back</button>
+            <span class="mono" style="font-size:12px;color:var(--text-muted);" id="ob-step-counter">Step 1 of 4</span>
+            <div class="catalog-row">
+              <button type="button" class="btn btn-primary" id="ob-next-btn">Continue</button>
+              <button type="button" class="btn btn-primary" id="ob-finish-btn" style="display:none;">Enter Liftoff Earth</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         SECTION 3: Base Template, Design Tokens & Component Library
+         ==================================================================== -->
+    <section id="section-system" class="board-section" aria-label="Base Template and Components">
+      <div class="section-intro">
+        <div>
+          <h2>Base Template, Design Tokens &amp; Component Library</h2>
+          <p>Live token inspection synced to the active theme, plus the 5-zone shell blueprint and interactive UI primitives built from <span class="mono">tokens.css</span> and <span class="mono">components.css</span>.</p>
+        </div>
+        <span class="badge badge-accent" id="ds-active-theme-label">Active: Stratosphere Slate</span>
+      </div>
+
+      <div class="ds-grid">
+        <!-- Token Swatches -->
+        <div class="neu-panel" style="padding:18px;">
+          <h3 style="margin:0;font-size:15px;">Semantic Color &amp; Gradient Tokens</h3>
+          <p style="margin:4px 0 0;font-size:12.5px;color:var(--text-secondary);">Click any token to copy its CSS custom property name.</p>
+          <div class="swatch-grid" id="token-swatch-grid"></div>
+        </div>
+
+        <!-- Elevation & Typography -->
+        <div class="neu-panel" style="padding:18px;display:flex;flex-direction:column;gap:16px;">
+          <div>
+            <h3 style="margin:0;font-size:15px;">Neumorphic Elevation &amp; Curvature</h3>
+            <div class="elevation-grid">
+              <div class="neu-panel elev-demo">Extruded<br /><small class="mono" style="color:var(--text-muted);">--shadow-extruded</small></div>
+              <div class="neu-floating elev-demo">Floating<br /><small class="mono" style="color:var(--text-muted);">--shadow-floating</small></div>
+              <div class="neu-well elev-demo">Inset / Recessed<br /><small class="mono" style="color:var(--text-muted);">--shadow-inset</small></div>
+              <div class="elev-demo btn-primary" style="border-radius:var(--radius-md);cursor:default;">Glowing CTA<br /><small class="mono" style="opacity:0.85;">--shadow-cta</small></div>
+            </div>
+          </div>
+
+          <div style="border-top:1px solid var(--border-subtle);padding-top:12px;">
+            <h3 style="margin:0 0 8px;font-size:15px;">Typography &amp; Radii Scale</h3>
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              <div style="font-size:20px;font-weight:700;letter-spacing:-0.02em;">Display Heading — Plus Jakarta Sans 700</div>
+              <div style="font-size:14px;color:var(--text-secondary);">Primary UI copy stays crisp at WCAG AA+ contrast on tinted slate surfaces.</div>
+              <div class="mono" style="font-size:12.5px;color:var(--accent-1);">44.3030, 9.2090 · 58 FPS · 17.2ms — JetBrains Mono tabular</div>
+              <div class="catalog-row" style="margin-top:6px;">
+                <span class="badge">sm 10px</span>
+                <span class="badge">md 14px</span>
+                <span class="badge">lg 20px</span>
+                <span class="badge">xl 26px</span>
+                <span class="badge">pill 999px</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Base Template Blueprint -->
+      <div class="neu-panel" style="padding:18px;margin-bottom:18px;">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+          <div>
+            <h3 style="margin:0;font-size:15px;">Base Template Layout Blueprint</h3>
+            <p style="margin:4px 0 0;font-size:12.5px;color:var(--text-secondary);">Every future Liftoff Earth menu inherits these five structural zones. Click any zone to inspect its contract.</p>
+          </div>
+          <span class="badge badge-info" id="bp-zone-detail">Top Bar: App icon, title/back nav, session actions</span>
+        </div>
+
+        <div class="blueprint-shell">
+          <div class="bp-zone is-active" data-bp="Top Bar: App icon, title or back nav, active mode badge, and primary session actions."><strong>1. Top Bar</strong> <span class="mono" style="color:var(--text-muted);font-size:11px;">.app-topbar · 56px sticky frosted glass</span></div>
+          <div class="bp-middle">
+            <div class="bp-zone" data-bp="Primary Left Panel: Navigation, place list, pause drawer, or race gate builder (~310px)."><strong>2. Primary Panel</strong><br /><span style="font-size:11.5px;color:var(--text-secondary);">List, tools, or drawer</span></div>
+            <div class="bp-zone" data-bp="Viewport Stage: 3D Earth globe, 6x6 km tactical launch map, live flight view, or 3D race canvas."><strong>3. Viewport Stage</strong><br /><span style="font-size:11.5px;color:var(--text-secondary);">Live 3D / map canvas</span></div>
+            <div class="bp-zone" data-bp="Inspector / Secondary Panel: Selected item details, launch CTA, built races, or collapsible settings."><strong>4. Drawer / Inspector</strong><br /><span style="font-size:11.5px;color:var(--text-secondary);">Context &amp; actions</span></div>
+          </div>
+          <div class="bp-zone" data-bp="Shortcut Footer: Persistent keyboard hints, selection counts, and quick telemetry status."><strong>5. Shortcut Footer</strong> <span class="mono" style="color:var(--text-muted);font-size:11px;">.app-footer-hints · 40px</span></div>
+        </div>
+      </div>
+
+      <!-- Interactive Component Catalog -->
+      <div class="catalog-grid">
+        <div class="neu-card catalog-card">
+          <h3>Buttons</h3>
+          <div class="catalog-row">
+            <button type="button" class="btn btn-primary" data-demo-toast="Primary gradient CTA triggered">Fly now</button>
+            <button type="button" class="btn" data-demo-toast="Extruded secondary action">Secondary</button>
+            <button type="button" class="btn btn-ghost" data-demo-toast="Ghost action">Ghost</button>
+            <button type="button" class="btn btn-danger" data-demo-toast="Destructive action">Clear cache</button>
+            <button type="button" class="btn" disabled>Disabled</button>
+          </div>
+        </div>
+
+        <div class="neu-card catalog-card">
+          <h3>Segmented Controls &amp; Toggles</h3>
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div class="segmented segmented-full" id="demo-segmented">
+              <button type="button" class="seg-btn is-active" data-demo-seg>Slow</button>
+              <button type="button" class="seg-btn" data-demo-seg>Balanced</button>
+              <button type="button" class="seg-btn" data-demo-seg>High detail</button>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-label"><span>Collision streaming</span><small>Sync mesh to Liftoff</small></div>
+              <button type="button" class="neu-switch js-demo-switch" role="switch" aria-checked="true" aria-label="Collision streaming"></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="neu-card catalog-card">
+          <h3>Smooth-Gradient Slider</h3>
+          <div class="slider-wrap">
+            <div class="slider-head">
+              <span>Render distance</span>
+              <span class="slider-val" id="demo-slider-val">6.0 km</span>
+            </div>
+            <input type="range" class="neu-slider" id="demo-slider" min="2" max="12" step="0.5" value="6" aria-label="Render distance" />
+          </div>
+        </div>
+
+        <div class="neu-card catalog-card">
+          <h3>Validated Input</h3>
+          <label class="field-label" for="demo-coord-input">Coordinates or place name</label>
+          <input type="text" class="neu-input is-valid mono" id="demo-coord-input" value="44.3030, 9.2090" />
+          <div id="demo-coord-msg" style="font-size:11.5px;color:var(--status-success);margin-top:6px;">Valid latitude/longitude format</div>
+        </div>
+
+        <div class="neu-card catalog-card">
+          <h3>Badges, Keycaps &amp; Banners</h3>
+          <div class="catalog-row" style="margin-bottom:10px;">
+            <span class="badge badge-cached">Cached 286 MB</span>
+            <span class="badge badge-stream">Live Stream</span>
+            <span class="badge badge-warn">Cesium token</span>
+            <kbd class="kbd">Esc</kbd>
+            <kbd class="kbd">Space</kbd>
+          </div>
+          <div class="banner banner-info">Tile cache reduces streaming latency when revisiting favorite spots.</div>
+        </div>
+
+        <div class="neu-card catalog-card">
+          <h3>Toasts &amp; Dialog Pattern</h3>
+          <p style="margin:0 0 12px;font-size:12.5px;color:var(--text-secondary);">Trigger live feedback toast notifications or the neumorphic confirmation modal.</p>
+          <div class="catalog-row">
+            <button type="button" class="btn btn-sm" data-demo-toast="Course saved to Portofino races">Show Toast</button>
+            <button type="button" class="btn btn-sm btn-primary" id="btn-demo-dialog">Open Confirm Dialog</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         SECTION 4: Icon Options Gallery & Live Context Switcher
+         ==================================================================== -->
+    <section id="section-icons" class="board-section" aria-label="Icon Options Gallery">
+      <div class="section-intro">
+        <div>
+          <h2>Icon Options &amp; Live Context Switcher</h2>
+          <p>Select any of the four 512×512 Liftoff Earth emblems to preview it live across macOS Dock, App Header, Splash screen, Favicons, and the Home Screen above.</p>
+        </div>
+        <span class="badge badge-accent" id="active-icon-name-badge">Selected: Orbital Quad</span>
+      </div>
+
+      <div class="icons-grid" id="icons-gallery-grid"></div>
+
+      <div class="icon-contexts-grid">
+        <!-- Context 1: macOS Dock -->
+        <div class="neu-panel context-card">
+          <h3>1. macOS Dock / App Tile (128px feel)</h3>
+          <div class="dock-stage">
+            <div class="dock-bar">
+              <div class="dock-ghost-tile"></div>
+              <div class="dock-ghost-tile"></div>
+              <div class="dock-active-wrap">
+                <img class="dock-active-icon js-app-icon" src="../assets/icons/icon-orbital-quad.png" alt="Liftoff Earth in Dock" />
+                <span class="dock-dot"></span>
+              </div>
+              <div class="dock-ghost-tile"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Context 2: App Header Lockup -->
+        <div class="neu-panel context-card">
+          <h3>2. App Header Lockup (32px)</h3>
+          <div class="neu-well" style="padding:14px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-radius:var(--radius-sm);background:var(--grad-surface);border:1px solid var(--border-strong);">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <img class="brand-icon js-app-icon" src="../assets/icons/icon-orbital-quad.png" alt="App header icon" />
+                <div>
+                  <div style="font-size:14px;font-weight:700;line-height:1.2;">Liftoff Earth</div>
+                  <div style="font-size:11px;color:var(--text-muted);">Synced live with Home Screen top bar</div>
+                </div>
+              </div>
+              <span class="badge badge-cached">Linked</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Context 3: Splash / Launch Card -->
+        <div class="neu-panel context-card">
+          <h3>3. Splash / Launch Card</h3>
+          <div class="splash-preview">
+            <img class="splash-emblem js-app-icon" src="../assets/icons/icon-orbital-quad.png" alt="Splash emblem" />
+            <div style="text-align:center;">
+              <div style="font-size:16px;font-weight:700;">Liftoff Earth</div>
+              <div style="font-size:12px;color:var(--text-secondary);">Initializing 3D Tiles Engine…</div>
+            </div>
+            <div class="shimmer-track"><div class="shimmer-fill"></div></div>
+          </div>
+        </div>
+
+        <!-- Context 4: Favicon & Tray Sizes -->
+        <div class="neu-panel context-card">
+          <h3>4. Favicon &amp; Tray Sizes (32px / 16px)</h3>
+          <div class="favicon-row">
+            <div>
+              <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">Browser tab (32px + 16px)</div>
+              <div class="browser-tab-mock">
+                <img class="js-app-icon" src="../assets/icons/icon-orbital-quad.png" alt="16px favicon" width="16" height="16" style="border-radius:4px;" />
+                <span>Liftoff Earth</span>
+              </div>
+            </div>
+            <div style="display:flex;align-items:flex-end;gap:16px;">
+              <div style="text-align:center;">
+                <img class="js-app-icon" src="../assets/icons/icon-orbital-quad.png" alt="32px icon" width="32" height="32" style="border-radius:7px;display:block;margin:0 auto 4px;" />
+                <span class="mono" style="font-size:10.5px;color:var(--text-muted);">32px</span>
+              </div>
+              <div style="text-align:center;">
+                <img class="js-app-icon" src="../assets/icons/icon-orbital-quad.png" alt="16px icon" width="16" height="16" style="border-radius:4px;display:block;margin:0 auto 4px;" />
+                <span class="mono" style="font-size:10.5px;color:var(--text-muted);">16px</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ======================================================================
+       Modal 1: Add Place / Map Picker
+       ====================================================================== -->
+  <div class="modal-backdrop" id="modal-add-place" role="dialog" aria-modal="true" aria-labelledby="add-place-title">
+    <div class="neu-floating modal-dialog">
+      <div class="modal-header">
+        <h3 id="add-place-title">Add new flight place</h3>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="modal-add-place">Close</button>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <label class="field-label" for="add-place-query">Search place name or paste Google Maps URL</label>
+          <div style="display:flex;gap:8px;">
+            <input type="text" class="neu-input" id="add-place-query" placeholder="e.g. Amalfi Coast, Big Sur, or maps.google.com/?q=..." />
+            <button type="button" class="btn btn-sm" id="add-place-lookup">Lookup</button>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <label class="field-label" for="add-place-name">Place label</label>
+            <input type="text" class="neu-input" id="add-place-name" value="Amalfi Coast" />
+          </div>
+          <div>
+            <label class="field-label" for="add-place-region">Country / Region</label>
+            <input type="text" class="neu-input" id="add-place-region" value="Italy" />
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span class="field-label" style="margin:0;">Click map to fine-tune coordinates</span>
+          <div class="segmented">
+            <button type="button" class="seg-btn is-active" data-picker-mode="satellite">Satellite</button>
+            <button type="button" class="seg-btn" data-picker-mode="map">Map</button>
+          </div>
+        </div>
+
+        <div class="map-stage" id="picker-map-stage" style="min-height:175px;">
+          <div class="map-surface mode-satellite" id="picker-map-surface"></div>
+          <div class="launch-pin" id="picker-pin" style="left:54%;top:48%;">
+            <div class="pin-head"></div>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <span class="mono" style="font-size:12px;color:var(--text-secondary);" id="picker-coords-readout">40.6333, 14.6029</span>
+          <div class="catalog-row">
+            <button type="button" class="btn btn-sm" data-close-modal="modal-add-place">Cancel</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-confirm-add-place">Confirm place</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       Modal 2: Launch Onboarding Overlay (dynamically hosts #onboarding-widget)
+       ====================================================================== -->
+  <div class="modal-backdrop" id="modal-onboarding" role="dialog" aria-modal="true" aria-label="Liftoff Earth Onboarding">
+    <div class="neu-floating modal-dialog modal-dialog-wide">
+      <div class="modal-header">
+        <h3>First-Run Setup Walkthrough</h3>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="modal-onboarding">Close</button>
+      </div>
+      <div id="onboarding-modal-host"></div>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       Modal 3: Reusable Confirm Dialog Pattern
+       ====================================================================== -->
+  <div class="modal-backdrop" id="modal-confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-dialog-title">
+    <div class="neu-floating modal-dialog" style="width:420px;">
+      <div class="modal-header">
+        <h3 id="confirm-dialog-title">Confirm action</h3>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="modal-confirm">Close</button>
+      </div>
+      <p id="confirm-dialog-body" style="margin:0 0 16px;font-size:13.5px;color:var(--text-secondary);"></p>
+      <div class="catalog-row" style="justify-content:flex-end;">
+        <button type="button" class="btn btn-sm" data-close-modal="modal-confirm">Cancel</button>
+        <button type="button" class="btn btn-primary btn-sm" id="confirm-dialog-ok">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+</body>
+</html>

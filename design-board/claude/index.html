@@ -1,0 +1,997 @@
+<!doctype html>
+<html lang="en" data-theme="aurora">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Liftoff Earth · Design System &amp; Menu Board — Claude</title>
+  <link rel="icon" id="favicon" type="image/png" href="../assets/icons/icon-orbital-quad.png">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="components.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to board</a>
+
+  <!-- SVG filter library: procedural satellite / map terrain for the launch-zone picker -->
+  <svg class="sr-only" width="0" height="0" aria-hidden="true" focusable="false">
+    <defs>
+      <filter id="f-sat" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+        <feTurbulence id="turbSat" type="fractalNoise" baseFrequency="0.009" numOctaves="6" seed="7" result="n"/>
+        <feColorMatrix in="n" type="matrix" values="0 0 0 0 0  2.4 0 0 0 -0.72  0 0 0 0 0  0 0 0 0 1" result="l"/>
+        <feColorMatrix in="l" type="matrix" values="0 1 0 0 0  0 1 0 0 0  0 1 0 0 0  0 0 0 0 1" result="g"/>
+        <feComponentTransfer in="g">
+          <feFuncR type="table" tableValues="0.03 0.04 0.06 0.62 0.24 0.20 0.30 0.46 0.62 0.86"/>
+          <feFuncG type="table" tableValues="0.12 0.20 0.30 0.58 0.36 0.32 0.34 0.42 0.56 0.86"/>
+          <feFuncB type="table" tableValues="0.24 0.36 0.46 0.44 0.18 0.16 0.20 0.30 0.46 0.86"/>
+        </feComponentTransfer>
+      </filter>
+      <filter id="f-map" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+        <feTurbulence id="turbMap" type="fractalNoise" baseFrequency="0.009" numOctaves="6" seed="7" result="n"/>
+        <feColorMatrix in="n" type="matrix" values="0 0 0 0 0  2.4 0 0 0 -0.72  0 0 0 0 0  0 0 0 0 1" result="l"/>
+        <feColorMatrix in="l" type="matrix" values="0 1 0 0 0  0 1 0 0 0  0 1 0 0 0  0 0 0 0 1" result="g"/>
+        <feComponentTransfer in="g">
+          <feFuncR type="discrete" tableValues="0.09 0.09 0.09 0.17 0.15 0.15 0.19 0.22"/>
+          <feFuncG type="discrete" tableValues="0.17 0.17 0.17 0.22 0.24 0.21 0.22 0.25"/>
+          <feFuncB type="discrete" tableValues="0.29 0.29 0.29 0.25 0.20 0.22 0.25 0.28"/>
+        </feComponentTransfer>
+      </filter>
+      <filter id="f-moon" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+        <feTurbulence id="turbMoon" type="fractalNoise" baseFrequency="0.016" numOctaves="6" seed="3" result="n"/>
+        <feColorMatrix in="n" type="matrix" values="0 0 0 0 0  2 0 0 0 -0.5  0 0 0 0 0  0 0 0 0 1" result="l"/>
+        <feColorMatrix in="l" type="matrix" values="0 1 0 0 0  0 1 0 0 0  0 1 0 0 0  0 0 0 0 1" result="g"/>
+        <feComponentTransfer in="g">
+          <feFuncR type="table" tableValues="0.16 0.30 0.42 0.52 0.66"/>
+          <feFuncG type="table" tableValues="0.16 0.30 0.42 0.52 0.66"/>
+          <feFuncB type="table" tableValues="0.18 0.32 0.44 0.55 0.70"/>
+        </feComponentTransfer>
+      </filter>
+    </defs>
+  </svg>
+
+  <!-- ================================================================
+       BOARD HEADER — identity, 3-style live switcher, navigation
+       ================================================================ -->
+  <header class="board-header">
+    <div class="board-header__row">
+      <div class="brand">
+        <img class="brand__icon" data-live-icon src="../assets/icons/icon-orbital-quad.png" alt="Selected Liftoff Earth app icon" width="44" height="44">
+        <div class="brand__text">
+          <h1 class="brand__title">Liftoff Earth <span class="brand__sep">·</span> <span class="brand__sub">Design System &amp; Menu Board</span></h1>
+          <p class="brand__meta">Dark neumorphic smooth-gradient system · <span id="activeThemeName">Midnight Aurora</span></p>
+        </div>
+        <span class="badge badge--agent" title="This board was designed and built by Claude in the Claude Code CLI">
+          <span class="badge__dot" aria-hidden="true"></span>Claude (Claude Code CLI)
+        </span>
+      </div>
+
+      <div class="theme-switch" role="radiogroup" aria-label="Visual style">
+        <button type="button" class="theme-chip" role="radio" aria-checked="true" data-theme-set="aurora">
+          <span class="theme-chip__swatch theme-chip__swatch--aurora" aria-hidden="true"></span>
+          <span class="theme-chip__text"><strong>Midnight Aurora</strong><small>Cool cobalt · soft diffusion</small></span>
+        </button>
+        <button type="button" class="theme-chip" role="radio" aria-checked="false" data-theme-set="ember">
+          <span class="theme-chip__swatch theme-chip__swatch--ember" aria-hidden="true"></span>
+          <span class="theme-chip__text"><strong>Ember Forge</strong><small>Warm charcoal · plush depth</small></span>
+        </button>
+        <button type="button" class="theme-chip" role="radio" aria-checked="false" data-theme-set="verdigris">
+          <span class="theme-chip__swatch theme-chip__swatch--verdigris" aria-hidden="true"></span>
+          <span class="theme-chip__text"><strong>Verdigris Telemetry</strong><small>Oxidised teal · machined</small></span>
+        </button>
+      </div>
+
+      <button type="button" class="btn btn--cta" data-action="launch-onboarding">
+        <svg class="btn__glyph" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5l2.2 5.3 5.3 2.2-5.3 2.2L10 17.5l-2.2-5.3L2.5 10l5.3-2.2z" fill="currentColor"/></svg>
+        Launch Onboarding
+      </button>
+    </div>
+
+    <nav class="board-nav" aria-label="Board sections">
+      <div class="board-nav__track" role="tablist" aria-label="Board sections">
+        <button type="button" class="board-nav__tab" role="tab" id="tab-menus" aria-controls="view-menus" aria-selected="true" data-view="menus">
+          <span class="board-nav__num">01</span> Interactive Menus
+        </button>
+        <button type="button" class="board-nav__tab" role="tab" id="tab-onboarding" aria-controls="view-onboarding" aria-selected="false" tabindex="-1" data-view="onboarding">
+          <span class="board-nav__num">02</span> Onboarding Flow
+        </button>
+        <button type="button" class="board-nav__tab" role="tab" id="tab-system" aria-controls="view-system" aria-selected="false" tabindex="-1" data-view="system">
+          <span class="board-nav__num">03</span> Base Template &amp; Components
+        </button>
+        <button type="button" class="board-nav__tab" role="tab" id="tab-icons" aria-controls="view-icons" aria-selected="false" tabindex="-1" data-view="icons">
+          <span class="board-nav__num">04</span> Icon Options
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main" class="board-main">
+
+    <!-- ================================================================
+         01 · INTERACTIVE MENUS
+         ================================================================ -->
+    <section class="view" id="view-menus" role="tabpanel" aria-labelledby="tab-menus" data-view-panel="menus">
+      <div class="view__intro">
+        <div>
+          <p class="eyebrow">01 · Live redesigned app screens</p>
+          <h2 class="view__title">Interactive Menus</h2>
+          <p class="view__lede">Four real Liftoff Earth screens, fully clickable. Pick places, drop a launch pin, tune the sky mid-flight and build a race course. Keyboard shortcuts work inside the stage.</p>
+        </div>
+        <div class="seg seg--screens" role="radiogroup" aria-label="App screen" data-seg="screen">
+          <button type="button" class="seg__opt" role="radio" aria-checked="true" data-value="home">Home</button>
+          <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="preview">Place Preview</button>
+          <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="flight">In-Flight Pause</button>
+          <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="race">Race Builder</button>
+          <span class="seg__thumb" aria-hidden="true"></span>
+        </div>
+      </div>
+
+      <div class="stage-frame">
+        <div class="stage" id="stage" data-screen="home">
+
+          <!-- ---------------- SCREEN 1 · HOME ---------------- -->
+          <section class="screen screen--home" data-screen-panel="home" aria-label="Home screen">
+            <div class="space-bg" aria-hidden="true"><div class="starfield"></div><div class="starfield starfield--far"></div></div>
+            <div class="globe-wrap" aria-hidden="true">
+              <div class="globe-halo"></div>
+              <div class="globe" id="homeGlobe"><div class="globe__map"></div><div class="globe__shade"></div></div>
+              <div class="globe-marker" id="globeMarker"><span></span></div>
+            </div>
+            <p class="credit credit--home">Earth imagery: NASA Visible Earth</p>
+
+            <header class="app-topbar">
+              <div class="app-lockup">
+                <img class="app-lockup__icon" data-live-icon src="../assets/icons/icon-orbital-quad.png" alt="" width="32" height="32">
+                <span class="app-lockup__name">Liftoff Earth</span>
+              </div>
+              <span class="status-pill status-pill--ok"><span class="status-pill__dot"></span>Liftoff linked · Free Flight</span>
+              <div class="app-topbar__spacer"></div>
+              <button type="button" class="btn btn--ghost btn--sm" data-action="quit">
+                <svg class="btn__glyph" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v6M6 5.5a6 6 0 1 0 8 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                Quit
+              </button>
+            </header>
+
+            <aside class="home-left panel" aria-label="Places">
+              <div class="panel__head">
+                <h3 class="panel__title">Places</h3>
+                <span class="panel__count" id="placeCount">7 places</span>
+              </div>
+              <div class="seg seg--block" role="radiogroup" aria-label="Sort places" data-seg="sort">
+                <button type="button" class="seg__opt" role="radio" aria-checked="true" data-value="fav">Favorites</button>
+                <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="recent">Recent</button>
+                <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="az">A–Z</button>
+                <span class="seg__thumb" aria-hidden="true"></span>
+              </div>
+              <button type="button" class="btn btn--secondary btn--block" data-action="add-place">
+                <span aria-hidden="true">＋</span> Add place
+              </button>
+              <div class="place-list" id="placeList" role="list" aria-label="Saved places. Up and down arrows choose, Enter flies."></div>
+            </aside>
+
+            <aside class="home-right" aria-label="Selected place and settings">
+              <div class="panel preview-card" id="previewCard" aria-live="polite"></div>
+
+              <div class="panel settings">
+                <button type="button" class="collapse-head" aria-expanded="true" aria-controls="settingsBody" data-action="toggle-settings">
+                  <span class="collapse-head__label">
+                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 6.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zm7 4.4v-1.8l-2-.5-.5-1.3 1-1.8-1.3-1.3-1.8 1-1.3-.5-.5-2H8.9l-.5 2-1.3.5-1.8-1-1.3 1.3 1 1.8-.5 1.3-2 .5v1.8l2 .5.5 1.3-1 1.8 1.3 1.3 1.8-1 1.3.5.5 2h1.8l.5-2 1.3-.5 1.8 1 1.3-1.3-1-1.8.5-1.3z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+                    Settings
+                  </span>
+                  <svg class="collapse-head__chev" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 8l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                </button>
+                <div class="collapse-body" id="settingsBody">
+                  <div class="field-group">
+                    <span class="field-label" id="lbl-detail-home">Tile detail</span>
+                    <div class="seg seg--block seg--sm" role="radiogroup" aria-labelledby="lbl-detail-home" data-seg="detail">
+                      <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="slow">Slow</button>
+                      <button type="button" class="seg__opt" role="radio" aria-checked="true" data-value="balanced">Balanced</button>
+                      <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="high">High detail</button>
+                      <span class="seg__thumb" aria-hidden="true"></span>
+                    </div>
+                    <p class="field-hint" id="detailHint">Balanced: sharp near the drone, lighter on the horizon.</p>
+                  </div>
+                  <div class="field-group">
+                    <button type="button" class="toggle" role="switch" aria-checked="true" data-toggle="cache">
+                      <span class="toggle__label">Tile cache</span>
+                      <span class="toggle__track"><span class="toggle__thumb"></span></span>
+                    </button>
+                    <div class="meter" aria-label="Tile cache disk usage">
+                      <div class="meter__track"><span class="meter__fill" id="cacheFill"></span></div>
+                      <div class="meter__legend"><span id="cacheSize">1.38 GB</span><span class="muted">of 4 GB</span></div>
+                    </div>
+                    <p class="field-hint" id="cacheHint">Speeds up revisits. Stored on this Mac only.</p>
+                    <button type="button" class="btn btn--secondary btn--sm btn--block" data-action="open-cache">
+                      <svg class="btn__glyph" viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.6 1.8H16a1.5 1.5 0 0 1 1.5 1.5v7.2A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5z" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+                      Open Cache Folder
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            <footer class="hint-bar" aria-label="Keyboard hints">
+              <span><kbd class="kbd">↑</kbd><kbd class="kbd">↓</kbd> Choose</span>
+              <span><kbd class="kbd">Enter</kbd> Fly</span>
+              <span><kbd class="kbd kbd--mouse">Click</kbd> place to preview</span>
+            </footer>
+          </section>
+
+          <!-- ---------------- SCREEN 2 · PLACE PREVIEW ---------------- -->
+          <section class="screen screen--preview" data-screen-panel="preview" aria-label="Place preview and launch pin" hidden>
+            <div class="space-bg" aria-hidden="true"><div class="starfield starfield--far"></div></div>
+            <header class="app-topbar">
+              <button type="button" class="btn btn--secondary btn--sm" data-action="back-home">← Back</button>
+              <div class="pv-title">
+                <h3 class="pv-title__name" id="pvName">Portofino</h3>
+                <span class="pv-title__coords mono" id="pvCoords">44.3030, 9.2090</span>
+              </div>
+              <span class="badge" id="pvBadge">Cached</span>
+              <div class="app-topbar__spacer"></div>
+              <div class="seg seg--sm" role="radiogroup" aria-label="Map style" data-seg="mapmode">
+                <button type="button" class="seg__opt" role="radio" aria-checked="true" data-value="sat">Satellite</button>
+                <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="map">Map</button>
+                <span class="seg__thumb" aria-hidden="true"></span>
+              </div>
+              <div class="zoom" role="group" aria-label="Map zoom">
+                <button type="button" class="btn btn--icon btn--sm" data-action="zoom-out" aria-label="Zoom out">−</button>
+                <output class="zoom__level mono" id="zoomOut">1×</output>
+                <button type="button" class="btn btn--icon btn--sm" data-action="zoom-in" aria-label="Zoom in">+</button>
+              </div>
+            </header>
+
+            <div class="pv-body">
+              <div class="pv-map-col">
+                <div class="map-frame">
+                  <div class="map" id="launchMap" tabindex="0" role="application"
+                       aria-label="Launch zone map, 6 by 6 kilometres. Click to move the launch pin. Arrow keys nudge it by 100 metres."
+                       aria-describedby="offsetOut">
+                    <div class="map__terrain" id="mapTerrain">
+                      <svg viewBox="0 0 600 600" preserveAspectRatio="none" aria-hidden="true">
+                        <rect id="terrainRect" width="600" height="600" filter="url(#f-sat)"/>
+                        <g class="map__roads" id="mapRoads"></g>
+                      </svg>
+                    </div>
+                    <div class="map__grid" id="mapGrid" aria-hidden="true"></div>
+                    <div class="map__zone" id="mapZone" aria-hidden="true"><span>6 km × 6 km launch zone</span></div>
+                    <div class="map__center" aria-hidden="true"></div>
+                    <div class="map__tether" id="mapTether" aria-hidden="true"></div>
+                    <div class="map__pin" id="mapPin" aria-hidden="true">
+                      <span class="map__pin-pulse"></span>
+                      <svg viewBox="0 0 32 40"><path d="M16 1C8 1 2 7 2 14.6 2 25 16 39 16 39s14-14 14-24.4C30 7 24 1 16 1z"/><circle cx="16" cy="14.5" r="5.2"/></svg>
+                    </div>
+                    <div class="map__compass" aria-hidden="true">N</div>
+                    <div class="map__scale" aria-hidden="true"><span id="mapScaleBar"></span><em id="mapScaleLabel">1 km</em></div>
+                  </div>
+                </div>
+                <div class="map-readout panel panel--flat">
+                  <div class="readout">
+                    <span class="readout__label">Launch offset</span>
+                    <output class="readout__value" id="offsetOut">Center · 0.0 km</output>
+                  </div>
+                  <div class="readout">
+                    <span class="readout__label">Pin</span>
+                    <output class="readout__value mono" id="pinCoordsOut">44.3030, 9.2090</output>
+                  </div>
+                  <button type="button" class="btn btn--secondary btn--sm" data-action="reset-pin">
+                    <svg class="btn__glyph" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3" fill="currentColor"/><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+                    Reset pin
+                  </button>
+                </div>
+              </div>
+
+              <aside class="pv-side">
+                <div class="panel pv-launch">
+                  <p class="eyebrow">Ready to launch</p>
+                  <button type="button" class="btn btn--cta btn--xl btn--block" data-action="fly-preview">
+                    <svg class="btn__glyph" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 11l14-7-5 14-2.4-5.6z" fill="currentColor"/></svg>
+                    Fly now
+                  </button>
+                  <p class="field-hint" id="pvLaunchHint">Drone spawns at the pin and holds a 1.5 m hover.</p>
+                </div>
+                <div class="panel pv-races">
+                  <div class="panel__head">
+                    <h4 class="panel__title">Built Races</h4>
+                    <button type="button" class="btn btn--ghost btn--sm" data-action="new-race">＋ New</button>
+                  </div>
+                  <ul class="race-list" id="raceList"></ul>
+                </div>
+              </aside>
+            </div>
+          </section>
+
+          <!-- ---------------- SCREEN 3 · IN-FLIGHT PAUSE ---------------- -->
+          <section class="screen screen--flight" data-screen-panel="flight" aria-label="In-flight pause and environment" hidden>
+            <div class="sky" id="sky" data-sky="clear" aria-hidden="true">
+              <div class="sky__stars"></div>
+              <div class="sky__sun" id="skySun"></div>
+              <div class="sky__moon" id="skyMoon"></div>
+              <div class="sky__overcast"></div>
+              <div class="sky__clouds">
+                <span class="cloud c1"></span><span class="cloud c2"></span><span class="cloud c3"></span><span class="cloud c4"></span><span class="cloud c5"></span>
+              </div>
+              <svg class="sky__terrain" viewBox="0 0 1200 400" preserveAspectRatio="none">
+                <path class="t-far" d="M0 250 L90 215 L180 232 L300 180 L410 220 L520 170 L640 210 L760 160 L880 205 L1000 175 L1100 210 L1200 190 L1200 400 L0 400Z"/>
+                <path class="t-mid" d="M0 300 C120 260 220 285 330 255 S560 280 680 245 S900 270 1020 240 S1150 265 1200 255 L1200 400 L0 400Z"/>
+                <path class="t-sea" d="M0 330 L1200 318 L1200 400 L0 400Z"/>
+                <path class="t-near" d="M0 360 C160 330 300 352 450 336 S760 360 900 342 S1100 352 1200 340 L1200 400 L0 400Z"/>
+              </svg>
+              <div class="sky__haze"></div>
+              <div class="sky__fog"></div>
+              <div class="sky__headlight"></div>
+              <svg class="sky__contrail" viewBox="0 0 1200 600" preserveAspectRatio="none"><path d="M600 470 C640 420 700 400 760 330 S880 250 980 230"/></svg>
+            </div>
+
+            <div class="fpv" aria-hidden="true">
+              <span class="prop prop--tl"></span><span class="prop prop--tr"></span>
+              <div class="fpv__reticle"></div>
+              <div class="fpv__osd">
+                <span><em>ALT</em> <b id="osdAlt">1.5</b> m</span>
+                <span><em>SPD</em> <b id="osdSpd">0</b> km/h</span>
+              </div>
+              <div class="fpv__sticks"><span class="stick"><i></i></span><span class="stick"><i></i></span></div>
+            </div>
+
+            <div class="hud-tl">
+              <div class="fps-bar mono" id="fpsBar" role="status" aria-label="Frame rate">58 FPS · 1% 49 · 17.2ms</div>
+              <div class="perf-card" id="perfCard" hidden>
+                <div class="perf-card__row"><span>CPU</span><b id="perfCpu">9.8 ms</b></div>
+                <div class="perf-card__row"><span>GPU</span><b id="perfGpu">14.1 ms</b></div>
+                <div class="perf-card__row"><span>Tiles</span><b id="perfTiles">312 / 6 loading</b></div>
+                <div class="perf-card__row"><span>Collision</span><b>48 meshes</b></div>
+                <svg class="perf-card__spark" viewBox="0 0 120 28" preserveAspectRatio="none"><polyline id="perfSpark" points="0,14 120,14"/></svg>
+              </div>
+              <div class="race-chip" id="raceChip" hidden></div>
+            </div>
+
+            <aside class="pause-drawer" id="pauseDrawer" aria-label="Pause menu">
+              <div class="pause-drawer__head">
+                <span class="eyebrow eyebrow--accent"><span class="pulse-dot"></span>Paused</span>
+                <h3 class="pause-drawer__place" id="flightPlace">Portofino</h3>
+                <span class="pause-drawer__coords mono" id="flightCoords">Italy · 44.3030, 9.2090</span>
+              </div>
+              <div class="pause-drawer__actions">
+                <button type="button" class="btn btn--primary btn--sm" data-action="resume">▶ Resume</button>
+                <button type="button" class="btn btn--secondary btn--sm" data-action="reset-drone">↺ Reset Drone</button>
+                <button type="button" class="btn btn--secondary btn--sm" data-action="go-home">⌂ Home</button>
+              </div>
+              <div class="tabs" role="tablist" aria-label="Pause menu tabs">
+                <button type="button" class="tabs__tab" role="tab" id="ptab-flight" aria-selected="true" aria-controls="ppanel-flight" data-ptab="flight">Flight</button>
+                <button type="button" class="tabs__tab" role="tab" id="ptab-env" aria-selected="false" aria-controls="ppanel-env" tabindex="-1" data-ptab="env">Environment</button>
+              </div>
+              <div class="tabs__panel" id="ppanel-flight" role="tabpanel" aria-labelledby="ptab-flight">
+                <button type="button" class="toggle" role="switch" aria-checked="true" data-toggle="fps">
+                  <span class="toggle__label">FPS Counter</span><span class="toggle__track"><span class="toggle__thumb"></span></span>
+                </button>
+                <button type="button" class="toggle" role="switch" aria-checked="false" data-toggle="perf">
+                  <span class="toggle__label">Perf Overlay</span><span class="toggle__track"><span class="toggle__thumb"></span></span>
+                </button>
+                <button type="button" class="toggle" role="switch" aria-checked="false" data-toggle="props">
+                  <span class="toggle__label">Hide Propellers</span><span class="toggle__track"><span class="toggle__thumb"></span></span>
+                </button>
+                <div class="field-group">
+                  <span class="field-label" id="lbl-detail-flight">Detail Level</span>
+                  <div class="seg seg--block seg--sm" role="radiogroup" aria-labelledby="lbl-detail-flight" data-seg="detail">
+                    <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="slow">Slow</button>
+                    <button type="button" class="seg__opt" role="radio" aria-checked="true" data-value="balanced">Balanced</button>
+                    <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="high">High detail</button>
+                    <span class="seg__thumb" aria-hidden="true"></span>
+                  </div>
+                </div>
+                <button type="button" class="btn btn--secondary btn--block" data-action="open-race-builder">
+                  <svg class="btn__glyph" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 17V3m0 1h9l-2 3 2 3H4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+                  Race Builder <kbd class="kbd kbd--sm">B</kbd>
+                </button>
+              </div>
+              <div class="tabs__panel" id="ppanel-env" role="tabpanel" aria-labelledby="ptab-env" hidden>
+                <div class="field-group">
+                  <span class="field-label" id="lbl-tod">Time of Day</span>
+                  <div class="seg seg--block seg--sm seg--5" role="radiogroup" aria-labelledby="lbl-tod" data-seg="tod">
+                    <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="dawn">Dawn</button>
+                    <button type="button" class="seg__opt" role="radio" aria-checked="true" data-value="day">Day</button>
+                    <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="golden">Golden</button>
+                    <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="dusk">Dusk</button>
+                    <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="night">Night</button>
+                    <span class="seg__thumb" aria-hidden="true"></span>
+                  </div>
+                  <div class="slider-row">
+                    <span class="mono muted">05:00</span>
+                    <input type="range" class="slider" id="timeSlider" min="300" max="1380" step="5" value="780" aria-label="Time of day" aria-valuetext="13:00">
+                    <span class="mono muted">23:00</span>
+                  </div>
+                  <output class="slider-out mono" id="timeOut" for="timeSlider">13:00</output>
+                </div>
+                <div class="field-group">
+                  <span class="field-label" id="lbl-sky">Sky &amp; Clouds</span>
+                  <div class="seg seg--block seg--sm" role="radiogroup" aria-labelledby="lbl-sky" data-seg="skypreset">
+                    <button type="button" class="seg__opt" role="radio" aria-checked="true" data-value="clear">Clear</button>
+                    <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="partly">Partly Cloudy</button>
+                    <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="overcast">Overcast</button>
+                    <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="hazy">Hazy</button>
+                    <span class="seg__thumb" aria-hidden="true"></span>
+                  </div>
+                </div>
+                <button type="button" class="toggle" role="switch" aria-checked="true" data-toggle="fog">
+                  <span class="toggle__label">Distance Fog</span><span class="toggle__track"><span class="toggle__thumb"></span></span>
+                </button>
+                <button type="button" class="toggle" role="switch" aria-checked="false" data-toggle="headlight">
+                  <span class="toggle__label">Night Headlight</span><span class="toggle__track"><span class="toggle__thumb"></span></span>
+                </button>
+              </div>
+            </aside>
+
+            <div class="resume-hint" id="resumeHint" hidden>
+              <span class="pulse-dot pulse-dot--live"></span> Flying
+              <button type="button" class="btn btn--secondary btn--sm" data-action="pause">Pause <kbd class="kbd kbd--sm">Esc</kbd></button>
+            </div>
+
+            <aside class="shortcut-panel" id="shortcutPanel" aria-label="Shortcut reference">
+              <h4 class="shortcut-panel__title">Shortcuts</h4>
+              <dl class="shortcut-list">
+                <div><dt><kbd class="kbd kbd--sm">Esc</kbd></dt><dd>Pause / resume</dd></div>
+                <div><dt><kbd class="kbd kbd--sm">R</kbd></dt><dd>Drone to launch spot</dd></div>
+                <div><dt><kbd class="kbd kbd--sm">T</kbd></dt><dd>Turtle recovery</dd></div>
+                <div><dt><kbd class="kbd kbd--sm">P</kbd></dt><dd>Toggle propellers</dd></div>
+                <div><dt><kbd class="kbd kbd--sm">B</kbd></dt><dd>Race builder</dd></div>
+                <div><dt><kbd class="kbd kbd--sm">↑</kbd><kbd class="kbd kbd--sm">↓</kbd></dt><dd>Camera angle ±5°</dd></div>
+                <div><dt><kbd class="kbd kbd--sm">G</kbd></dt><dd>Toggle goggles</dd></div>
+                <div><dt><kbd class="kbd kbd--sm">L</kbd><kbd class="kbd kbd--sm">U</kbd></dt><dd>Link / unlink</dd></div>
+                <div><dt><kbd class="kbd kbd--sm">F5</kbd></dt><dd>Retry map</dd></div>
+              </dl>
+            </aside>
+          </section>
+
+          <!-- ---------------- SCREEN 4 · RACE BUILDER ---------------- -->
+          <section class="screen screen--race" data-screen-panel="race" aria-label="Race builder" hidden>
+            <div class="sky sky--race" aria-hidden="true">
+              <svg class="sky__terrain" viewBox="0 0 1200 400" preserveAspectRatio="none">
+                <path class="t-far" d="M0 250 L90 215 L180 232 L300 180 L410 220 L520 170 L640 210 L760 160 L880 205 L1000 175 L1100 210 L1200 190 L1200 400 L0 400Z"/>
+                <path class="t-mid" d="M0 300 C120 260 220 285 330 255 S560 280 680 245 S900 270 1020 240 S1150 265 1200 255 L1200 400 L0 400Z"/>
+                <path class="t-near" d="M0 360 C160 330 300 352 450 336 S760 360 900 342 S1100 352 1200 340 L1200 400 L0 400Z"/>
+              </svg>
+            </div>
+            <svg class="course" id="courseSvg" viewBox="0 0 1000 600" preserveAspectRatio="xMidYMid slice" aria-hidden="true"></svg>
+
+            <header class="pill-hud">
+              <button type="button" class="btn btn--ghost btn--sm" data-action="race-back">← Races</button>
+              <label class="pill-hud__name">
+                <span class="sr-only">Race name</span>
+                <input type="text" class="input input--bare" id="raceName" value="Harbor Ridge Sprint" maxlength="40" spellcheck="false">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 3.5l3 3L7 16H4v-3z" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+              </label>
+              <div class="seg seg--sm" role="radiogroup" aria-label="Race mode" data-seg="racemode">
+                <button type="button" class="seg__opt" role="radio" aria-checked="true" data-value="lap">Lap</button>
+                <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="p2p">Point-to-Point</button>
+                <span class="seg__thumb" aria-hidden="true"></span>
+              </div>
+              <button type="button" class="btn btn--secondary btn--sm" data-action="exit-to-pause">Exit to Pause</button>
+            </header>
+
+            <aside class="course-panel panel" aria-label="Course builder">
+              <div class="panel__head">
+                <h4 class="panel__title">Course Builder</h4>
+                <span class="panel__count" id="gateCount">0 gates</span>
+              </div>
+              <button type="button" class="btn btn--primary btn--block" data-action="place-gate">
+                ＋ Place Gate <kbd class="kbd kbd--sm kbd--on-accent">Space</kbd>
+              </button>
+              <ol class="gate-list" id="gateList" aria-label="Gates in course order"></ol>
+              <div class="course-panel__row">
+                <button type="button" class="btn btn--secondary btn--sm" data-action="undo-gate" id="undoBtn">↶ Undo</button>
+                <button type="button" class="btn btn--danger-ghost btn--sm" data-action="clear-gates" id="clearBtn">Clear</button>
+              </div>
+              <div class="course-panel__row">
+                <button type="button" class="btn btn--secondary" data-action="save-race">Save</button>
+                <button type="button" class="btn btn--cta" data-action="start-race" id="startRaceBtn">Start Race</button>
+              </div>
+              <p class="field-hint" id="startHint">Place at least 2 gates to start.</p>
+            </aside>
+
+            <aside class="gate-inspector panel" id="gateInspector" aria-label="Selected gate"></aside>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         02 · ONBOARDING FLOW
+         ================================================================ -->
+    <section class="view" id="view-onboarding" role="tabpanel" aria-labelledby="tab-onboarding" data-view-panel="onboarding" hidden>
+      <div class="view__intro">
+        <div>
+          <p class="eyebrow">02 · First-run experience</p>
+          <h2 class="view__title">Onboarding Flow</h2>
+          <p class="view__lede">Four steps from first launch to first flight, matching Liftoff Earth's real setup: style &amp; depth calibration, Google Maps key, Liftoff offline link, and a first launch spot.</p>
+        </div>
+        <button type="button" class="btn btn--secondary" data-action="launch-onboarding">Open as first-run modal ↗</button>
+      </div>
+
+      <div class="onboard-host" id="onboardHost">
+        <div class="onboard" id="onboard">
+          <header class="onboard__head">
+            <img class="onboard__icon" data-live-icon src="../assets/icons/icon-orbital-quad.png" alt="" width="40" height="40">
+            <div class="onboard__heading">
+              <p class="eyebrow">Pre-flight setup · <span id="obStepNum">Step 1 of 4</span></p>
+              <h3 class="onboard__title" id="obTitle">Welcome to Liftoff Earth</h3>
+            </div>
+            <button type="button" class="btn btn--icon btn--sm onboard__close" data-action="close-onboarding" aria-label="Close onboarding">✕</button>
+          </header>
+
+          <ol class="stepper" id="stepper" aria-label="Onboarding progress">
+            <li><button type="button" class="stepper__step" data-goto="1"><span class="stepper__dot">1</span><span class="stepper__label">Welcome</span></button></li>
+            <li><button type="button" class="stepper__step" data-goto="2"><span class="stepper__dot">2</span><span class="stepper__label">Maps key</span></button></li>
+            <li><button type="button" class="stepper__step" data-goto="3"><span class="stepper__dot">3</span><span class="stepper__label">Connect Liftoff</span></button></li>
+            <li><button type="button" class="stepper__step" data-goto="4"><span class="stepper__dot">4</span><span class="stepper__label">First flight</span></button></li>
+          </ol>
+          <div class="progress" aria-hidden="true"><span class="progress__fill" id="obProgress"></span></div>
+
+          <div class="onboard__body">
+            <!-- STEP 1 -->
+            <section class="ob-step" data-step="1" aria-labelledby="obTitle">
+              <div class="ob-hero">
+                <div class="ob-hero__globe" aria-hidden="true"><div class="globe globe--sm"><div class="globe__map"></div><div class="globe__shade"></div></div></div>
+                <div>
+                  <p class="ob-hero__lede">Fly your Liftoff drone over Google's photorealistic 3D Earth. Liftoff keeps the physics, rates and radio; Liftoff Earth draws the world and streams collision back.</p>
+                  <p class="credit">Earth imagery: NASA Visible Earth</p>
+                </div>
+              </div>
+              <h4 class="ob-sub">Choose your cockpit style</h4>
+              <div class="style-cards" role="radiogroup" aria-label="Visual style">
+                <button type="button" class="style-card" role="radio" aria-checked="true" data-theme-set="aurora">
+                  <span class="style-card__art style-card__art--aurora" aria-hidden="true"><i></i><b></b></span>
+                  <strong>Midnight Aurora</strong><small>Cool cobalt night, cyan → violet, soft wide shadows.</small>
+                </button>
+                <button type="button" class="style-card" role="radio" aria-checked="false" data-theme-set="ember">
+                  <span class="style-card__art style-card__art--ember" aria-hidden="true"><i></i><b></b></span>
+                  <strong>Ember Forge</strong><small>Warm charcoal, amber → rose, plush rounded depth.</small>
+                </button>
+                <button type="button" class="style-card" role="radio" aria-checked="false" data-theme-set="verdigris">
+                  <span class="style-card__art style-card__art--verdigris" aria-hidden="true"><i></i><b></b></span>
+                  <strong>Verdigris Telemetry</strong><small>Oxidised teal, mint → lime, crisp machined edges.</small>
+                </button>
+              </div>
+              <h4 class="ob-sub">Dark-depth calibration</h4>
+              <div class="calib">
+                <div class="calib__samples">
+                  <div class="calib__sample calib__sample--raised"><span>Extruded card</span></div>
+                  <div class="calib__sample calib__sample--well"><span>Recessed well</span></div>
+                </div>
+                <div class="calib__controls">
+                  <label class="field-label" for="depthSlider">Shadow depth <output class="mono" id="depthOut">100%</output></label>
+                  <input type="range" class="slider" id="depthSlider" min="60" max="160" step="5" value="100">
+                  <label class="check">
+                    <input type="checkbox" id="calibCheck">
+                    <span class="check__box" aria-hidden="true"></span>
+                    <span>I can distinguish the extruded card and the recessed well.</span>
+                  </label>
+                  <p class="field-hint">Raise the depth if your display crushes dark tones. Applies to every screen.</p>
+                </div>
+              </div>
+            </section>
+
+            <!-- STEP 2 -->
+            <section class="ob-step" data-step="2" hidden>
+              <div class="ob-grid">
+                <ol class="micro-guide">
+                  <li>
+                    <span class="micro-guide__n">1</span>
+                    <div><strong>Enable two APIs</strong><p>In Google Cloud Console, enable <b>Map Tiles API</b> (3D world) and <b>Geocoding API</b> (place search).</p></div>
+                  </li>
+                  <li>
+                    <span class="micro-guide__n">2</span>
+                    <div><strong>Set a budget cap</strong><p>Add a monthly budget alert. Personal flying sits well inside Google's free monthly credit.</p></div>
+                  </li>
+                  <li>
+                    <span class="micro-guide__n">3</span>
+                    <div><strong>Paste your key here</strong><p>Stored locally on this computer only. Never uploaded, never logged, always masked.</p></div>
+                  </li>
+                </ol>
+                <div class="key-card panel">
+                  <label class="field-label" for="apiKey">Google Maps API key</label>
+                  <div class="input-wrap">
+                    <svg class="input-wrap__icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="7" cy="10" r="3.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.5 10H18m-2.5 0v3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                    <input type="text" class="input" id="apiKey" placeholder="AIza…" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="keyRules keyMaskLine">
+                  </div>
+                  <ul class="rules" id="keyRules" aria-live="polite">
+                    <li data-rule="prefix">Starts with <code>AIza</code></li>
+                    <li data-rule="spaces">No spaces</li>
+                    <li data-rule="length">At least 30 characters</li>
+                  </ul>
+                  <p class="key-mask" id="keyMaskLine">Masked preview: <code id="keyMask">—</code></p>
+                  <div class="key-card__actions">
+                    <button type="button" class="btn btn--secondary btn--sm" data-action="fill-demo-key">Fill Demo Key</button>
+                    <button type="button" class="btn btn--ghost btn--sm" data-action="clear-key">Clear</button>
+                  </div>
+                  <div class="banner banner--info banner--compact">
+                    <span class="banner__icon" aria-hidden="true">🔒</span>
+                    <p>Liftoff Earth only reads the key from your local settings file. It is never shown in screenshots or logs.</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- STEP 3 -->
+            <section class="ob-step" data-step="3" hidden>
+              <div class="ob-grid">
+                <div class="checklist" role="group" aria-label="Pre-flight checklist">
+                  <label class="check check--card">
+                    <input type="checkbox" data-pre="offline">
+                    <span class="check__box" aria-hidden="true"></span>
+                    <span><strong>Start Liftoff offline</strong><small>Multiplayer stays off. Liftoff Earth refuses to link in online lobbies.</small></span>
+                  </label>
+                  <label class="check check--card">
+                    <input type="checkbox" data-pre="gfx">
+                    <span class="check__box" aria-hidden="true"></span>
+                    <span><strong>Disable AO, Bloom &amp; Depth of Field</strong><small>In Liftoff › Graphics. Keeps the goggles feed clean over the 3D map.</small></span>
+                  </label>
+                  <label class="check check--card">
+                    <input type="checkbox" data-pre="free">
+                    <span class="check__box" aria-hidden="true"></span>
+                    <span><strong>Start a Free Flight</strong><small>Any map works. The drone is moved onto Earth after linking.</small></span>
+                  </label>
+                </div>
+                <div class="link-card panel">
+                  <p class="eyebrow">Liftoff link</p>
+                  <div class="link-badge" id="linkBadge" data-state="waiting" role="status" aria-live="polite">
+                    <span class="link-badge__orb"><i></i></span>
+                    <span class="link-badge__text">
+                      <strong id="linkTitle">Waiting for Liftoff</strong>
+                      <small id="linkSub">Start a Free Flight to begin</small>
+                    </span>
+                  </div>
+                  <div class="link-steps" aria-hidden="true">
+                    <span data-ls="waiting">Waiting</span><i></i><span data-ls="handshake">Handshake</span><i></i><span data-ls="linked">Linked</span>
+                  </div>
+                  <dl class="telemetry">
+                    <div><dt>Channel</dt><dd class="mono">UDP · localhost</dd></div>
+                    <div><dt>Altitude</dt><dd class="mono" id="telAlt">—</dd></div>
+                    <div><dt>Collision</dt><dd class="mono" id="telCol">—</dd></div>
+                  </dl>
+                  <button type="button" class="btn btn--primary btn--block" data-action="simulate-link" id="simLinkBtn">Simulate Liftoff Link</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- STEP 4 -->
+            <section class="ob-step" data-step="4" hidden>
+              <h4 class="ob-sub">Pick your first launch spot</h4>
+              <div class="spot-cards" role="radiogroup" aria-label="Starter location" id="spotCards"></div>
+              <h4 class="ob-sub">Quick controls</h4>
+              <div class="quick-keys">
+                <div class="quick-key"><kbd class="kbd kbd--lg">Esc</kbd><span>Pause &amp; environment</span></div>
+                <div class="quick-key"><kbd class="kbd kbd--lg">R</kbd><span>Drone to launch spot</span></div>
+                <div class="quick-key"><span class="kbd-pair"><kbd class="kbd kbd--lg">↑</kbd><kbd class="kbd kbd--lg">↓</kbd></span><span>Goggle camera angle</span></div>
+                <div class="quick-key"><kbd class="kbd kbd--lg">B</kbd><span>Race builder</span></div>
+              </div>
+            </section>
+          </div>
+
+          <footer class="onboard__foot">
+            <button type="button" class="btn btn--ghost" data-action="ob-back" id="obBack">← Back</button>
+            <p class="onboard__gate" id="obGate" aria-live="polite"></p>
+            <button type="button" class="btn btn--primary" data-action="ob-next" id="obNext">Continue →</button>
+            <button type="button" class="btn btn--cta btn--lg" data-action="ob-finish" id="obFinish" hidden>Enter Liftoff Earth</button>
+          </footer>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         03 · BASE TEMPLATE & COMPONENTS
+         ================================================================ -->
+    <section class="view" id="view-system" role="tabpanel" aria-labelledby="tab-system" data-view-panel="system" hidden>
+      <div class="view__intro">
+        <div>
+          <p class="eyebrow">03 · Design system</p>
+          <h2 class="view__title">Base Template &amp; Components</h2>
+          <p class="view__lede">Everything here reads live from <code>tokens.css</code>. Switch styles in the header and watch every token, shadow and component re-render. Click a swatch to copy its token.</p>
+        </div>
+      </div>
+
+      <div class="sys-grid">
+        <!-- Tokens inspector -->
+        <article class="panel sys-card sys-card--wide" aria-labelledby="h-tokens">
+          <header class="sys-card__head"><h3 id="h-tokens">Design Tokens Inspector</h3><span class="badge badge--soft" id="tokThemeBadge">Midnight Aurora</span></header>
+          <h4 class="sys-sub">Color</h4>
+          <div class="swatches" id="tokSwatches"></div>
+          <h4 class="sys-sub">Smooth gradients</h4>
+          <div class="grad-chips" id="tokGradients"></div>
+          <div class="sys-split">
+            <div>
+              <h4 class="sys-sub">Neumorphic elevation</h4>
+              <div class="elev-row">
+                <div class="elev elev--extruded"><span>Extruded</span><code>--shadow-extruded</code></div>
+                <div class="elev elev--floating"><span>Floating</span><code>--shadow-floating</code></div>
+                <div class="elev elev--inset"><span>Inset / Recessed</span><code>--shadow-inset</code></div>
+                <div class="elev elev--glow"><span>Glowing CTA</span><code>--shadow-glow</code></div>
+              </div>
+            </div>
+            <div>
+              <h4 class="sys-sub">Radii</h4>
+              <div class="radii-row" id="tokRadii">
+                <div class="radius-sample" style="border-radius: var(--radius-xs)"><code>xs</code><span data-tok="--radius-xs"></span></div>
+                <div class="radius-sample" style="border-radius: var(--radius-sm)"><code>sm</code><span data-tok="--radius-sm"></span></div>
+                <div class="radius-sample" style="border-radius: var(--radius-md)"><code>md</code><span data-tok="--radius-md"></span></div>
+                <div class="radius-sample" style="border-radius: var(--radius-lg)"><code>lg</code><span data-tok="--radius-lg"></span></div>
+                <div class="radius-sample" style="border-radius: var(--radius-xl)"><code>xl</code><span data-tok="--radius-xl"></span></div>
+              </div>
+              <h4 class="sys-sub">Spacing</h4>
+              <div class="space-row" aria-hidden="true">
+                <span style="width: var(--sp-1)"></span><span style="width: var(--sp-2)"></span><span style="width: var(--sp-3)"></span><span style="width: var(--sp-4)"></span><span style="width: var(--sp-6)"></span><span style="width: var(--sp-7)"></span><span style="width: var(--sp-8)"></span><span style="width: var(--sp-9)"></span>
+              </div>
+              <p class="field-hint mono">4 · 8 · 12 · 16 · 24 · 32 · 40 · 56 px</p>
+            </div>
+          </div>
+          <h4 class="sys-sub">Typography</h4>
+          <div class="type-scale">
+            <div class="type-row"><code>Display · 38</code><span class="t-display">Fly anywhere on Earth</span></div>
+            <div class="type-row"><code>Title · 22</code><span class="t-title">Place Preview &amp; Launch Pin</span></div>
+            <div class="type-row"><code>Body · 15</code><span class="t-body">Liftoff owns the drone; the Viewer owns the world.</span></div>
+            <div class="type-row"><code>Label · 11</code><span class="eyebrow">Tile detail · Balanced</span></div>
+            <div class="type-row"><code>Mono · 13</code><span class="mono">44.3030, 9.2090 · 58 FPS · 17.2ms</span></div>
+          </div>
+        </article>
+
+        <!-- Base template blueprint -->
+        <article class="panel sys-card sys-card--wide" aria-labelledby="h-blueprint">
+          <header class="sys-card__head"><h3 id="h-blueprint">Base Template Blueprint</h3><span class="field-hint">Hover or focus a region to trace it</span></header>
+          <div class="blueprint-wrap">
+            <div class="blueprint" id="blueprint">
+              <div class="bp bp--top" data-region="top"><span>Top Bar</span><small>.app-topbar · icon lockup · status · Quit</small></div>
+              <div class="bp bp--primary" data-region="primary"><span>Primary Panel</span><small>.panel · lists, builders</small></div>
+              <div class="bp bp--stage" data-region="stage"><span>Viewport Stage</span><small>globe · map · flight sky</small></div>
+              <div class="bp bp--drawer" data-region="drawer"><span>Drawer / Inspector</span><small>preview · settings · gate</small></div>
+              <div class="bp bp--footer" data-region="footer"><span>Shortcut Footer</span><small>.hint-bar · kbd pills</small></div>
+            </div>
+            <ul class="bp-legend">
+              <li><button type="button" data-region-btn="top"><i></i>Top Bar<small>56px · icon, title, status, exit</small></button></li>
+              <li><button type="button" data-region-btn="primary"><i></i>Primary Panel<small>clamp(260px, 26%, 320px)</small></button></li>
+              <li><button type="button" data-region-btn="stage"><i></i>Viewport Stage<small>fluid · full-bleed backdrop</small></button></li>
+              <li><button type="button" data-region-btn="drawer"><i></i>Drawer / Inspector<small>clamp(240px, 24%, 300px)</small></button></li>
+              <li><button type="button" data-region-btn="footer"><i></i>Shortcut Footer<small>40px · kbd hints</small></button></li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Component catalog -->
+        <article class="panel sys-card" aria-labelledby="h-buttons">
+          <header class="sys-card__head"><h3 id="h-buttons">Buttons</h3><code class="tag">.btn</code></header>
+          <div class="cat-row">
+            <button type="button" class="btn btn--cta">Fly now</button>
+            <button type="button" class="btn btn--primary">Resume</button>
+            <button type="button" class="btn btn--secondary">Reset Drone</button>
+          </div>
+          <div class="cat-row">
+            <button type="button" class="btn btn--ghost">Quit</button>
+            <button type="button" class="btn btn--danger-ghost">Remove</button>
+            <button type="button" class="btn btn--icon" aria-label="Zoom in">+</button>
+            <button type="button" class="btn btn--secondary" disabled>Disabled</button>
+          </div>
+          <div class="cat-row">
+            <button type="button" class="btn btn--primary" data-action="demo-loading"><span class="btn__label">Save race</span></button>
+            <span class="field-hint">Click for loading state</span>
+          </div>
+        </article>
+
+        <article class="panel sys-card" aria-labelledby="h-seg">
+          <header class="sys-card__head"><h3 id="h-seg">Segmented &amp; Toggles</h3><code class="tag">.seg · .toggle</code></header>
+          <div class="seg seg--block" role="radiogroup" aria-label="Demo sort" data-seg="demo-sort">
+            <button type="button" class="seg__opt" role="radio" aria-checked="true" data-value="a">Favorites</button>
+            <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="b">Recent</button>
+            <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="c">A–Z</button>
+            <span class="seg__thumb" aria-hidden="true"></span>
+          </div>
+          <button type="button" class="toggle" role="switch" aria-checked="true" data-toggle="demo-a">
+            <span class="toggle__label">Distance Fog</span><span class="toggle__track"><span class="toggle__thumb"></span></span>
+          </button>
+          <button type="button" class="toggle" role="switch" aria-checked="false" data-toggle="demo-b">
+            <span class="toggle__label">Hide Propellers</span><span class="toggle__track"><span class="toggle__thumb"></span></span>
+          </button>
+          <button type="button" class="toggle" role="switch" aria-checked="false" disabled>
+            <span class="toggle__label">Disabled toggle</span><span class="toggle__track"><span class="toggle__thumb"></span></span>
+          </button>
+        </article>
+
+        <article class="panel sys-card" aria-labelledby="h-slider">
+          <header class="sys-card__head"><h3 id="h-slider">Sliders &amp; Inputs</h3><code class="tag">.slider · .input</code></header>
+          <label class="field-label" for="demoSlider">Camera angle offset <output class="mono" id="demoSliderOut">+20°</output></label>
+          <input type="range" class="slider" id="demoSlider" min="-45" max="60" step="5" value="20">
+          <label class="field-label" for="demoInput">Place name</label>
+          <input type="text" class="input" id="demoInput" placeholder="e.g. Lake Bled" aria-describedby="demoInputMsg">
+          <p class="field-msg" id="demoInputMsg">At least 2 characters.</p>
+        </article>
+
+        <article class="panel sys-card" aria-labelledby="h-badges">
+          <header class="sys-card__head"><h3 id="h-badges">Badges &amp; Kbd</h3><code class="tag">.badge · .kbd</code></header>
+          <div class="cat-row">
+            <span class="badge badge--cache">Cached 412 MB</span>
+            <span class="badge badge--live">Live Stream</span>
+            <span class="badge badge--moon">Cesium ion</span>
+            <span class="badge badge--fav">★ Favorite</span>
+          </div>
+          <div class="cat-row">
+            <span class="badge badge--ok">Linked</span>
+            <span class="badge badge--warn">Handshake</span>
+            <span class="badge badge--danger">Key rejected</span>
+            <span class="badge badge--soft">Lap · 8 gates</span>
+          </div>
+          <div class="cat-row">
+            <kbd class="kbd">Esc</kbd><kbd class="kbd">R</kbd><kbd class="kbd">↑</kbd><kbd class="kbd">↓</kbd><kbd class="kbd">Space</kbd><kbd class="kbd">F5</kbd>
+          </div>
+        </article>
+
+        <article class="panel sys-card" aria-labelledby="h-placecard">
+          <header class="sys-card__head"><h3 id="h-placecard">Place Card</h3><code class="tag">.place-card</code></header>
+          <div class="place-list place-list--static" id="demoPlaceCard"></div>
+          <p class="field-hint">Same component as Home, with select, favorite, clear and Fly now.</p>
+        </article>
+
+        <article class="panel sys-card" aria-labelledby="h-banners">
+          <header class="sys-card__head"><h3 id="h-banners">Banners, Toasts &amp; Dialog</h3><code class="tag">.banner · .toast · .dialog</code></header>
+          <div class="banner banner--info"><span class="banner__icon" aria-hidden="true">ℹ</span><p><strong>Refreshing 3D tiles.</strong> Automatic retry in 10 s.</p></div>
+          <div class="banner banner--success"><span class="banner__icon" aria-hidden="true">✓</span><p><strong>Linked.</strong> Drone holding a 1.5 m hover.</p></div>
+          <div class="banner banner--warn"><span class="banner__icon" aria-hidden="true">!</span><p><strong>Disk cache 92% full.</strong> Oldest places clear first.</p></div>
+          <div class="banner banner--danger"><span class="banner__icon" aria-hidden="true">✕</span><p><strong>Google rejected the key.</strong> Press <kbd class="kbd kbd--sm">F5</kbd> to retry.</p></div>
+          <div class="cat-row">
+            <button type="button" class="btn btn--secondary btn--sm" data-action="demo-toast" data-kind="success">Success toast</button>
+            <button type="button" class="btn btn--secondary btn--sm" data-action="demo-toast" data-kind="warn">Warning toast</button>
+            <button type="button" class="btn btn--primary btn--sm" data-action="demo-dialog">Open dialog</button>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         04 · ICON OPTIONS
+         ================================================================ -->
+    <section class="view" id="view-icons" role="tabpanel" aria-labelledby="tab-icons" data-view-panel="icons" hidden>
+      <div class="view__intro">
+        <div>
+          <p class="eyebrow">04 · App identity</p>
+          <h2 class="view__title">Icon Options</h2>
+          <p class="view__lede">Select an icon to preview it in real contexts. The choice also updates the board header, the Home screen lockup, onboarding and this tab's favicon.</p>
+        </div>
+      </div>
+
+      <div class="icon-gallery" id="iconGallery" role="radiogroup" aria-label="App icon option"></div>
+
+      <div class="ctx-grid">
+        <article class="panel ctx-card" aria-labelledby="h-ctx-dock">
+          <header class="sys-card__head"><h3 id="h-ctx-dock">macOS Dock · App Tile</h3><code class="tag">128 px</code></header>
+          <div class="dock-scene">
+            <div class="dock">
+              <span class="dock__app dock__app--a" aria-hidden="true"></span>
+              <span class="dock__app dock__app--b" aria-hidden="true"></span>
+              <span class="dock__app dock__app--active">
+                <img data-live-icon src="../assets/icons/icon-orbital-quad.png" alt="Selected icon at dock size" width="128" height="128">
+                <span class="dock__tip">Liftoff Earth</span>
+                <span class="dock__dot" aria-hidden="true"></span>
+              </span>
+              <span class="dock__app dock__app--c" aria-hidden="true"></span>
+              <span class="dock__sep" aria-hidden="true"></span>
+              <span class="dock__app dock__app--d" aria-hidden="true"></span>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel ctx-card" aria-labelledby="h-ctx-header">
+          <header class="sys-card__head"><h3 id="h-ctx-header">App Header Lockup</h3><code class="tag">32 px</code></header>
+          <div class="lockup-scene">
+            <div class="app-topbar app-topbar--demo">
+              <div class="app-lockup">
+                <img class="app-lockup__icon" data-live-icon src="../assets/icons/icon-orbital-quad.png" alt="" width="32" height="32">
+                <span class="app-lockup__name">Liftoff Earth</span>
+              </div>
+              <div class="app-topbar__spacer"></div>
+              <span class="btn btn--ghost btn--sm" aria-hidden="true">Quit</span>
+            </div>
+            <p class="field-hint">This lockup is the same component used by the Home screen top bar.</p>
+          </div>
+        </article>
+
+        <article class="panel ctx-card" aria-labelledby="h-ctx-splash">
+          <header class="sys-card__head"><h3 id="h-ctx-splash">Splash · Launch Card</h3><button type="button" class="btn btn--ghost btn--sm" data-action="replay-splash">Replay</button></header>
+          <div class="splash">
+            <div class="splash__glow" aria-hidden="true"></div>
+            <img class="splash__emblem" data-live-icon src="../assets/icons/icon-orbital-quad.png" alt="Selected icon on the launch card" width="112" height="112">
+            <p class="splash__name">Liftoff Earth</p>
+            <div class="splash__bar" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="splashBar"><span id="splashFill"></span></div>
+            <p class="splash__status mono" id="splashStatus">Streaming 3D tiles…</p>
+          </div>
+        </article>
+
+        <article class="panel ctx-card" aria-labelledby="h-ctx-fav">
+          <header class="sys-card__head"><h3 id="h-ctx-fav">Favicon &amp; Tray Sizes</h3><code class="tag">32 · 16 px</code></header>
+          <div class="fav-scene">
+            <div class="browser-tab">
+              <img data-live-icon src="../assets/icons/icon-orbital-quad.png" alt="Favicon at 16 pixels" width="16" height="16">
+              <span>Liftoff Earth</span><span class="browser-tab__x" aria-hidden="true">✕</span>
+            </div>
+            <div class="menubar menubar--dark">
+              <span class="menubar__apple" aria-hidden="true"></span><span>Finder</span><span class="menubar__grow"></span>
+              <img data-live-icon src="../assets/icons/icon-orbital-quad.png" alt="Tray icon at 16 pixels on dark menu bar" width="16" height="16">
+              <span class="mono">10:42</span>
+            </div>
+            <div class="menubar menubar--light">
+              <span class="menubar__apple" aria-hidden="true"></span><span>Finder</span><span class="menubar__grow"></span>
+              <img data-live-icon src="../assets/icons/icon-orbital-quad.png" alt="Tray icon at 16 pixels on light menu bar" width="16" height="16">
+              <span class="mono">10:42</span>
+            </div>
+            <div class="fav-sizes">
+              <figure><img data-live-icon src="../assets/icons/icon-orbital-quad.png" alt="Icon at 32 pixels" width="32" height="32"><figcaption>32</figcaption></figure>
+              <figure><img data-live-icon src="../assets/icons/icon-orbital-quad.png" alt="Icon at 16 pixels" width="16" height="16"><figcaption>16</figcaption></figure>
+              <figure class="fav-sizes__zoom"><canvas id="favZoom" width="16" height="16" role="img" aria-label="16 pixel icon magnified 4 times to check legibility"></canvas><figcaption>16 @ 4×</figcaption></figure>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <footer class="board-footer">
+      <p>Liftoff Earth design board · built by <strong>Claude (Claude Code CLI)</strong> · Personal use. Google logo &amp; attributions stay visible in the real Viewer. Earth imagery: NASA Visible Earth.</p>
+    </footer>
+  </main>
+
+  <!-- ================================================================
+       DIALOGS & TOASTS
+       ================================================================ -->
+  <dialog class="dialog dialog--onboard" id="onboardDialog" aria-label="Liftoff Earth onboarding">
+    <div id="onboardDialogHost"></div>
+  </dialog>
+
+  <dialog class="dialog" id="addPlaceDialog" aria-labelledby="addPlaceTitle">
+    <div class="dialog__card add-place" id="addPlaceForm">
+      <header class="dialog__head">
+        <h3 id="addPlaceTitle">Add place</h3>
+        <button type="button" class="btn btn--icon btn--sm" data-action="close-dialog" aria-label="Close">✕</button>
+      </header>
+      <div class="add-place__bar">
+        <div class="seg seg--sm" role="radiogroup" aria-label="Picker map style" data-seg="pickmode">
+          <button type="button" class="seg__opt" role="radio" aria-checked="true" data-value="sat">Satellite</button>
+          <button type="button" class="seg__opt" role="radio" aria-checked="false" data-value="map">Map</button>
+          <span class="seg__thumb" aria-hidden="true"></span>
+        </div>
+        <div class="input-wrap input-wrap--grow">
+          <svg class="input-wrap__icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.5 12.5L17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <input type="text" class="input" id="pickSearch" placeholder="Search a place, paste a Google Maps URL, or lat, lng" autocomplete="off" spellcheck="false" aria-describedby="pickMsg">
+        </div>
+        <button type="button" class="btn btn--secondary" data-action="pick-search">Find</button>
+      </div>
+      <div class="picker" id="picker" data-mode="sat" tabindex="0" role="application" aria-label="World map picker. Click to drop a pin.">
+        <div class="picker__img"></div>
+        <div class="picker__grid" aria-hidden="true"></div>
+        <div class="picker__pin" id="pickPin" aria-hidden="true"></div>
+        <p class="credit credit--picker">Earth imagery: NASA Visible Earth</p>
+      </div>
+      <p class="field-msg" id="pickMsg" aria-live="polite">Click the map or search to drop a pin.</p>
+      <div class="add-place__fields">
+        <label class="field-group">
+          <span class="field-label">Name</span>
+          <input type="text" class="input" id="pickName" placeholder="Place name" maxlength="32" autocomplete="off">
+        </label>
+        <div class="field-group">
+          <span class="field-label">Coordinates</span>
+          <output class="input input--readonly mono" id="pickCoords">—</output>
+        </div>
+      </div>
+      <footer class="dialog__foot">
+        <button type="button" class="btn btn--ghost" data-action="close-dialog">Cancel</button>
+        <button type="button" class="btn btn--cta" data-action="confirm-place" id="confirmPlaceBtn" disabled>Confirm place</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <dialog class="dialog" id="confirmDialog" aria-labelledby="confirmTitle" aria-describedby="confirmMsg">
+    <div class="dialog__card dialog__card--sm">
+      <div class="dialog__badge" id="confirmIcon" aria-hidden="true">!</div>
+      <h3 id="confirmTitle">Are you sure?</h3>
+      <p id="confirmMsg" class="muted">This cannot be undone.</p>
+      <footer class="dialog__foot">
+        <button type="button" class="btn btn--ghost" data-confirm="no">Cancel</button>
+        <button type="button" class="btn btn--danger" data-confirm="yes" id="confirmYes">Confirm</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <div class="toast-stack" id="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
+</body>
+</html>

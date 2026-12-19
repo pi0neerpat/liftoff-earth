@@ -1,0 +1,266 @@
+/* ==========================================================================
+   Liftoff Earth — Design System Tokens
+   Author: Gemini (Antigravity)
+   Architecture: 3 dark-mode neumorphic + smooth-gradient themes
+   ========================================================================== */
+
+:root,
+[data-theme="stratosphere"] {
+  --theme-name: "Stratosphere Slate";
+  --theme-tagline: "High-altitude slate indigo with glacial specular rims and ion-blue telemetry gradients.";
+
+  /* Base Surface Ramp (never pure #000000) */
+  --bg-canvas: #121721;
+  --bg-canvas-deep: #0d1119;
+  --bg-surface: #1a2130;
+  --bg-surface-elevated: #212a3d;
+  --bg-surface-hover: #253046;
+  --bg-inset: #10151f;
+  --bg-glass: rgba(24, 31, 46, 0.78);
+  --bg-scrim: rgba(7, 10, 17, 0.72);
+
+  /* Surface Curvature Gradients (subtle physical dome/convex feel) */
+  --grad-canvas: radial-gradient(circle at 18% 8%, #1e283b 0%, #121721 52%, #0c1018 100%);
+  --grad-surface: linear-gradient(145deg, #212a3c 0%, #171e2b 100%);
+  --grad-surface-elevated: linear-gradient(145deg, #273247 0%, #1b2333 100%);
+  --grad-inset: linear-gradient(145deg, #0e131d 0%, #151c29 100%);
+
+  /* Primary & Secondary Smooth Accent Gradients */
+  --accent-1: #38bdf8;
+  --accent-2: #3b82f6;
+  --accent-3: #6366f1;
+  --accent-secondary: #f59e0b;
+  --accent-on: #f8fbff;
+  --grad-accent: linear-gradient(135deg, #38bdf8 0%, #2563eb 54%, #4f46e5 100%);
+  --grad-accent-hover: linear-gradient(135deg, #56ccff 0%, #3b82f6 54%, #6366f1 100%);
+  --grad-accent-soft: linear-gradient(135deg, rgba(56, 189, 248, 0.2) 0%, rgba(79, 70, 229, 0.16) 100%);
+  --grad-track-active: linear-gradient(90deg, #38bdf8 0%, #3b82f6 60%, #6366f1 100%);
+  --glow-accent: rgba(56, 189, 248, 0.34);
+  --glow-atmosphere: rgba(56, 189, 248, 0.42);
+
+  /* Neumorphic Dual-Opposing Shadows (Top-Left Light Source) */
+  --neu-light: rgba(168, 202, 255, 0.085);
+  --neu-light-strong: rgba(190, 218, 255, 0.14);
+  --neu-dark: rgba(3, 6, 12, 0.82);
+  --neu-dark-soft: rgba(4, 7, 14, 0.62);
+
+  --shadow-extruded: -5px -5px 12px var(--neu-light), 6px 8px 16px var(--neu-dark);
+  --shadow-extruded-sm: -3px -3px 7px var(--neu-light), 4px 5px 10px var(--neu-dark-soft);
+  --shadow-floating: -7px -7px 18px var(--neu-light), 10px 14px 28px var(--neu-dark);
+  --shadow-inset: inset 4px 4px 9px var(--neu-dark), inset -3px -3px 7px var(--neu-light);
+  --shadow-inset-sm: inset 2px 2px 5px var(--neu-dark), inset -2px -2px 4px var(--neu-light);
+  --shadow-cta: -3px -3px 10px rgba(125, 211, 252, 0.16), 5px 8px 20px rgba(3, 6, 12, 0.72), 0 0 22px var(--glow-accent);
+
+  /* Crisp 1px Specular Hairline Borders (gameplay legibility) */
+  --border-subtle: rgba(180, 208, 255, 0.09);
+  --border-strong: rgba(180, 208, 255, 0.17);
+  --border-accent: rgba(56, 189, 248, 0.5);
+  --border-inset: rgba(148, 184, 240, 0.07);
+
+  /* Typography & Text Contrast (WCAG AA+) */
+  --text-primary: #edf3fc;
+  --text-secondary: #a4b4cd;
+  --text-muted: #7688a4;
+  --text-inverse: #0b1019;
+
+  /* Semantic Status Tokens */
+  --status-success: #34d399;
+  --status-success-bg: rgba(52, 211, 153, 0.14);
+  --status-warning: #fbbf24;
+  --status-warning-bg: rgba(251, 191, 36, 0.14);
+  --status-danger: #f87171;
+  --status-danger-bg: rgba(248, 113, 113, 0.15);
+  --status-info: #38bdf8;
+  --status-info-bg: rgba(56, 189, 248, 0.14);
+
+  /* Swatch preview helpers */
+  --swatch-1: #121721;
+  --swatch-2: #1a2130;
+  --swatch-3: #212a3d;
+  --swatch-4: #38bdf8;
+  --swatch-5: #4f46e5;
+
+  /* Focus Ring */
+  --ring-focus: 0 0 0 2px var(--bg-canvas), 0 0 0 4px var(--accent-1);
+
+  /* Type Scale & Families */
+  --font-sans: "Plus Jakarta Sans", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --text-xs: 0.75rem;     /* 12px */
+  --text-sm: 0.8125rem;   /* 13px */
+  --text-base: 0.875rem;  /* 14px */
+  --text-md: 1rem;        /* 16px */
+  --text-lg: 1.25rem;     /* 20px */
+  --text-xl: 1.625rem;    /* 26px */
+  --tracking-tight: -0.02em;
+  --tracking-normal: -0.005em;
+
+  /* Radii Hierarchy */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 26px;
+  --radius-pill: 999px;
+
+  /* Spacing Scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Motion */
+  --ease-tactile: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 140ms;
+  --dur-med: 240ms;
+}
+
+/* --------------------------------------------------------------------------
+   Theme 2: Tarmac Ember — Warm anodized carbon, bronze specular, sunset amber
+   -------------------------------------------------------------------------- */
+[data-theme="ember"] {
+  --theme-name: "Tarmac Ember";
+  --theme-tagline: "Warm charcoal-graphite carbon with champagne specular rims and golden-hour horizon gradients.";
+
+  --bg-canvas: #171312;
+  --bg-canvas-deep: #100d0c;
+  --bg-surface: #221c1a;
+  --bg-surface-elevated: #2c2421;
+  --bg-surface-hover: #332a26;
+  --bg-inset: #130f0e;
+  --bg-glass: rgba(34, 28, 25, 0.82);
+  --bg-scrim: rgba(11, 8, 7, 0.76);
+
+  --grad-canvas: radial-gradient(circle at 22% 10%, #2a211d 0%, #171312 52%, #0f0c0b 100%);
+  --grad-surface: linear-gradient(148deg, #29221f 0%, #1c1715 100%);
+  --grad-surface-elevated: linear-gradient(148deg, #332a26 0%, #221c19 100%);
+  --grad-inset: linear-gradient(148deg, #100d0c 0%, #191412 100%);
+
+  --accent-1: #fbbf24;
+  --accent-2: #f97316;
+  --accent-3: #e11d48;
+  --accent-secondary: #2dd4bf;
+  --accent-on: #19100b;
+  --grad-accent: linear-gradient(135deg, #fbbf24 0%, #f97316 52%, #dc2626 100%);
+  --grad-accent-hover: linear-gradient(135deg, #fcd34d 0%, #fb923c 52%, #ef4444 100%);
+  --grad-accent-soft: linear-gradient(135deg, rgba(251, 191, 36, 0.2) 0%, rgba(249, 115, 22, 0.16) 100%);
+  --grad-track-active: linear-gradient(90deg, #fbbf24 0%, #f97316 62%, #e11d48 100%);
+  --glow-accent: rgba(249, 115, 22, 0.36);
+  --glow-atmosphere: rgba(251, 146, 60, 0.44);
+
+  --neu-light: rgba(255, 214, 178, 0.09);
+  --neu-light-strong: rgba(255, 222, 190, 0.15);
+  --neu-dark: rgba(6, 3, 2, 0.86);
+  --neu-dark-soft: rgba(7, 4, 3, 0.68);
+
+  --shadow-extruded: -6px -6px 14px var(--neu-light), 7px 9px 18px var(--neu-dark);
+  --shadow-extruded-sm: -3px -3px 8px var(--neu-light), 4px 6px 12px var(--neu-dark-soft);
+  --shadow-floating: -8px -8px 20px var(--neu-light), 12px 16px 32px var(--neu-dark);
+  --shadow-inset: inset 4px 4px 10px var(--neu-dark), inset -3px -3px 7px var(--neu-light);
+  --shadow-inset-sm: inset 2px 2px 6px var(--neu-dark), inset -2px -2px 4px var(--neu-light);
+  --shadow-cta: -3px -3px 10px rgba(253, 224, 71, 0.18), 5px 8px 20px rgba(6, 3, 2, 0.78), 0 0 24px var(--glow-accent);
+
+  --border-subtle: rgba(255, 215, 185, 0.095);
+  --border-strong: rgba(255, 215, 185, 0.18);
+  --border-accent: rgba(251, 191, 36, 0.52);
+  --border-inset: rgba(255, 200, 165, 0.07);
+
+  --text-primary: #f7f1ec;
+  --text-secondary: #c1b0a5;
+  --text-muted: #8f7c71;
+  --text-inverse: #18110d;
+
+  --status-success: #4ade80;
+  --status-success-bg: rgba(74, 222, 128, 0.14);
+  --status-warning: #fbbf24;
+  --status-warning-bg: rgba(251, 191, 36, 0.15);
+  --status-danger: #fb7185;
+  --status-danger-bg: rgba(251, 113, 133, 0.16);
+  --status-info: #38bdf8;
+  --status-info-bg: rgba(56, 189, 248, 0.14);
+
+  --swatch-1: #171312;
+  --swatch-2: #221c1a;
+  --swatch-3: #2c2421;
+  --swatch-4: #fbbf24;
+  --swatch-5: #e11d48;
+
+  --ring-focus: 0 0 0 2px var(--bg-canvas), 0 0 0 4px var(--accent-1);
+}
+
+/* --------------------------------------------------------------------------
+   Theme 3: Aurora Obsidian — Deep pine-obsidian ceramic with polar mint-violet
+   -------------------------------------------------------------------------- */
+[data-theme="aurora"] {
+  --theme-name: "Aurora Obsidian";
+  --theme-tagline: "Deep polar-pine obsidian with cool mint specular edges and emerald-to-violet aurora gradients.";
+
+  --bg-canvas: #0f1618;
+  --bg-canvas-deep: #090e10;
+  --bg-surface: #162023;
+  --bg-surface-elevated: #1d2b2f;
+  --bg-surface-hover: #223338;
+  --bg-inset: #0c1214;
+  --bg-glass: rgba(19, 30, 34, 0.8);
+  --bg-scrim: rgba(4, 9, 11, 0.76);
+
+  --grad-canvas: radial-gradient(circle at 80% 10%, #192d31 0%, #0f1618 48%, #0a0f12 100%);
+  --grad-surface: linear-gradient(142deg, #1b282c 0%, #131b1e 100%);
+  --grad-surface-elevated: linear-gradient(142deg, #223338 0%, #172226 100%);
+  --grad-inset: linear-gradient(142deg, #0a1012 0%, #121a1d 100%);
+
+  --accent-1: #34d399;
+  --accent-2: #06b6d4;
+  --accent-3: #8b5cf6;
+  --accent-secondary: #eab308;
+  --accent-on: #061412;
+  --grad-accent: linear-gradient(135deg, #34d399 0%, #06b6d4 50%, #8b5cf6 100%);
+  --grad-accent-hover: linear-gradient(135deg, #52e5ad 0%, #22d3ee 50%, #a78bfa 100%);
+  --grad-accent-soft: linear-gradient(135deg, rgba(52, 211, 153, 0.2) 0%, rgba(139, 92, 246, 0.16) 100%);
+  --grad-track-active: linear-gradient(90deg, #34d399 0%, #06b6d4 55%, #8b5cf6 100%);
+  --glow-accent: rgba(52, 211, 153, 0.34);
+  --glow-atmosphere: rgba(45, 212, 191, 0.42);
+
+  --neu-light: rgba(152, 255, 224, 0.075);
+  --neu-light-strong: rgba(175, 255, 232, 0.13);
+  --neu-dark: rgba(2, 6, 8, 0.88);
+  --neu-dark-soft: rgba(3, 8, 10, 0.68);
+
+  --shadow-extruded: -4px -4px 11px var(--neu-light), 6px 8px 18px var(--neu-dark);
+  --shadow-extruded-sm: -2px -2px 7px var(--neu-light), 4px 5px 11px var(--neu-dark-soft);
+  --shadow-floating: -6px -6px 16px var(--neu-light), 10px 14px 30px var(--neu-dark);
+  --shadow-inset: inset 4px 4px 9px var(--neu-dark), inset -2px -2px 6px var(--neu-light);
+  --shadow-inset-sm: inset 2px 2px 5px var(--neu-dark), inset -2px -2px 4px var(--neu-light);
+  --shadow-cta: -3px -3px 10px rgba(110, 231, 183, 0.16), 5px 8px 20px rgba(2, 6, 8, 0.78), 0 0 24px var(--glow-accent);
+
+  --border-subtle: rgba(162, 242, 220, 0.09);
+  --border-strong: rgba(162, 242, 220, 0.18);
+  --border-accent: rgba(52, 211, 153, 0.5);
+  --border-inset: rgba(140, 224, 200, 0.07);
+
+  --text-primary: #eaf7f4;
+  --text-secondary: #9bbcb6;
+  --text-muted: #6c8f8a;
+  --text-inverse: #071311;
+
+  --status-success: #34d399;
+  --status-success-bg: rgba(52, 211, 153, 0.15);
+  --status-warning: #facc15;
+  --status-warning-bg: rgba(250, 204, 21, 0.14);
+  --status-danger: #fb7185;
+  --status-danger-bg: rgba(251, 113, 133, 0.15);
+  --status-info: #22d3ee;
+  --status-info-bg: rgba(34, 211, 238, 0.14);
+
+  --swatch-1: #0f1618;
+  --swatch-2: #162023;
+  --swatch-3: #1d2b2f;
+  --swatch-4: #34d399;
+  --swatch-5: #8b5cf6;
+
+  --ring-focus: 0 0 0 2px var(--bg-canvas), 0 0 0 4px var(--accent-1);
+}

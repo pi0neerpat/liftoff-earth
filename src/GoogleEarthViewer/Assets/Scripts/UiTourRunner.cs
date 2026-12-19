@@ -1,0 +1,1100 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using UnityEngine;
+
+namespace LiftoffPassthru
+{
+    internal sealed class UiTourRunner : MonoBehaviour
+    {
+        internal static bool Active { get; private set; }
+        internal static bool SuppressDiskWrites => Active;
+        internal static int TrackedRecentIndex { get; private set; } = -1;
+
+        private static UiTourRunner _instance;
+        private static string _outDir;
+        private static Vector2Int _size = new Vector2Int(1280, 720);
+        private static bool _prepared;
+        private Vector2 _originOffset;
+        private readonly Stack<(Vector2 Offset, bool NativePushed, bool ParentActive, EventType PrevType)> _originStack =
+            new Stack<(Vector2, bool, bool, EventType)>();
+        private Vector2 _activeWindowPos, _activeWindowDelta;
+        private EventType _activeEventType;
+        private bool _inSyntheticPass;
+        private int _lastInjectedFrame = -1;
+        private int _controlFrame = -1;
+        private bool _inputPositionMismatch;
+        private string _targetInput;
+        private readonly List<string> _inputTrace = new List<string>();
+        private readonly Dictionary<string, Rect> _controls = new Dictionary<string, Rect>();
+        private readonly Dictionary<(string Prefix, int Index), string> _segmentIds =
+            new Dictionary<(string, int), string>();
+        private readonly Queue<MouseInput> _input = new Queue<MouseInput>();
+
+        internal readonly struct MouseInput
+        {
+            internal readonly EventType Type;
+            internal readonly Vector2 WindowPos, Delta;
+            internal readonly int Button, ClickCount;
+
+            internal MouseInput(EventType type, Vector2 windowPos, Vector2 delta, int button, int clickCount)
+            {
+                Type = type;
+                WindowPos = windowPos;
+                Delta = delta;
+                Button = button;
+                ClickCount = clickCount;
+            }
+        }
+
+        [Serializable]
+        private sealed class Step
+        {
+            public string name, action, controlId, before, after, error, screenshot;
+            public float clickX, clickY;
+            public Rect targetRect;
+            public bool passed, skipped;
+        }
+
+        [Serializable]
+        private sealed class Report
+        {
+            public bool passed;
+            public int width, height;
+            public List<Step> steps = new List<Step>();
+            public List<string> exceptions = new List<string>();
+        }
+
+        private readonly Report _report = new Report();
+        private Step _step;
+
+        internal static void Prepare()
+        {
+            if (_prepared) return;
+            _prepared = true;
+            string[] args = System.Environment.GetCommandLineArgs();
+            for (int i = 1; i < args.Length; i++)
+            {
+                string arg = args[i];
+                if (arg == "-ui-tour")
+                {
+                    Active = true;
+                    if (i + 1 < args.Length && !args[i + 1].StartsWith("-", StringComparison.Ordinal))
+                        _outDir = args[++i];
+                }
+                else if (arg.StartsWith("-ui-tour=", StringComparison.Ordinal))
+                {
+                    Active = true;
+                    _outDir = arg.Substring("-ui-tour=".Length);
+                }
+                else if (arg == "-ui-tour-size" && i + 1 < args.Length)
+                {
+                    string[] size = args[i + 1].Split('x');
+                    if (size.Length == 2 &&
+                        int.TryParse(size[0], NumberStyles.None, CultureInfo.InvariantCulture, out int w) &&
+                        int.TryParse(size[1], NumberStyles.None, CultureInfo.InvariantCulture, out int h))
+                        _size = new Vector2Int(Mathf.Clamp(w, 640, 4096), Mathf.Clamp(h, 480, 4096));
+                }
+            }
+        }
+
+        internal static void TryAttach(GameObject host)
+        {
+            Prepare();
+            if (!Active) return;
+            try
+            {
+                if (string.IsNullOrWhiteSpace(_outDir))
+                    throw new ArgumentException("-ui-tour requires an output directory.");
+                _outDir = Path.GetFullPath(_outDir);
+                Directory.CreateDirectory(_outDir);
+                _instance = host.AddComponent<UiTourRunner>();
+            }
+            catch (Exception e)
+            {
+                Debug.LogError("UI tour: " + ViewerKey.Mask(e.Message));
+                Application.Quit(1);
+            }
+        }
+
+        internal readonly struct GuiPassScope : IDisposable
+        {
+            private readonly UiTourRunner _tour;
+            private readonly Event _current;
+            private readonly EventType _savedType, _type;
+            private readonly Vector2 _savedPosition, _savedDelta;
+            private readonly int _savedButton, _savedClickCount, _hotControl;
+            private readonly PointerType _savedPointerType;
+            private readonly EventModifiers _savedModifiers;
+
+            internal GuiPassScope(UiTourRunner tour, Event current, MouseInput input)
+            {
+                _tour = tour;
+                _current = current;
+                _savedType = current.type;
+                _savedPosition = current.mousePosition;
+                _savedDelta = current.delta;
+                _savedButton = current.button;
+                _savedClickCount = current.clickCount;
+                _savedPointerType = current.pointerType;
+                _savedModifiers = current.modifiers;
+                _type = input.Type;
+                _hotControl = GUIUtility.hotControl;
+
+                current.type = input.Type;
+                current.button = input.Button;
+                current.clickCount = input.ClickCount;
+                current.pointerType = PointerType.Mouse;
+                current.modifiers = EventModifiers.None;
+            }
+
+            public void Dispose()
+            {
+                if (_current == null) return;
+                try
+                {
+                    Matrix4x4 matrix = GUI.matrix;
+                    _tour._inputTrace.Add($"{_type}/{_current.rawType}->{_current.type} " +
+                        $"windowMouse={_tour._activeWindowPos:F2} " +
+                        $"hotControl={_hotControl}->{GUIUtility.hotControl} scale=({matrix.m00:F3},{matrix.m11:F3}) {_tour._targetInput}");
+                }
+                finally
+                {
+                    _current.type = _savedType;
+                    _current.button = _savedButton;
+                    _current.clickCount = _savedClickCount;
+                    _current.pointerType = _savedPointerType;
+                    _current.modifiers = _savedModifiers;
+                    _current.delta = _savedDelta;
+                    _current.mousePosition = _savedPosition;
+                    _tour._inSyntheticPass = false;
+                }
+            }
+        }
+
+        internal static GuiPassScope BeginGuiPass()
+        {
+            if (!Active || !_instance) return default;
+            var tour = _instance;
+            tour._originOffset = Vector2.zero;
+            tour._originStack.Clear();
+            Event current = Event.current;
+            if (current == null || current.type != EventType.Repaint) return default;
+
+            if (tour._input.Count != 0 && tour._lastInjectedFrame != Time.frameCount)
+            {
+                tour._lastInjectedFrame = Time.frameCount;
+                var input = tour._input.Dequeue();
+                var scope = new GuiPassScope(tour, current, input);
+                tour._targetInput = "target not reached";
+                tour._activeWindowPos = input.WindowPos;
+                tour._activeWindowDelta = input.Delta;
+                tour._activeEventType = input.Type;
+                tour._inSyntheticPass = true;
+                tour.SyncSyntheticMouse();
+                return scope;
+            }
+
+            tour.BeginControlFrame();
+            return default;
+        }
+
+        private void BeginControlFrame()
+        {
+            if (_controlFrame == Time.frameCount) return;
+            _controlFrame = Time.frameCount;
+            _controls.Clear();
+        }
+
+        private Vector2 CurrentLocalMouse() => (_activeWindowPos / ViewerUi.Scale) - _originOffset;
+
+        private void SyncSyntheticMouse()
+        {
+            if (!_inSyntheticPass) return;
+            Event e = Event.current;
+            if (e == null) return;
+            Vector2 localPosition = CurrentLocalMouse();
+            e.mousePosition = localPosition;
+            e.delta = _activeWindowDelta / ViewerUi.Scale;
+            _inputPositionMismatch |= e.mousePosition != localPosition;
+        }
+
+        internal static Vector2 BeginScrollView(Rect position, Vector2 scrollPosition, Rect viewRect,
+            bool alwaysShowHorizontal = false, bool alwaysShowVertical = false)
+        {
+            if (PushSyntheticClip(position, position.position - scrollPosition)) return scrollPosition;
+            Vector2 nextScroll = GUI.BeginScrollView(position, scrollPosition, viewRect, alwaysShowHorizontal, alwaysShowVertical);
+            PushOrigin(position.position - nextScroll, nativePushed: true);
+            return nextScroll;
+        }
+
+        internal static void EndScrollView()
+        {
+            if (PopOrigin()) GUI.EndScrollView();
+        }
+
+        internal static void BeginGroup(Rect position)
+        {
+            if (PushSyntheticClip(position, position.position)) return;
+            GUI.BeginGroup(position);
+            PushOrigin(position.position, nativePushed: true);
+        }
+
+        internal static void EndGroup()
+        {
+            if (PopOrigin()) GUI.EndGroup();
+        }
+
+        private static bool PushSyntheticClip(Rect position, Vector2 offset)
+        {
+            if (!Active || !_instance || !_instance._inSyntheticPass) return false;
+            // Native GUIClip can mask input using the OS cursor during a synthetic pass.
+            _instance.SyncSyntheticMouse();
+            Event current = Event.current;
+            EventType prevType = current?.type ?? EventType.Ignore;
+            bool parentActive = prevType == _instance._activeEventType;
+            bool allowInside = position.Contains(_instance.CurrentLocalMouse()) ||
+                (GUIUtility.hotControl != 0 && (_instance._activeEventType == EventType.MouseDrag ||
+                    _instance._activeEventType == EventType.MouseUp));
+            PushOrigin(offset, nativePushed: false, parentActive: parentActive, prevType: prevType);
+            if (!allowInside && parentActive)
+                current.type = EventType.Ignore;
+            _instance.SyncSyntheticMouse();
+            return true;
+        }
+
+        private static void PushOrigin(Vector2 offset, bool nativePushed, bool parentActive = false, EventType prevType = EventType.Ignore)
+        {
+            if (!Active || !_instance) return;
+            _instance._originStack.Push((_instance._originOffset, nativePushed, parentActive, prevType));
+            _instance._originOffset += offset;
+        }
+
+        private static bool PopOrigin()
+        {
+            if (!Active || !_instance) return true;
+            var (offset, nativePushed, parentActive, prevType) = _instance._originStack.Pop();
+            _instance._originOffset = offset;
+            if (nativePushed) return true;
+            _instance.SyncSyntheticMouse();
+
+            Event current = Event.current;
+            if (parentActive && current != null && current.type == EventType.Ignore)
+                current.type = prevType;
+            return false;
+        }
+
+        internal static void RecordControl(string id, Rect localRect)
+        {
+            if (!Active || !_instance) return;
+            if (_instance._inSyntheticPass)
+            {
+                _instance.SyncSyntheticMouse();
+                if (id == _instance._step.controlId)
+                {
+                    Event e = Event.current;
+                    _instance._targetInput = $"targetMouse={e.mousePosition:F2} localRect={localRect:F2} " +
+                        $"inside={localRect.Contains(e.mousePosition)} targetEvent={e.type}";
+                }
+                return;
+            }
+            if (Event.current == null || Event.current.type != EventType.Repaint) return;
+            _instance.BeginControlFrame();
+            float scale = ViewerUi.Scale;
+            _instance._controls[id] = new Rect((localRect.position + _instance._originOffset) * scale, localRect.size * scale);
+        }
+
+        internal static void RecordSegment(string idPrefix, int index, Rect localRect)
+        {
+            if (!Active || !_instance || string.IsNullOrEmpty(idPrefix)) return;
+            if (!_instance._inSyntheticPass && Event.current.type != EventType.Repaint) return;
+            var key = (idPrefix, index);
+            if (!_instance._segmentIds.TryGetValue(key, out string id))
+                _instance._segmentIds[key] = id = idPrefix + "." + index.ToString(CultureInfo.InvariantCulture);
+            RecordControl(id, localRect);
+        }
+
+        private static bool OnScreen(Rect r) => r.width > 0 && r.height > 0 &&
+            r.xMin >= -0.5f && r.yMin >= -0.5f &&
+            r.xMax <= Screen.width + 0.5f && r.yMax <= Screen.height + 0.5f;
+
+        private Rect Target(string id)
+        {
+            Require(_controls.TryGetValue(id, out Rect rect), "Control was not drawn: " + id);
+            _step.targetRect = rect;
+            Require(OnScreen(rect), "Control is outside the window: " + id);
+            return rect;
+        }
+
+        private static void Require(bool condition, string message)
+        {
+            if (!condition) throw new InvalidOperationException(message);
+        }
+
+        private static IEnumerator Frames(int count)
+        {
+            for (int i = 0; i < count; i++) yield return null;
+        }
+
+        private void Mouse(EventType type, Vector2 windowPos, Vector2 delta = default)
+        {
+            _input.Enqueue(new MouseInput(type, windowPos, delta, button: 0, clickCount: 1));
+        }
+
+        private IEnumerator WaitForInput()
+        {
+            float deadline = Time.realtimeSinceStartup + 3f;
+            while (_input.Count != 0 && Time.realtimeSinceStartup < deadline) yield return null;
+            Require(_input.Count == 0, "The Viewer stopped drawing before the input was delivered.");
+            Require(!_inputPositionMismatch, "The IMGUI event did not retain the requested mouse position.");
+            yield return Frames(2);
+        }
+
+        private IEnumerator ClickControl(string id)
+        {
+            yield return Frames(2);
+            Vector2 point = Target(id).center;
+            _step.clickX = point.x;
+            _step.clickY = point.y;
+            Mouse(EventType.MouseMove, point);
+            Mouse(EventType.MouseDown, point);
+            Mouse(EventType.MouseUp, point);
+            yield return WaitForInput();
+        }
+
+        private IEnumerator ClickRect(Vector2 point)
+        {
+            Require(point.x >= 0f && point.x < Screen.width && point.y >= 0f && point.y < Screen.height,
+                "Synthetic mouse position is outside the window.");
+            _step.clickX = point.x;
+            _step.clickY = point.y;
+            Mouse(EventType.MouseMove, point);
+            Mouse(EventType.MouseDown, point);
+            Mouse(EventType.MouseUp, point);
+            yield return WaitForInput();
+        }
+
+        private IEnumerator ScrollPreviewControlIntoView(HomeMenu home, string id)
+        {
+            yield return Frames(2);
+            Require(_controls.TryGetValue(id, out Rect control), "Preview control was not drawn: " + id);
+            Rect viewport = home.PreviewViewportForTour;
+            float scale = ViewerUi.Scale;
+            if (control.yMin / scale < viewport.yMin || control.yMax / scale > viewport.yMax)
+            {
+                home.ScrollPreviewByForTour(control.center.y / scale - viewport.center.y);
+                yield return Frames(3);
+            }
+        }
+
+        private static Rect ScaleRect(Rect rect, float scale) =>
+            new Rect(rect.position * scale, rect.size * scale);
+
+        private static Rect Intersect(Rect first, Rect second)
+        {
+            float xMin = Mathf.Max(first.xMin, second.xMin), yMin = Mathf.Max(first.yMin, second.yMin);
+            return new Rect(xMin, yMin, Mathf.Max(0f, Mathf.Min(first.xMax, second.xMax) - xMin),
+                Mathf.Max(0f, Mathf.Min(first.yMax, second.yMax) - yMin));
+        }
+
+        private IEnumerator DragControl(string id, float startNormX, float endNormX)
+        {
+            yield return Frames(2);
+            Rect rect = Target(id);
+            var start = new Vector2(Mathf.Lerp(rect.xMin, rect.xMax, startNormX), rect.center.y);
+            var end = new Vector2(Mathf.Lerp(rect.xMin, rect.xMax, endNormX), rect.center.y);
+            _step.clickX = start.x;
+            _step.clickY = start.y;
+            Mouse(EventType.MouseMove, start);
+            Mouse(EventType.MouseDown, start);
+            Mouse(EventType.MouseDrag, end, end - start);
+            Mouse(EventType.MouseUp, end);
+            yield return WaitForInput();
+        }
+
+        private void BeginStep(string name, string action, string controlId = "")
+        {
+            _inputTrace.Clear();
+            _inputPositionMismatch = false;
+            _step = new Step
+            {
+                name = name, action = action, controlId = controlId,
+                before = "", after = "", error = "", screenshot = "",
+            };
+            _report.steps.Add(_step);
+        }
+
+        private static string Display<T>(T value) => ViewerKey.Mask(Convert.ToString(value, CultureInfo.InvariantCulture));
+
+        private IEnumerator Change<T>(string name, string id, Func<T> read, T expected, string screenshot = null)
+        {
+            BeginStep(name, "click", id);
+            _step.before = Display(read());
+            yield return ClickControl(id);
+            T value = read();
+            _step.after = Display(value);
+            Require(EqualityComparer<T>.Default.Equals(value, expected), "Expected " + Display(expected) + " after clicking " + id);
+            if (screenshot != null) yield return Capture(screenshot);
+            _step.passed = true;
+        }
+
+        private IEnumerator Flip(string name, string id, Func<bool> read)
+        {
+            bool original = read();
+            yield return Change(name, id, read, !original);
+            yield return Change("Restore " + name, id, read, original);
+        }
+
+        private IEnumerator Capture(string filename)
+        {
+            string path = Path.Combine(_outDir, filename);
+            if (File.Exists(path)) File.Delete(path);
+            yield return new WaitForEndOfFrame();
+            ScreenCapture.CaptureScreenshot(path);
+            yield return Frames(2);
+            float deadline = Time.realtimeSinceStartup + 3f;
+            while (!File.Exists(path) && Time.realtimeSinceStartup < deadline) yield return null;
+            Require(File.Exists(path), "Screenshot was not written: " + filename);
+            _step.screenshot = filename;
+        }
+
+        private void CheckLayout(string firstId, string secondId)
+        {
+            Require(_controls.TryGetValue(firstId, out Rect first), "Missing panel: " + firstId);
+            Require(_controls.TryGetValue(secondId, out Rect second), "Missing panel: " + secondId);
+            Require(!first.Overlaps(second), "Panels overlap: " + firstId + ", " + secondId);
+            foreach (var entry in _controls)
+                Require(OnScreen(entry.Value), "Control is outside the window: " + entry.Key);
+        }
+
+        private void CheckPauseLayout(bool environment = false)
+        {
+            CheckLayout("pause.drawer", "pause.hotkeys");
+            Rect drawer = _controls["pause.drawer"], hotkeys = _controls["pause.hotkeys"];
+            Require(drawer.xMin < Screen.width * 0.25f && drawer.yMin >= 34f * ViewerUi.Scale,
+                "Pause drawer is not in the upper-left area.");
+            Require(hotkeys.center.x > Screen.width * 0.5f && hotkeys.center.y > Screen.height * 0.5f,
+                "Pause shortcuts are not in the lower-right area.");
+            Require(_controls.ContainsKey("pause.tab.flight") && _controls.ContainsKey("pause.tab.environment"),
+                "Expected Flight and Environment tabs.");
+            Require(Mathf.Abs(_controls["pause.tab.flight"].width - _controls["pause.tab.environment"].width) <= 2f,
+                "Flight and Environment tabs have different widths.");
+            if (environment)
+            {
+                CheckSegments("pause.env.time", 5);
+                CheckSegments("pause.env.sky", 4);
+            }
+            else CheckSegments("pause.detail", ViewerConfig.Presets.Length);
+            foreach (var entry in _controls)
+                if (entry.Key != "pause.hotkeys")
+                    Require(!entry.Key.Contains("hotkeys"), "Pause shortcuts unexpectedly have a button or tab.");
+        }
+
+        private void CheckSegments(string prefix, int count)
+        {
+            for (int i = 0; i < count; i++)
+                Require(_controls.ContainsKey(prefix + "." + i), "Missing segment: " + prefix + "." + i);
+            float width = _controls[prefix + ".0"].width;
+            for (int i = 1; i < count; i++)
+                Require(Mathf.Abs(width - _controls[prefix + "." + i].width) <= 2f,
+                    "Segment widths differ: " + prefix);
+        }
+
+        private void CheckRaceControls(string prefix)
+        {
+            float minHeight = 26f * ViewerUi.Scale;
+            var controls = new List<KeyValuePair<string, Rect>>();
+            foreach (var entry in _controls)
+            {
+                if (!entry.Key.StartsWith(prefix, StringComparison.Ordinal) || entry.Key.EndsWith(".panel") ||
+                    entry.Key == "race.builder.mode_toggle") continue;
+                Require(entry.Value.height >= minHeight, "Race control is too short: " + entry.Key);
+                controls.Add(entry);
+            }
+            for (int i = 0; i < controls.Count; i++)
+                for (int j = i + 1; j < controls.Count; j++)
+                {
+                    Rect overlap = Intersect(controls[i].Value, controls[j].Value);
+                    // Adjacent segments can share a boundary within floating-point error after scaling.
+                    Require(overlap.width <= 0.01f || overlap.height <= 0.01f,
+                        "Race controls overlap: " + controls[i].Key + ", " + controls[j].Key);
+                }
+        }
+
+        private void CheckHomeLayout(bool requireThumbnail = false)
+        {
+            CheckLayout("home.places.panel", "home.side.panel");
+            CheckHomeQuitLayout();
+            foreach (string id in _controls.Keys)
+                Require(!id.Contains("hotkeys"), "Home rendered a shortcuts panel.");
+            if (_controls.TryGetValue("home.thumbnail", out Rect thumbnail))
+            {
+                Require(OnScreen(thumbnail) && !thumbnail.Overlaps(_controls["home.places.panel"]) &&
+                    !thumbnail.Overlaps(_controls["home.side.panel"]) &&
+                    (!_controls.TryGetValue("home.banner", out Rect banner) || !thumbnail.Overlaps(banner)),
+                    "Home thumbnail is clipped or overlaps Places, Settings, or the status banner.");
+            }
+            else if (requireThumbnail && Screen.width == 1280 && Screen.height == 720 &&
+                PlaceController.Instance && PlaceController.Instance.RecentCount > 0)
+                Require(false, "Home thumbnail was missing at 1280x720 despite having a recent place.");
+            if (!_controls.TryGetValue("home.place.0.row", out Rect row)) return;
+            Require(_controls.TryGetValue("home.place.0.card", out Rect card) && card.height / ViewerUi.Scale <= 100f,
+                "Home place card was not recorded or exceeds 100 logical px.");
+            Require(_controls.TryGetValue("home.place.0.fly", out Rect fly) && !fly.Overlaps(row),
+                "Home place card controls overlap.");
+            if (_controls.TryGetValue("home.place.0.cache_clear", out Rect clear))
+                Require(clear.height >= 26f * ViewerUi.Scale && card.Contains(clear.min) && card.Contains(clear.max) &&
+                    !clear.Overlaps(fly) && !clear.Overlaps(row), "Home cache control is clipped or overlaps another card control.");
+        }
+
+        private void CheckHomeQuitLayout()
+        {
+            Require(_controls.TryGetValue("home.quit", out Rect quit) && OnScreen(quit),
+                "Home Quit was not drawn fully inside the window.");
+            foreach (var control in _controls)
+                if (control.Key != "home.quit")
+                    Require(!quit.Overlaps(control.Value), "Home Quit overlaps " + control.Key + ".");
+        }
+
+        private void CheckFlightHud()
+        {
+            Require(_controls.TryGetValue("hud.perf_overlay", out Rect perf), "Perf Overlay was not drawn in Flight.");
+            Require(_controls.TryGetValue("hud.speed", out Rect speed), "Speed HUD was not drawn in Flight.");
+            Require(_controls.TryGetValue("hud.altitude", out Rect altitude), "Altitude HUD was not drawn in Flight.");
+            float scale = ViewerUi.Scale;
+            Rect fps = new Rect(12f, 10f, 180f, 20f);
+            Require(perf.yMin / scale <= (ViewerUi.Width >= 440f ? 20f : 34f), "Perf Overlay is too low in Flight.");
+            Require(perf.width <= 520f * scale + 0.5f,
+                $"Perf Overlay width {perf.width:0.##} px exceeds the compact limit of {520f * scale:0.##} px.");
+            fps = new Rect(fps.position * scale, fps.size * scale);
+            Require(!perf.Overlaps(fps), "Perf Overlay overlaps the FPS counter.");
+            Require(!perf.Overlaps(speed) && !perf.Overlaps(altitude), "Perf Overlay overlaps flight telemetry.");
+            if (ViewerUi.Width >= 480f)
+                Require(Screen.width - speed.xMax >= 40f * scale, "Flight telemetry has less than 40 px of right padding.");
+            Require(altitude.yMin - speed.yMax >= 16f * scale, "Flight telemetry rows are less than 16 px apart.");
+        }
+
+        private void CheckDroneTrail()
+        {
+            var trail = Link.Instance.Trail;
+            Require(trail && trail.PlayerIndex == 0 && trail.TrailColor == Color.white,
+                "The drone contrail is missing or its default player color is not white.");
+            Require(DroneTrail.PlayerPalette.Length >= 7 &&
+                new HashSet<Color>(DroneTrail.PlayerPalette).Count == DroneTrail.PlayerPalette.Length,
+                "The drone contrail palette must contain at least seven distinct colors.");
+        }
+
+        private IEnumerator CheckCloudFrames(CloudLayer3D clouds)
+        {
+            Require(clouds && clouds.ShaderSupported, "3D cloud shader failed to compile or load.");
+            Require(clouds.LastRenderedPuffCount > 0 && clouds.BaseAltitudeMeters >= 900f,
+                "The Earth cloud layer was not submitted or its base altitude is below 900 metres.");
+            const int frames = 20;
+            float elapsed = 0f;
+            for (int i = 0; i < frames; i++)
+            {
+                yield return null;
+                elapsed += Time.unscaledDeltaTime;
+            }
+            float averageMs = elapsed * 1000f / frames;
+            _step.after = averageMs.ToString("0.0", CultureInfo.InvariantCulture) + " ms average over 20 frames";
+            Require(averageMs > 0f && averageMs < 50f, "Cloud scene frame time exceeded the tour budget. " + _step.after);
+        }
+
+        private static string ThumbnailFileState()
+        {
+            string dir = PlaceThumbnailStore.ThumbnailDirectory;
+            if (!Directory.Exists(dir)) return null;
+            string[] files = Directory.GetFiles(dir);
+            Array.Sort(files, StringComparer.Ordinal);
+            for (int i = 0; i < files.Length; i++)
+            {
+                var file = new FileInfo(files[i]);
+                files[i] += "|" + file.Length + "|" + file.LastWriteTimeUtc.Ticks;
+            }
+            return string.Join("\n", files);
+        }
+
+        private static int PresetIndex(string preset) => Array.FindIndex(ViewerConfig.Presets, value => value.name == preset);
+
+        private IEnumerator Tour(HomeMenu home, Action restoreDetail, Action restoreEnvironment)
+        {
+            string thumbnailFiles = ThumbnailFileState();
+            BeginStep("Home layout", "inspect");
+            float deadline = Time.realtimeSinceStartup + 3f;
+            while (!KeyPrompt.Active && (!HomeMenu.Open || !_controls.ContainsKey("home.places.panel")) &&
+                Time.realtimeSinceStartup < deadline) yield return null;
+            Require(!KeyPrompt.Active, "Home is blocked. Configure the Google Maps API key in the Viewer before running the tour.");
+            Require(HomeMenu.Open, "Home did not open before the tour timed out.");
+            CheckHomeLayout(requireThumbnail: true);
+            yield return Capture("01_home.png");
+            _step.passed = true;
+
+            BeginStep("Home thumbnail arrow selection", "inspect");
+            if (_controls.ContainsKey("home.thumbnail"))
+            {
+                int selectedRow = home.SelectedThumbnailRowForTour;
+                home.SelectNextPlaceForTour();
+                Require(home.SelectedThumbnailRowForTour != selectedRow ||
+                    !PlaceController.Instance || PlaceController.Instance.RecentCount == 0,
+                    "Home arrow selection did not advance to another thumbnail.");
+                yield return Frames(2);
+                CheckHomeLayout(requireThumbnail: true);
+                Require(_controls.ContainsKey("home.thumbnail"), "Home thumbnail disappeared after arrow selection.");
+                yield return Capture("01b_home_thumbnail_selected.png");
+                _step.passed = true;
+            }
+            else _step.skipped = true;
+
+            BeginStep("Home Quit guard", "click", "home.quit");
+            yield return ClickControl("home.quit");
+            Require(home.QuitRequestedForTour, "Home Quit did not set the UI tour guard.");
+            home.ResetQuitRequestedForTour();
+            Require(!home.QuitRequestedForTour, "Home Quit guard did not reset after the tour check.");
+            _step.passed = true;
+
+            yield return Change("Open Settings", "home.settings.toggle", () => home.SettingsOpenForTour, true, "02_home_settings.png");
+            CheckHomeLayout();
+            string originalPreset = ViewerKey.Config.PresetName;
+            int originalIndex = PresetIndex(originalPreset);
+            int nextIndex = originalIndex == 0 ? 1 : 0;
+            yield return Change("Tile detail", "home.settings.detail." + nextIndex, () => ViewerKey.Config.PresetName, ViewerConfig.Presets[nextIndex].name);
+            CheckSegments("home.settings.detail", ViewerConfig.Presets.Length);
+            if (originalIndex >= 0)
+                yield return Change("Restore tile detail", "home.settings.detail." + originalIndex, () => ViewerKey.Config.PresetName, originalPreset);
+            else
+            {
+                BeginStep("Restore custom tile detail", "restore");
+                _step.before = ViewerKey.Config.PresetName;
+                restoreDetail();
+                _step.after = ViewerKey.Config.PresetName;
+                Require(_step.after == originalPreset, "Custom tile detail was not restored.");
+                _step.passed = true;
+            }
+            yield return Flip("Tile cache", "home.settings.tile_cache", () => ViewerKey.Config.researchTileCache);
+            yield return Change("Close Settings", "home.settings.toggle", () => home.SettingsOpenForTour, false);
+
+            var places = PlaceController.Instance;
+            int first = home.FirstVisiblePlaceRecentIndexForTour;
+            if (places && places.RecentCount > 0 && first >= 0)
+            {
+                TrackedRecentIndex = first;
+                bool favorite = places.RecentFavorite(first);
+                yield return Change("Favorite place", "home.place.0.star", () => places.RecentFavorite(first), !favorite);
+                home.ScrollTrackedPlaceIntoViewForTour(first);
+                yield return Change("Restore favorite", "home.place.tracked.star", () => places.RecentFavorite(first), favorite);
+                TrackedRecentIndex = -1;
+                home.ScrollTopForTour();
+                yield return Frames(2);
+
+                int count = places.RecentCount;
+                yield return Change("Open remove confirmation", "home.place.0.remove", () => home.ConfirmRemoveForTour, home.FirstVisiblePlaceRecentIndexForTour, "03_home_place_confirm.png");
+                yield return Change("Keep place", "home.place.0.confirm_keep", () => home.ConfirmRemoveForTour, -1);
+                Require(places.RecentCount == count, "Keeping a place changed the recent count.");
+                first = home.FirstVisiblePlaceRecentIndexForTour;
+
+                BeginStep("Home place card actions", "inspect");
+                Rect fly = Target("home.place.0.fly"), row = Target("home.place.0.row");
+                Require(!fly.Overlaps(row), "Fly now and preview controls overlap.");
+                Require(HomeMenu.Open && !home.PreviewOpenForTour, "Home was not ready to open a place preview.");
+                _step.passed = true;
+                yield return Change("Open place preview", "home.place.0.row", () => home.PreviewOpenForTour, true);
+                CheckHomeQuitLayout();
+                Require(HomeMenu.Open && home.PreviewRecentIndexForTour == first,
+                    "Opening a place preview launched the place or selected the wrong recent place.");
+                double anchorLat = places.RecentLat(first), anchorLon = places.RecentLon(first);
+                float mapScale = ViewerUi.Scale;
+                yield return ScrollPreviewControlIntoView(home, "preview.map");
+                Require(_controls.TryGetValue("preview.map", out Rect mapRect), "Preview map was not drawn.");
+                Require(mapRect.width > 100f * mapScale && mapRect.height > 100f * mapScale,
+                    "The place preview map is too small to test pin placement.");
+                BeginStep("Move launch spot pin", "click", "preview.map");
+                _step.targetRect = mapRect;
+                Rect previewViewport = ScaleRect(home.PreviewViewportForTour, mapScale);
+                Rect visibleMap = Intersect(Intersect(mapRect, previewViewport), new Rect(0f, 0f, Screen.width, Screen.height));
+                Require(visibleMap.width > 20f * mapScale && visibleMap.height > 20f * mapScale,
+                    "The preview map is clipped and cannot receive input.");
+                Rect area = ScaleRect(home.PreviewAreaRectForTour, mapScale);
+                area.position += mapRect.position;
+                Rect visibleArea = Intersect(area, visibleMap);
+                Require(area.width > 40f * mapScale && area.height > 40f * mapScale &&
+                    visibleArea.width >= area.width - 1f && visibleArea.height >= area.height - 1f,
+                    "The highlighted preview area is too small or clipped.");
+                Vector2 pinPoint = new Vector2(area.xMin + area.width * 0.75f, area.center.y);
+                Require(visibleArea.Contains(pinPoint), "The interior launch pin target is clipped.");
+                yield return ClickRect(pinPoint);
+                float offset = home.PreviewOffsetMetersForTour;
+                _step.after = Display(offset);
+                Require(home.PreviewHasPinOffsetForTour && offset > 750f &&
+                    offset <= MapPicker.PreviewSpawnHalfSizeMeters * Mathf.Sqrt(2f) + 15f,
+                    "The interior preview click did not place the launch pin within the 6 km square.");
+                _step.passed = true;
+                float previewMapDeadline = Time.realtimeSinceStartup + 10f;
+                while (!home.PreviewVisibleTilesLoadedForTour && Time.realtimeSinceStartup < previewMapDeadline) yield return null;
+                Require(home.PreviewVisibleTilesLoadedForTour, "The visible preview tiles did not load before the screenshot.");
+                yield return Frames(2);
+                yield return Capture("03_home_place_preview.png");
+                BeginStep("Clamp launch spot outside preview area", "click", "preview.map");
+                Vector2 outsidePoint = new Vector2(area.xMax + 4f * mapScale, area.center.y);
+                Require(visibleMap.Contains(outsidePoint), "The point beyond the highlighted area is clipped.");
+                yield return ClickRect(outsidePoint);
+                offset = home.PreviewOffsetMetersForTour;
+                _step.after = Display(offset);
+                Require(home.PreviewHasPinOffsetForTour &&
+                    offset >= MapPicker.PreviewSpawnHalfSizeMeters - 15f &&
+                    offset <= MapPicker.PreviewSpawnHalfSizeMeters + 15f,
+                    "Clicking beyond the east edge did not clamp the launch pin to the 3 km limit.");
+                _step.passed = true;
+                yield return ScrollPreviewControlIntoView(home, "preview.reset_pin");
+                yield return Change("Reset launch spot pin", "preview.reset_pin", () => home.PreviewHasPinOffsetForTour, false);
+                Require(places.RecentLat(first) == anchorLat && places.RecentLon(first) == anchorLon,
+                    "Moving the preview pin changed the saved place anchor.");
+                BeginStep("Preview race controls", "inspect");
+                Require(_controls.ContainsKey("preview.fly_now") && _controls.ContainsKey("preview.map") &&
+                    _controls.ContainsKey("preview.reset_pin") && _controls.ContainsKey("preview.back"),
+                    "Place preview is missing a primary control.");
+                _step.passed = true;
+                if (home.PreviewRaceCountForTour > 0)
+                {
+                    yield return ScrollPreviewControlIntoView(home, "preview.race.0");
+                    Require(_controls.ContainsKey("preview.race.0") && _controls.ContainsKey("preview.race.0.start"),
+                        "Place preview is missing the first race Start control.");
+                }
+                else _step.after = "No races are built for this place";
+                yield return Change("Back from place preview", "preview.back", () => home.PreviewOpenForTour, false);
+                Require(HomeMenu.Open, "Returning from the place preview closed Home.");
+            }
+            else
+            {
+                BeginStep("Recent place actions and preview", "inspect");
+                _step.skipped = true;
+                _step.after = "No recent places";
+            }
+
+            home.ScrollMoonCardIntoViewForTour();
+            yield return Change("Open The Moon", "home.moon.card", () => home.MoonPanelOpenForTour, true, "04_home_moon.png");
+            yield return Change("Back from The Moon", "home.moon.back", () => home.MoonPanelOpenForTour, false);
+            home.ScrollTopForTour();
+            yield return Change("Open map picker", "home.add_place", () => home.PickerOpenForTour, true, "05_home_mappicker.png");
+            bool satellite = home.PickerIsSatelliteForTour;
+            Require(_controls.ContainsKey("picker.map") && _controls.ContainsKey("picker.satellite"),
+                "Map picker is missing Map and Satellite controls.");
+            Require(Mathf.Abs(_controls["picker.map"].width - _controls["picker.satellite"].width) <= 2f,
+                "Map and Satellite controls have different widths.");
+            yield return Change("Switch map layer", satellite ? "picker.map" : "picker.satellite", () => home.PickerIsSatelliteForTour, !satellite);
+            yield return Change("Restore map layer", satellite ? "picker.satellite" : "picker.map", () => home.PickerIsSatelliteForTour, satellite);
+            yield return Change("Cancel map picker", "picker.cancel", () => home.PickerOpenForTour, false);
+
+            if (places && places.RecentCount > 0)
+            {
+                home.ScrollTopForTour();
+                yield return Frames(2);
+                yield return Change("Open preview for Fly Now", "home.place.0.row", () => home.PreviewOpenForTour, true);
+                yield return ScrollPreviewControlIntoView(home, "preview.fly_now");
+                yield return Change("Fly now from preview", "preview.fly_now", () => HomeMenu.Open, false, "05_flight_from_place.png");
+                Require(!RaceController.Instance || !RaceController.Instance.IsRacing,
+                    "Fly Now started a race instead of Free Flight.");
+                yield return Frames(4);
+            }
+
+            BeginStep("Flight pause layout", "inspect");
+            HomeMenu.Open = false;
+            HomeMenu.SetPaused(true);
+            yield return Frames(4);
+            CheckPauseLayout();
+            yield return Capture("06_pause_flight.png");
+            _step.passed = true;
+            if (!FpsCounter.Visible)
+                yield return Change("Enable FPS Counter", "pause.toggle.fps", () => FpsCounter.Visible, true);
+            if (!StatsOverlay.Visible)
+                yield return Change("Enable Perf Overlay", "pause.toggle.perf", () => StatsOverlay.Visible, true);
+            yield return Frames(3);
+            BeginStep("Paused Perf Overlay layout", "inspect");
+            Rect pausedFps = ScaleRect(new Rect(12f, 10f, 180f, 20f), ViewerUi.Scale);
+            Require(_controls.TryGetValue("hud.perf_overlay", out Rect pausedPerf), "Perf Overlay was not drawn while paused.");
+            Require(!pausedPerf.Overlaps(_controls["pause.drawer"]) && !pausedPerf.Overlaps(pausedFps),
+                "Perf Overlay overlaps the pause drawer or FPS counter.");
+            _step.passed = true;
+            yield return Flip("Hide Propellers", "pause.toggle.props", () => DroneProxy.HidePropellers);
+
+            yield return Change("Open Environment", "pause.tab.environment", () => home.PauseTabForTour, 1);
+            BeginStep("Environment pause layout", "inspect");
+            CheckPauseLayout(environment: true);
+            yield return Capture("07_pause_env.png");
+            _step.passed = true;
+            var env = EnvironmentController.Instance;
+            if (env && !(WorldTiles.Instance && WorldTiles.Instance.IsMoon))
+            {
+                int sky = env.Sky == EnvironmentController.SkyPreset.Clear ? 1 : 0;
+                yield return Change("Sky", "pause.env.sky." + sky, () => (int)env.Sky, sky);
+                yield return Change("Distance Fog", "pause.toggle.fog", () => env.FogEnabled, !env.FogEnabled);
+                bool golden = env.CurrentTimePresetName == "Golden";
+                yield return Change("Time preset", golden ? "pause.env.time.3" : "pause.env.time.2", () => env.CurrentTimePresetName, golden ? "Dusk" : "Golden");
+                if (golden) yield return Change("Select Golden for the slider", "pause.env.time.2", () => env.CurrentTimePresetName, "Golden");
+                BeginStep("Time of day slider", "drag", "pause.env.time_slider");
+                float before = env.TimeOfDayHours;
+                _step.before = Display(before);
+                yield return DragControl("pause.env.time_slider", 0.25f, 0.78f);
+                _step.after = Display(env.TimeOfDayHours);
+                Require(Mathf.Abs(env.TimeOfDayHours - before) > 1f && Mathf.Abs(env.TimeOfDayHours - 0.78f * 24f) < 1f,
+                    "Time of day slider did not reach the drag endpoint.");
+                yield return Capture("08_pause_env_changed.png");
+                _step.passed = true;
+                yield return Change("Partly cloudy sky", "pause.env.sky.1", () => (int)env.Sky, (int)EnvironmentController.SkyPreset.PartlyCloudy);
+                yield return Change("Daylight", "pause.env.time.1", () => env.CurrentTimePresetName, "Day");
+            }
+            else
+            {
+                BeginStep("Earth environment controls", "inspect");
+                _step.skipped = true;
+                _step.after = "Earth environment unavailable";
+            }
+
+            var race = RaceController.Instance;
+            if (race)
+            {
+                if (home.PauseTabForTour != 0)
+                    yield return Change("Return to Flight tab", "pause.tab.flight", () => home.PauseTabForTour, 0);
+                yield return Change("Open Race Builder", "pause.race_builder", () => race.IsBuilderActive && race.IsManagerOpen, true);
+                BeginStep("Race manager layout", "inspect");
+                Require(_controls.ContainsKey("race.manager.panel") && _controls.ContainsKey("race.manager.new"),
+                    "Race manager did not draw its panel and New Race control.");
+                Require(!_controls.TryGetValue("hud.perf_overlay", out Rect managerPerf) ||
+                    !managerPerf.Overlaps(_controls["race.manager.panel"]), "Perf Overlay overlaps the race manager.");
+                CheckRaceControls("race.manager.");
+                yield return Capture("08b_race_manager.png");
+                _step.passed = true;
+                yield return Change("Create Race", "race.manager.new", () => race.IsBuilderActive && !race.IsManagerOpen, true);
+                string createdRaceId = race.ActiveRaceId;
+                BeginStep("Race builder layout", "inspect");
+                Require(_controls.ContainsKey("race.builder.panel"), "Race builder panel was not drawn.");
+                Require(!_controls.TryGetValue("hud.perf_overlay", out Rect builderPerf) ||
+                    !builderPerf.Overlaps(_controls["race.builder.panel"]), "Perf Overlay overlaps the race builder.");
+                CheckRaceControls("race.builder.");
+                CheckSegments("race.builder.mode_toggle", 2);
+                yield return Capture("08c_race_builder.png");
+                _step.passed = true;
+                yield return Change("Place first race gate", "race.builder.place_gate", () => race.GateCount, 1);
+                yield return Change("Place second race gate", "race.builder.place_gate", () => race.GateCount, 2);
+                CheckRaceControls("race.builder.");
+                CheckSegments("race.builder.mode_toggle", 2);
+                BeginStep("Save Race", "click", "race.builder.save");
+                yield return ClickControl("race.builder.save");
+                Require(race.IsBuilderActive && race.GateCount == 2, "Saving the race changed its gates or exited the builder.");
+                _step.passed = true;
+                yield return Change("Start Race from Builder", "race.builder.start_race", () => race.IsRacing, true);
+                yield return Change("Restart Race", "race.hud.restart", () => race.IsRacing, true);
+                HomeMenu.SetPaused(true);
+                yield return Frames(4);
+                yield return Change("Stop Race", "pause.race_stop", () => race.IsRacing, false);
+                HomeMenu.SetPaused(true);
+                yield return Change("Open Race Builder after Stop", "pause.race_builder", () => race.IsBuilderActive && race.IsManagerOpen, true);
+                int createdRaceIndex = -1;
+                for (int i = 0; i < race.Races.Count; i++)
+                    if (race.Races[i].id == createdRaceId) { createdRaceIndex = i; break; }
+                Require(createdRaceIndex >= 0, "The new race was missing from the race manager.");
+                RaceHud.ScrollManagerRowIntoViewForTour(createdRaceIndex);
+                yield return Frames(3);
+                CheckRaceControls("race.manager.");
+                yield return Change("Reopen Race with Edit", "race.manager.row." + createdRaceIndex + ".open",
+                    () => race.IsBuilderActive && !race.IsManagerOpen && race.ActiveRaceId == createdRaceId, true);
+                yield return Change("Return from Race Builder to Pause", "race.builder.exit", () => HomeMenu.Paused, true);
+                Require(!race.IsBuilderActive, "Race Builder remained active after returning to Pause.");
+            }
+            else
+            {
+                BeginStep("Race Builder tour", "inspect");
+                _step.skipped = true;
+                _step.after = "Race Controller unavailable";
+            }
+
+            yield return Change("Resume Flight", "pause.btn.resume", () => HomeMenu.Paused, false);
+            if (env && !(WorldTiles.Instance && WorldTiles.Instance.IsMoon))
+            {
+                var camera = FlightCamera.Instance;
+                Require(camera && Link.Instance && !Link.Instance.LinkRequested,
+                    "The 3D clouds sky view requires an unlinked Flight overview.");
+                CheckDroneTrail();
+                float? previousPitch = camera.TourSkyPitchOverride;
+                try
+                {
+                    BeginStep("Flight HUD and clouds", "inspect");
+                    env.SetSky(EnvironmentController.SkyPreset.PartlyCloudy);
+                    env.SetTimeOfDay(14f);
+                    float groundDeadline = Time.realtimeSinceStartup + 10f;
+                    var world = WorldTiles.Instance;
+                    while (world && Time.realtimeSinceStartup < groundDeadline &&
+                        !(world.FirstLocalGroundAt >= world.LoadStartedAt && world.ActiveTileCount >= 40 &&
+                          (world.Tileset == null || world.Tileset.ComputeLoadProgress() >= 92f)))
+                        yield return null;
+                    camera.TourSkyPitchOverride = 10f;
+                    yield return Frames(5);
+                    CheckFlightHud();
+                    yield return CheckCloudFrames(env.CloudLayer);
+                    yield return Capture("09_flight_clouds_perf.png");
+                    _step.passed = true;
+
+                    BeginStep("3D clouds sky view", "inspect");
+                    camera.TourSkyPitchOverride = 27f;
+                    yield return Frames(5);
+                    yield return CheckCloudFrames(env.CloudLayer);
+                    yield return Capture("10_flight_clouds_sky.png");
+                    _step.passed = true;
+
+                    BeginStep("Overcast clouds sky view", "inspect");
+                    env.SetSky(EnvironmentController.SkyPreset.Overcast);
+                    yield return Frames(5);
+                    yield return CheckCloudFrames(env.CloudLayer);
+                    yield return Capture("10b_overcast_clouds.png");
+                    _step.passed = true;
+                }
+                finally
+                {
+                    camera.TourSkyPitchOverride = previousPitch;
+                }
+                restoreEnvironment();
+
+                if (race && places && places.RecentCount > 0 && race.Races.Count > 0)
+                {
+                    HomeMenu.SetPaused(true);
+                    yield return Frames(4);
+                    yield return Change("Return Home after cloud tour", "pause.btn.home", () => HomeMenu.Open, true);
+                    home.ScrollTopForTour();
+                    yield return Frames(3);
+                    yield return Change("Open saved race preview", "home.place.0.row", () => home.PreviewOpenForTour, true);
+                    Require(home.PreviewRaceCountForTour > 0, "The saved race was missing from the place preview.");
+                    yield return ScrollPreviewControlIntoView(home, "preview.race.0.start");
+                    BeginStep("Start race from place preview", "click", "preview.race.0.start");
+                    yield return ClickControl("preview.race.0.start");
+                    float raceDeadline = Time.realtimeSinceStartup + 5f;
+                    while (!race.IsRacing && Time.realtimeSinceStartup < raceDeadline) yield return null;
+                    Require(race.IsRacing, "Starting a race from the place preview did not start the race after arrival.");
+                    _step.passed = true;
+                    yield return Change("Restart preview race", "race.hud.restart", () => race.IsRacing, true);
+                    HomeMenu.SetPaused(true);
+                    yield return Frames(4);
+                    yield return Change("Stop race", "pause.race_stop", () => race.IsRacing, false);
+                    HomeMenu.SetPaused(true);
+                    yield return Frames(4);
+                    yield return Change("Exit race to Home", "pause.btn.home", () => HomeMenu.Open, true);
+                    Require(!race.IsRacing, "Returning Home left the race running.");
+                }
+            }
+            else
+            {
+                BeginStep("Flight HUD and clouds", "inspect");
+                _step.skipped = true;
+                _step.after = "Earth cloud environment unavailable";
+            }
+
+            BeginStep("Thumbnail disk write suppression", "inspect");
+            Require(SuppressDiskWrites && ThumbnailFileState() == thumbnailFiles,
+                "The place thumbnail directory changed during the UI tour.");
+            _step.passed = true;
+        }
+
+        private void CaptureException(string message, string stack, LogType type)
+        {
+            if (type == LogType.Exception || type == LogType.Error)
+                _report.exceptions.Add(ViewerKey.Mask(message + "\n" + stack));
+        }
+
+        private IEnumerator Start()
+        {
+            Application.logMessageReceived += CaptureException;
+            Screen.SetResolution(_size.x, _size.y, FullScreenMode.Windowed);
+            yield return Frames(4);
+
+            _report.width = Screen.width;
+            _report.height = Screen.height;
+            var cfg = ViewerKey.Config;
+            var detail = (cfg.tilePreset, cfg.maximumScreenSpaceError, cfg.culledScreenSpaceError,
+                cfg.maximumCachedMegabytes, cfg.maximumSimultaneousTileLoads, cfg.preloadSiblings);
+            void RestoreDetail() => (cfg.tilePreset, cfg.maximumScreenSpaceError, cfg.culledScreenSpaceError,
+                cfg.maximumCachedMegabytes, cfg.maximumSimultaneousTileLoads, cfg.preloadSiblings) = detail;
+
+            bool cache = cfg.researchTileCache, fps = FpsCounter.Visible, stats = StatsOverlay.Visible, props = DroneProxy.HidePropellers;
+            var env = EnvironmentController.Instance;
+            var sky = env ? env.Sky : default;
+            float hours = env ? env.TimeOfDayHours : 0f;
+            bool fog = env && env.FogEnabled, headlight = env && env.HeadlightEnabled, headlightAuto = env && env.HeadlightAuto;
+            void RestoreEnvironment()
+            {
+                if (!env) return;
+                env.HeadlightAuto = headlightAuto;
+                env.HeadlightEnabled = headlight;
+                env.SetSky(sky);
+                env.SetFogEnabled(fog);
+                env.SetTimeOfDay(hours);
+            }
+            var places = PlaceController.Instance;
+            var favorites = new bool[places ? places.RecentCount : 0];
+            for (int i = 0; i < favorites.Length; i++) favorites[i] = places.RecentFavorite(i);
+
+            // Drive nested routines here so a failed assertion still reaches cleanup and writes a report.
+            var stack = new Stack<IEnumerator>();
+            stack.Push(Tour(GetComponent<HomeMenu>(), RestoreDetail, RestoreEnvironment));
+            try
+            {
+                while (stack.Count != 0)
+                {
+                    IEnumerator routine = stack.Peek();
+                    object current;
+                    try
+                    {
+                        if (!routine.MoveNext())
+                        {
+                            stack.Pop();
+                            continue;
+                        }
+                        current = routine.Current;
+                    }
+                    catch (Exception e)
+                    {
+                        if (_step == null) BeginStep("Start tour", "inspect");
+                        _step.passed = false;
+                        _step.error = ViewerKey.Mask(e.Message);
+                        if (_step.controlId.Length != 0)
+                            Debug.Log(ViewerKey.Mask($"UI tour {_step.controlId} targetRect={_step.targetRect:F2} " +
+                                $"{_step.error} | {string.Join(" | ", _inputTrace)}"));
+                        else Debug.Log($"UI tour {_step.name}: {_step.error}");
+                        break;
+                    }
+                    if (current is IEnumerator nested) stack.Push(nested);
+                    else yield return current;
+                }
+            }
+            finally
+            {
+                while (stack.Count != 0) (stack.Pop() as IDisposable)?.Dispose();
+                _input.Clear();
+                if (HomeMenu.Paused) HomeMenu.SetPaused(false);
+                RestoreDetail();
+                cfg.researchTileCache = cache;
+                FpsCounter.Visible = fps;
+                StatsOverlay.Visible = stats;
+                DroneProxy.HidePropellers = props;
+                TrackedRecentIndex = -1;
+                for (int i = 0; places && i < favorites.Length && i < places.RecentCount; i++)
+                    if (places.RecentFavorite(i) != favorites[i]) places.ToggleFavorite(i);
+                RestoreEnvironment();
+            }
+
+            yield return Frames(2);
+            Application.logMessageReceived -= CaptureException;
+            _report.passed = _report.exceptions.Count == 0 && _report.steps.TrueForAll(step => step.passed || step.skipped);
+            try
+            {
+                File.WriteAllText(Path.Combine(_outDir, "report.json"), ViewerKey.Mask(JsonUtility.ToJson(_report, true)));
+            }
+            catch (Exception e)
+            {
+                _report.passed = false;
+                Debug.LogError("UI tour report: " + ViewerKey.Mask(e.Message));
+            }
+            Application.Quit(_report.passed ? 0 : 1);
+        }
+    }
+}

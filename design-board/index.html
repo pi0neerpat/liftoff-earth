@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Liftoff Earth — Multi-Agent Design Board</title>
+  <link rel="icon" type="image/png" href="assets/icons/icon-orbital-quad.png" />
+  <link rel="stylesheet" href="shell.css" />
+</head>
+<body>
+  <header class="shell-bar" role="banner">
+    <div class="shell-brand">
+      <img src="assets/icons/icon-orbital-quad.png" alt="Liftoff Earth icon" class="shell-icon" />
+      <div class="shell-brand-text">
+        <span class="shell-title">Liftoff Earth</span>
+        <span class="shell-sub">Design Board Comparison</span>
+      </div>
+    </div>
+
+    <nav class="shell-tabs" role="tablist" aria-label="Agent designs">
+      <button class="shell-tab is-active" role="tab" aria-selected="true" data-agent="gpt">
+        <span class="tab-dot dot-gpt"></span>
+        <span class="tab-name">GPT-6.3-Astra</span>
+        <span class="tab-meta" id="meta-gpt">Locked · Horizon Dual</span>
+      </button>
+      <button class="shell-tab" role="tab" aria-selected="false" data-agent="claude">
+        <span class="tab-dot dot-claude"></span>
+        <span class="tab-name">Claude</span>
+        <span class="tab-meta" id="meta-claude">claude-opus-5-5</span>
+      </button>
+      <button class="shell-tab" role="tab" aria-selected="false" data-agent="gemini">
+        <span class="tab-dot dot-gemini"></span>
+        <span class="tab-name">Gemini</span>
+        <span class="tab-meta" id="meta-gemini">Antigravity</span>
+      </button>
+      <button class="shell-tab" role="tab" aria-selected="false" data-agent="compare">
+        <span class="tab-name">Compare All</span>
+        <span class="tab-meta">3-Up</span>
+      </button>
+    </nav>
+
+    <div class="shell-actions">
+      <div class="viewport-group" role="group" aria-label="Viewport width">
+        <button class="vp-btn is-active" data-width="100%">Full</button>
+        <button class="vp-btn" data-width="1440px">1440</button>
+        <button class="vp-btn" data-width="1280px">1280</button>
+      </div>
+      <a id="standalone-link" class="open-btn" href="gpt/index.html" target="_blank" rel="noopener">Open standalone</a>
+    </div>
+  </header>
+
+  <main class="shell-stage" id="shell-stage">
+    <div class="single-pane" id="single-pane">
+      <iframe id="agent-frame" src="gpt/index.html" title="Selected agent design board"></iframe>
+    </div>
+
+    <div class="compare-grid" id="compare-grid" hidden>
+      <section class="compare-col">
+        <div class="compare-head">
+          <span><span class="tab-dot dot-claude"></span> Claude — claude-opus-5-5 (Claude Code CLI)</span>
+          <a href="claude/index.html" target="_blank" rel="noopener">Fullscreen</a>
+        </div>
+        <iframe data-src="claude/index.html" title="Claude Design Board"></iframe>
+      </section>
+      <section class="compare-col">
+        <div class="compare-head">
+          <span><span class="tab-dot dot-gpt"></span> GPT-6.3-Astra — OpenAI Codex CLI</span>
+          <a href="gpt/index.html" target="_blank" rel="noopener">Fullscreen</a>
+        </div>
+        <iframe data-src="gpt/index.html" title="GPT-6.3-Astra Design Board"></iframe>
+      </section>
+      <section class="compare-col">
+        <div class="compare-head">
+          <span><span class="tab-dot dot-gemini"></span> Gemini — Antigravity</span>
+          <a href="gemini/index.html" target="_blank" rel="noopener">Fullscreen</a>
+        </div>
+        <iframe data-src="gemini/index.html" title="Gemini Design Board"></iframe>
+      </section>
+    </div>
+  </main>
+
+  <script defer src="shell.js"></script>
+</body>
+</html>
