@@ -16,7 +16,7 @@ crash into, using Liftoff's own crash physics.
    - **Windows:** extract `BepInEx_win_x64_5.4.23.5.zip` into your Liftoff folder (the one that contains `Liftoff.exe`; for Steam: `...\steamapps\common\Liftoff`). Start Liftoff once and quit so it creates `BepInEx\plugins`.
    - **macOS:** extract `BepInEx_macos_universal_5.4.23.5.zip` into your Liftoff folder (the one that contains `Liftoff.app`; for Steam: `~/Library/Application Support/Steam/steamapps/common/Liftoff`), set `executable_name="Liftoff.app"` in `run_bepinex.sh`, and run `chmod +x run_bepinex.sh`.
 2. **The Liftoff plugin.** Extract `LiftoffPassthru.Liftoff.dll` into `<your Liftoff folder>/BepInEx/plugins/LiftoffEarth/`.
-3. **The viewer.** Put the standalone Viewer anywhere you like — `Liftoff Earth.app` on macOS, or the `Viewer` folder containing `LiftoffViewer.exe` on Windows.
+3. **The Viewer.** On Apple Silicon, open the signed Viewer DMG and drag `Liftoff Earth.app` to Applications. For a local macOS build, move the app to your preferred folder. On Windows, extract the `Viewer` folder containing `LiftoffViewer.exe`.
 4. **Your key.** See the next section. The first time the viewer runs it asks you to paste it.
 
 ## Get a Google Maps API key

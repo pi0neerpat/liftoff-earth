@@ -636,6 +636,9 @@ Copies only the plugin DLL to `GAME_ROOT/BepInEx/plugins/LiftoffPassthru/`. Need
 **Build logs**
 `Build/logs/` holds `liftoff-plugin-build.log`, `viewer-build.log` and `unity-player-build.log`, plus any investigation notes written alongside them. `Build/` is git-ignored.
 
+**Signed macOS release**
+The manually dispatched **Signed macOS release** workflow packages an Apple Silicon Viewer from a published release archive. It signs the Viewer and DMG with Developer ID, obtains and staples Apple notarization tickets, and stages the DMG, Liftoff plugin ZIP and checksums in a GitHub release draft.
+
 ## 25. Windows build vocabulary
 
 - **Neutral-path copy**: `tools/build_viewer.ps1` builds from a copy of the project at a neutral path (default `C:\build\LiftoffEarth`) so Unity does not embed the repo folder or user name in debug records.

@@ -36,9 +36,10 @@ Fly your Liftoff FPV drone over Google's photorealistic 3D rendering of any plac
    <https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.5>  
    - Windows: extract `BepInEx_win_x64_5.4.23.5.zip` into the folder containing `Liftoff.exe`. Start Liftoff once and quit so BepInEx creates `BepInEx\plugins\`.
    - macOS: extract `BepInEx_macos_universal_5.4.23.5.zip` into the folder containing `Liftoff.app`, set `executable_name="Liftoff.app"` in `run_bepinex.sh`, and run `chmod +x run_bepinex.sh`.
-2. **Download the release archives** for your OS from GitHub Releases:
+2. **Download the release files** for your OS from GitHub Releases:
    - `LiftoffEarth-<version>-plugin.zip`
-   - `LiftoffEarth-<version>-viewer-windows-x64.zip` (Windows) or `LiftoffEarth-<version>-viewer-macos-<arch>.zip` (macOS)
+   - Apple Silicon: open the signed `LiftoffEarth-<version>-viewer-macos-arm64.dmg` and drag `Liftoff Earth.app` to Applications.
+   - Windows: extract `LiftoffEarth-<version>-viewer-windows-x64.zip` when provided.
 3. **Install the Liftoff plugin:** copy `LiftoffPassthru.Liftoff.dll` into `BepInEx/plugins/LiftoffEarth/` inside your Liftoff folder.
 4. **Get a Google Maps API key:** follow the [Google Maps API Key](#google-maps-api-key) steps below (each user supplies their own key).
 5. **Launch the Viewer & Liftoff:**
@@ -98,6 +99,8 @@ Package and publish clean GitHub release archives (with no BepInEx loader bundle
 ```
 
 Pass `--repo owner/repo`, `--app PATH`, `--dll PATH`, `--win-viewer PATH`, `--notes FILE`, or `--draft` as needed. Output archives and `SHA256SUMS.txt` are staged under `dist/release-<tag>/`.
+
+For a signed Apple Silicon release, run the **Signed macOS release** workflow from `main` with the published source tag, the new version, and the Viewer and plugin ZIP SHA-256 digests. The workflow packages the published Viewer build as a Developer ID–signed, Apple-notarized DMG and carries forward the matching Liftoff plugin. Review the draft on GitHub before publishing.
 
 ## Limits and Terms
 
