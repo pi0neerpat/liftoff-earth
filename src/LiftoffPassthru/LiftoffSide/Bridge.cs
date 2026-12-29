@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using Rewired;
@@ -42,6 +43,13 @@ namespace LiftoffPassthru
         private float _floorViewerY;
         private double _floorTime, _nextFloorLog;
         private string _turtleSeen = "0";
+        private string _setPadSeen = "";
+        private int? _portalTeleportSeen;
+        private bool _portalPending;
+        private byte _portalPhase;
+        private Vector3 _portalExitPosViewer;
+        private Quaternion _portalDeltaRot = Quaternion.identity;
+        private double _ignoreFloorUntil, _movementSent;
 
         // Liftoff's flyable-zone checker (on the drone) respawns it after a while outside the chosen level's zone. The
         // linked world is not that level, so the checkers are switched off while linked and back on at unlink.
@@ -131,9 +139,12 @@ namespace LiftoffPassthru
                     string floor = _settings.Str("FloorY", "");
                     if (floor.Length != 0)
                     {
-                        _floorViewerY = _settings.Float("FloorY", float.NaN);
-                        _hasFloor = !float.IsNaN(_floorViewerY) && !float.IsInfinity(_floorViewerY);
-                        _floorTime = Wire.Now();
+                        if (!_portalPending && Wire.Now() >= _ignoreFloorUntil)
+                        {
+                            _floorViewerY = _settings.Float("FloorY", float.NaN);
+                            _hasFloor = !float.IsNaN(_floorViewerY) && !float.IsInfinity(_floorViewerY);
+                            _floorTime = Wire.Now();
+                        }
                         _settings.Set("FloorY", "");
                     }
                     _appliedSettings = _settings.Version;
@@ -141,7 +152,9 @@ namespace LiftoffPassthru
                     _level.ApplySettings(_settings);
                     _world.ApplyMaterialSettings(_settings);
                 }
+                ApplySetPad();
                 if (_spawnPending && (_gate ? GroundOk() : _world.HasTileAt(_padV) || Time.unscaledTime - _linkTime > 10f)) SpawnOnPad();
+                ApplyPortalTeleport();
                 _world.PumpBakes();
                 if (Time.unscaledTime - _hostSeen > HostSilenceSeconds) { Unlink("the host stopped answering"); return; }
                 if (_gate && !_spawnPending)
@@ -250,7 +263,8 @@ namespace LiftoffPassthru
             _mountRotation = Quaternion.identity;
             _externalSince = _pitchSince = -1f;
             _transientLogged = false;
-            LPlugin.Log.LogInfo($"Drone found: {body.name}, {body.mass:0.###} kg, {DroneAccess.PropellerCount(body)} propellers, physics {1f / Time.fixedDeltaTime:0} Hz");
+            LPlugin.Log.LogInfo($"Drone found: {body.name}, {body.mass:0.###} kg, {DroneAccess.PropellerCount(body)} propellers, physics {1f / Time.fixedDeltaTime:0} Hz, " +
+                $"scene root {body.transform.root.name}, child rigidbodies {body.GetComponentsInChildren<Rigidbody>(true).Length - 1}");
             try { _model = ModelExport.Export(body.transform, Mathf.RoundToInt(_settings.Float("TextureSize", 1024f))); }
             catch (Exception e) { LPlugin.Log.LogError("Drone model export failed: " + e); }
             _frame = body.GetComponentInChildren<FramePart>(true);
@@ -664,6 +678,7 @@ namespace LiftoffPassthru
 
         private void RescueBelowFloor()
         {
+            if (_portalPending || Wire.Now() < _ignoreFloorUntil) return;
             double now = Wire.Now();
             if (now - _floorTime >= 2.5) return;
             float floor = _floorViewerY + _world.Offset.y;
@@ -681,9 +696,132 @@ namespace LiftoffPassthru
             }
         }
 
+        private static bool TryFiniteFloat(string text, out float value) =>
+            float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
+            !float.IsNaN(value) && !float.IsInfinity(value);
+
+        private static bool TryCommandPosition(string[] parts, int length, out Vector3 position, out int sequence)
+        {
+            position = default;
+            sequence = 0;
+            if (parts.Length != length ||
+                !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out sequence) ||
+                !TryFiniteFloat(parts[1], out float x) ||
+                !TryFiniteFloat(parts[2], out float y) ||
+                !TryFiniteFloat(parts[3], out float z)) return false;
+            position = new Vector3(x, y, z);
+            return true;
+        }
+
+        private void ApplySetPad()
+        {
+            string value = _settings.Str("SetPad", "");
+            if (value.Length == 0 || value == _setPadSeen) return;
+            _setPadSeen = value;
+            _settings.Set("SetPad", "");
+            var parts = value.Split('|');
+            if (!TryCommandPosition(parts, 5, out var padV, out _) || !TryFiniteFloat(parts[4], out float yaw)) return;
+            _padV = padV;
+            _padYaw = yaw;
+            SpawnOnPad();
+        }
+
+        private void ApplyPortalTeleport()
+        {
+            string value = _settings.Str("PortalTeleport", "");
+            if (value.Length == 0) return;
+            _settings.Set("PortalTeleport", "");
+            var parts = value.Split('|');
+            if (!TryCommandPosition(parts, 8, out var exitPosViewer, out int sequence) ||
+                (_portalTeleportSeen.HasValue && unchecked(sequence - _portalTeleportSeen.Value) <= 0) ||
+                !TryFiniteFloat(parts[4], out float x) ||
+                !TryFiniteFloat(parts[5], out float y) ||
+                !TryFiniteFloat(parts[6], out float z) ||
+                !TryFiniteFloat(parts[7], out float w)) return;
+            _portalTeleportSeen = sequence;
+            if (!_linked || !_body || _paused || _spawnPending) return;
+
+            double magnitude = Math.Sqrt((double)x * x + (double)y * y + (double)z * z + (double)w * w);
+            var deltaRot = magnitude < 1e-6 ? Quaternion.identity :
+                new Quaternion((float)(x / magnitude), (float)(y / magnitude), (float)(z / magnitude), (float)(w / magnitude));
+            _hasFloor = false;
+            _settings.Set("FloorY", "");
+            _portalExitPosViewer = exitPosViewer;
+            _portalDeltaRot = deltaRot;
+            _portalPending = true;
+        }
+
+        private void FixedUpdate()
+        {
+            if (!_portalPending) return;
+            if (!_linked || !_body) { _portalPending = false; return; }
+            if (_paused) return;
+            _portalPending = false;
+
+            if (_launchWait || _held)
+            {
+                _launchWait = false;
+                _flightStarted = true;
+                SetHold(false);
+            }
+
+            Vector3 fromViewer = _body.position - _world.Offset;
+            var prevVel = _body.velocity;
+            var prevAngVel = _body.angularVelocity;
+            bool wasKinematic = _body.isKinematic;
+            var prevCcd = _body.collisionDetectionMode;
+            bool prevDetect = _body.detectCollisions;
+            var prevInterp = _body.interpolation;
+
+            var targetPos = _portalExitPosViewer + _world.Offset;
+            var targetRot = _portalDeltaRot * _body.rotation;
+            // Disable collision detection, CCD and interpolation while teleporting so PhysX cannot sweep through tiles between gates.
+            try
+            {
+                _body.detectCollisions = false;
+                _body.collisionDetectionMode = CollisionDetectionMode.Discrete;
+                _body.interpolation = RigidbodyInterpolation.None;
+                _body.isKinematic = true;
+                _body.transform.SetPositionAndRotation(targetPos, targetRot);
+                _body.position = targetPos;
+                _body.rotation = targetRot;
+                Physics.SyncTransforms();
+            }
+            finally
+            {
+                _body.isKinematic = wasKinematic;
+                _body.interpolation = prevInterp;
+                _body.collisionDetectionMode = prevCcd;
+                _body.detectCollisions = prevDetect;
+            }
+            if (!wasKinematic)
+            {
+                _body.velocity = _portalDeltaRot * prevVel;
+                _body.angularVelocity = _portalDeltaRot * prevAngVel;
+            }
+            _body.WakeUp();
+            _portalPhase ^= Wire.FlagPortalPhase;
+            _ignoreFloorUntil = Wire.Now() + 0.4;
+            _externalSince = -1f;
+            LPlugin.Log.LogInfo($"Portal teleport applied: {fromViewer} -> {_body.position - _world.Offset} (target {_portalExitPosViewer}, deltaYaw {_portalDeltaRot.eulerAngles.y:0.0})");
+        }
+
+        private void ClearMovementCommands()
+        {
+            _setPadSeen = "";
+            _portalTeleportSeen = null;
+            _portalPending = false;
+            _portalPhase = 0;
+            _portalDeltaRot = Quaternion.identity;
+            _ignoreFloorUntil = 0;
+            _settings.Set("SetPad", "");
+            _settings.Set("PortalTeleport", "");
+        }
+
         private void StartLink(Vector3 padV, float yaw, bool gate)
         {
             if (_linked) Unlink("relink");
+            ClearMovementCommands();
             _hasSticks = _actionsEverMoved = _stickSourceLogged = _stickIdleDiagLogged = false;
             _stickSource = "";
             _stickDiagStart = -1f;
@@ -721,6 +859,10 @@ namespace LiftoffPassthru
 
         private void SpawnOnPad()
         {
+            _portalPending = false;
+            _settings.Set("PortalTeleport", "");
+            _hasFloor = false;
+            _settings.Set("FloorY", "");
             _spawnPending = false;
             _mountCamera = null;
             _mountExact = false;
@@ -756,6 +898,7 @@ namespace LiftoffPassthru
 
         private void Unlink(string why)
         {
+            ClearMovementCommands();
             if (!_linked) return;
             _launchWait = _paused = _flightStarted = false;
             _hasSticks = _actionsEverMoved = _stickSourceLogged = _stickIdleDiagLogged = false;
@@ -819,6 +962,7 @@ namespace LiftoffPassthru
             if (_linked && !_spawnPending) flags |= Wire.FlagSpawned;
 
             flags |= Wire.FlagCameraMode;
+            flags |= _portalPhase;
             if (_externalCam) flags |= Wire.FlagExternalCamera;
 
             var w = Wire.Begin(_ms, Wire.Pose, ++_seq, _poseWriter);
@@ -892,6 +1036,7 @@ namespace LiftoffPassthru
             else text = $"{(_spawnPending ? "waiting for the host's ground" : "flying")}: tiles {_world.TileCount}, objects {_world.ObjectCount}, " +
                         $"meshes {_world.MeshCount}, goggles {(_gogglesApplied ? "on" : "off")}, {1f / Time.smoothDeltaTime:0} fps";
             if (showPauseSuffix) text += " (paused)";
+            text += $" [v{LPlugin.Version}]";
             var w = Wire.Begin(_ms, Wire.Status, ++_seq);
             w.Write(state); w.Write(text);
             w.Flush(); _ep.Send(_ms);
@@ -911,11 +1056,34 @@ namespace LiftoffPassthru
 
         // ---------- receiving ----------
 
+        private void ReadSettings(BinaryReader r, double sent)
+        {
+            string pad = _settings.Str("SetPad", "");
+            string portal = _settings.Str("PortalTeleport", "");
+            string floor = _settings.Str("FloorY", "");
+            _settings.Read(r);
+            if (sent < _movementSent)
+            {
+                // A delayed entrance sample can arrive after the floor grace period.
+                _settings.Set("FloorY", floor);
+                _settings.Set("SetPad", pad);
+                _settings.Set("PortalTeleport", portal);
+            }
+            else if (_settings.Str("PortalTeleport", "") != portal || _settings.Str("SetPad", "") != pad)
+                _movementSent = sent;
+        }
+
         private void Receive()
         {
             for (int budget = 0; budget < 4000 && _ep.TryReceive(out var data); budget++)
             {
                 if (!Wire.Open(data, data.Length, out var r, out byte type, out _, out double time)) continue;
+                if (double.IsNaN(time) || double.IsInfinity(time)) continue;
+                if (type == Wire.Reset && _linked)
+                {
+                    if (time < _movementSent) continue;
+                    _movementSent = time;
+                }
                 _hostSeen = Time.unscaledTime;
                 try
                 {
@@ -927,6 +1095,7 @@ namespace LiftoffPassthru
                             float yaw = r.ReadSingle();
                             // Optional trailing ground-gate byte; an older host sends none.
                             bool gate = r.BaseStream.Position < r.BaseStream.Length && r.ReadByte() != 0;
+                            _movementSent = time;
                             StartLink(pad, yaw, gate);
                             break;
                         }
@@ -935,7 +1104,7 @@ namespace LiftoffPassthru
                         case Wire.Reset: if (_linked) SpawnOnPad(); break;
                         // Local receive time: the host's clock isn't comparable with Liftoff's.
                         case Wire.Goggles: _gogglesOn = r.ReadByte() != 0; _gogglesTime = Wire.Now(); break;
-                        case Wire.Settings: _settings.Read(r); break;
+                        case Wire.Settings: ReadSettings(r, time); break;
                         case Wire.Tile: if (_linked) _world.SetTile(r); break;
                         case Wire.Objects: if (_linked) _world.SetObjects(r); break;
                         case Wire.MeshBlob: if (_linked) _world.SetMeshBlob(r); break;

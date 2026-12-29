@@ -29,6 +29,52 @@ namespace LiftoffPassthru
         internal static Scope Begin() => new Scope(true);
     }
 
+    internal static class ViewerVersion
+    {
+        public const string Current = "v0.2.3";
+    }
+
+    internal sealed class VersionOverlay : MonoBehaviour
+    {
+        private GUIStyle _style;
+
+        private void OnGUI()
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            using (ViewerUi.Begin())
+            {
+                if (_style == null)
+                {
+                    _style = new GUIStyle(GUI.skin.label)
+                    {
+                        fontSize = 12, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter
+                    };
+                    _style.normal.textColor = Color.white;
+                }
+
+                const float w = 56f, h = 20f;
+                float x = ViewerUi.Width - w - 10f, y = ViewerUi.Height - h - 6f;
+                if (HomeMenu.Paused)
+                {
+                    var hotkeys = HomeMenu.ArrangePause(ViewerUi.Width, ViewerUi.Height).Hotkeys;
+                    x = hotkeys.xMax - w;
+                    y = hotkeys.yMin - h - 4f;
+                }
+
+                var rect = new Rect(x, y, w, h);
+                int depth = GUI.depth;
+                Color color = GUI.color;
+                GUI.depth = -2;
+                GUI.color = new Color(0f, 0f, 0f, 0.8f);
+                GUI.DrawTexture(rect, Texture2D.whiteTexture);
+                GUI.color = Color.white;
+                GUI.Label(rect, ViewerVersion.Current, _style);
+                GUI.color = color;
+                GUI.depth = depth;
+            }
+        }
+    }
+
     /// <summary>Flight-view frame rate, hidden on Home.</summary>
     internal sealed class FpsCounter : MonoBehaviour
     {

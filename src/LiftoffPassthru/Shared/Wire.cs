@@ -29,6 +29,7 @@ namespace LiftoffPassthru
         public const byte FlagLinked = 1, FlagGoggles = 2, FlagSpawned = 4;
         // Optional v2 flags. Earlier peers ignore these bits and infer mode from the camera offset.
         public const byte FlagCameraMode = 8, FlagExternalCamera = 16;
+        public const byte FlagPortalPhase = 32; // Toggles after each applied teleport, in the existing v2 flags byte.
 
         // Status states
         public const byte StateMenu = 0, StateFlight = 1, StateLinked = 2;

@@ -30,7 +30,9 @@ namespace LiftoffPassthru
         private Vector3 _lastFocusPos, _loadingFocus;
         private CesiumCameraManager _groundCameraManager;
         private Camera _groundCamera;
+        private RenderTexture _groundCameraTarget;
         private Camera _mainCamera, _rearCamera;
+        private int _lastSseHeight;
         private Vector3 _groundCameraFocus, _rearViewPosition;
         private Quaternion _rearViewRotation;
         private bool _rearCameraPositioned;
@@ -136,6 +138,7 @@ namespace LiftoffPassthru
             Vector3 focus = link && link.LinkRequested ? link.PadV : Vector3.zero;
             if (link && link.LinkRequested && link.Spawned && link.Latest != null &&
                 link.SamplePose(out var dronePos, out _)) focus = dronePos;
+            if (link && link.PortalTeleportPending) focus = link.PortalTeleportTarget;
             ResetDistanceLoading(focus);
             SnapGroundCameraTo(focus);
             _loggedFirstTile = _loggedFirstGround = _loggedDone = false;
@@ -411,12 +414,30 @@ namespace LiftoffPassthru
             _groundCamera.fieldOfView = 95f;
             _groundCamera.nearClipPlane = 1f;
             _groundCamera.farClipPlane = 600f;
+            _groundCameraTarget = new RenderTexture(320, 320, 0);
+            _groundCamera.targetTexture = _groundCameraTarget;
             _groundCamera.aspect = 1f;
             _groundCamera.cullingMask = 0;
+            Debug.Log($"WorldTiles: ground coverage viewport {_groundCamera.pixelWidth}x{_groundCamera.pixelHeight}");
             _groundCameraManager = CesiumCameraManager.GetOrCreate(Georeference.gameObject);
             var cameras = _groundCameraManager.additionalCameras;
             if (!cameras.Contains(_groundCamera)) cameras.Add(_groundCamera);
             _groundCameraPositioned = false;
+        }
+
+        internal void RegisterExtraCamera(Camera camera)
+        {
+            if (ViewerBoot.IsQuitting || !camera) return;
+            EnsureGroundCamera();
+            if (!_groundCameraManager) return;
+            var cameras = _groundCameraManager.additionalCameras;
+            if (!cameras.Contains(camera)) cameras.Add(camera);
+        }
+
+        internal void UnregisterExtraCamera(Camera camera)
+        {
+            if (!camera || !_groundCameraManager) return;
+            _groundCameraManager.additionalCameras.Remove(camera);
         }
 
         internal void UpdateGroundCamera(Vector3 focus)
@@ -497,6 +518,12 @@ namespace LiftoffPassthru
         private void OnDestroy()
         {
             if (Instance == this) Instance = null;
+            if (_groundCameraTarget)
+            {
+                if (_groundCamera) _groundCamera.targetTexture = null;
+                _groundCameraTarget.Release();
+                Destroy(_groundCameraTarget);
+            }
             if (_shuttingDown) return;
             Cesium3DTileset.OnCesium3DTilesetLoadFailure -= OnLoadFailure;
             ClearTrackedTiles(true);
@@ -695,7 +722,11 @@ namespace LiftoffPassthru
         private bool ApplyDetail(Cesium3DTileset ts, bool toggle)
         {
             var c = ViewerKey.Config;
-            bool changed = Mathf.Abs(ts.maximumScreenSpaceError - c.maximumScreenSpaceError) > 0.01f ||
+            _lastSseHeight = Screen.height;
+            float scale = c.nativeSse ? 1f : Mathf.Max(1f, _lastSseHeight / 1080f);
+            float effectiveSse = c.maximumScreenSpaceError * scale;
+            bool sseChanged = ts.maximumScreenSpaceError != effectiveSse;
+            bool changed = sseChanged ||
                 Mathf.Abs(ts.culledScreenSpaceError - c.culledScreenSpaceError) > 0.01f ||
                 ts.maximumCachedBytes != (long)c.maximumCachedMegabytes * 1024 * 1024 || ts.preloadAncestors ||
                 ts.maximumSimultaneousTileLoads != TileLoadCap || ts.preloadSiblings != c.preloadSiblings ||
@@ -707,7 +738,11 @@ namespace LiftoffPassthru
                 ClearTrackedTiles(true);
                 ts.gameObject.SetActive(false);
             }
-            ts.maximumScreenSpaceError = c.maximumScreenSpaceError;
+            if (sseChanged)
+            {
+                ts.maximumScreenSpaceError = effectiveSse;
+                Debug.Log(FormattableString.Invariant($"WorldTiles: SSE base={c.maximumScreenSpaceError:0.###} height={_lastSseHeight} scale={scale:0.###} effective={effectiveSse:0.###} native={c.nativeSse}"));
+            }
             ts.preloadAncestors = false;
             ts.enableFrustumCulling = true;
             ts.enforceCulledScreenSpaceError = true;
@@ -733,6 +768,16 @@ namespace LiftoffPassthru
             if (Tileset) { restarted = ApplyDetail(Tileset, true); if (restarted) MarkLoadStarted(); }
             bool saved = ViewerKey.SaveConfig();
             PlaceController.Status = !saved ? $"{c.tilePreset} active for this session; not saved: {ViewerKey.SaveError}" : restarted ? $"{c.tilePreset} tiles; loading restarted" : $"{c.tilePreset} selected; tile settings were already active";
+        }
+
+        internal void SetNativeSse(bool enabled)
+        {
+            var c = ViewerKey.Config;
+            if (c.nativeSse == enabled) return;
+            CancelAutoRecovery();
+            c.nativeSse = enabled;
+            if (Tileset && ApplyDetail(Tileset, true) && !HomeMenu.Open) MarkLoadStarted();
+            ViewerKey.SaveConfig();
         }
 
         /// <summary>Adjusts tile detail, rebuilding the tileset once if its settings change.</summary>
@@ -855,6 +900,8 @@ namespace LiftoffPassthru
         private void Update()
         {
             if (ViewerBoot.IsQuitting) return;
+            if (Tileset && !_releasing && Screen.height != _lastSseHeight &&
+                ApplyDetail(Tileset, true) && !HomeMenu.Open) MarkLoadStarted();
             if (!_mainCamera) _mainCamera = Camera.main;
             UpdateRearCamera();
             float now = Time.unscaledTime;
@@ -918,6 +965,7 @@ namespace LiftoffPassthru
             else if (link && link.LinkRequested) focus = link.PadV;
             else if (FirstLocalGroundAt >= 0f && _mainCamera) focus = _mainCamera.transform.position;
             if (link && WorldStream.Instance && WorldStream.Instance.ResetFocus) focus = link.PadV;
+            if (link && link.PortalTeleportPending) focus = link.PortalTeleportTarget;
             if (!_releasing)
             {
                 _loadingFocus = focus;
@@ -1172,6 +1220,7 @@ namespace LiftoffPassthru
             _snapshot.createPhysicsMeshes = false; _snapshot.showCreditsOnScreen = false;
             ApplyTerrainRendering(_snapshot);
             _snapshot.maximumSimultaneousTileLoads = TileLoadCap;
+            // The snapshot traverses a fixed manifest. Its SSE and base-detail cache key are independent of the viewport.
             _snapshot.maximumScreenSpaceError = 256; _snapshot.preloadAncestors = false; _snapshot.preloadSiblings = false; _snapshot.enableFrustumCulling = false;
             Adopt(_snapshot);
             _snapshotProgress = 0f;

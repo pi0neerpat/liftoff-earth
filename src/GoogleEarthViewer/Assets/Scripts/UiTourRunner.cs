@@ -11,6 +11,7 @@ namespace LiftoffPassthru
     {
         internal static bool Active { get; private set; }
         internal static bool SuppressDiskWrites => Active;
+        internal static bool Targeting(string id) => Active && _instance && _instance._step?.controlId == id;
         internal static int TrackedRecentIndex { get; private set; } = -1;
 
         private static UiTourRunner _instance;
@@ -63,6 +64,10 @@ namespace LiftoffPassthru
         {
             public bool passed;
             public int width, height;
+            public string fullScreenMode;
+            public float dpi;
+            public int cameraPixelWidth, cameraPixelHeight;
+            public bool cameraAllowHDR;
             public List<Step> steps = new List<Step>();
             public List<string> exceptions = new List<string>();
         }
@@ -454,9 +459,10 @@ namespace LiftoffPassthru
             yield return new WaitForEndOfFrame();
             ScreenCapture.CaptureScreenshot(path);
             yield return Frames(2);
-            float deadline = Time.realtimeSinceStartup + 3f;
-            while (!File.Exists(path) && Time.realtimeSinceStartup < deadline) yield return null;
-            Require(File.Exists(path), "Screenshot was not written: " + filename);
+            float deadline = Time.realtimeSinceStartup + 8f;
+            while (Time.realtimeSinceStartup < deadline && !(File.Exists(path) && new FileInfo(path).Length > 0))
+                yield return null;
+            Require(File.Exists(path) && new FileInfo(path).Length > 0, "Screenshot was not written: " + filename);
             _step.screenshot = filename;
         }
 
@@ -586,11 +592,47 @@ namespace LiftoffPassthru
                 "The drone contrail palette must contain at least seven distinct colors.");
         }
 
-        private IEnumerator CheckCloudFrames(CloudLayer3D clouds)
+        private IEnumerator WaitForMapFullyLoaded(float timeoutSeconds)
         {
-            Require(clouds && clouds.ShaderSupported, "3D cloud shader failed to compile or load.");
-            Require(clouds.LastRenderedPuffCount > 0 && clouds.BaseAltitudeMeters >= 900f,
-                "The Earth cloud layer was not submitted or its base altitude is below 900 metres.");
+            var world = WorldTiles.Instance;
+            float startedAt = Time.realtimeSinceStartup;
+            float stableSince = -1f, progress = 0f;
+            int previousActive = -1, active = 0, createdLastSecond = 0;
+            bool settled = false;
+            while (world && Time.realtimeSinceStartup - startedAt < timeoutSeconds)
+            {
+                float now = Time.realtimeSinceStartup;
+                active = world.ActiveTileCount;
+                createdLastSecond = world.TilesCreatedLastSecond;
+                progress = world.Tileset ? world.Tileset.ComputeLoadProgress() : 0f;
+                if (world.FirstLocalGroundAt >= world.LoadStartedAt && active >= 40 &&
+                    (world.Tileset == null || world.LoadDoneAt >= world.LoadStartedAt || progress >= 99.5f) &&
+                    createdLastSecond == 0 && active == previousActive)
+                {
+                    if (stableSince < 0f) stableSince = now;
+                    if (now - stableSince >= 1f)
+                    {
+                        settled = true;
+                        break;
+                    }
+                }
+                else stableSince = -1f;
+
+                previousActive = active;
+                yield return null;
+            }
+
+            Debug.Log(string.Format(CultureInfo.InvariantCulture,
+                "UI tour map settled: settled={0} elapsed={1:0.0}s progress={2:0.##}% active={3} created_last_sec={4}",
+                settled, Time.realtimeSinceStartup - startedAt, progress, active, createdLastSecond));
+            Require(settled, "Map did not settle before the screenshot.");
+        }
+
+        private IEnumerator CheckCloudFrames()
+        {
+            var skybox = RenderSettings.skybox;
+            Require(skybox && skybox.HasProperty("_CloudCoverage") && skybox.GetFloat("_CloudCoverage") > 0f,
+                "The Earth skybox is missing or has no cloud coverage.");
             const int frames = 20;
             float elapsed = 0f;
             for (int i = 0; i < frames; i++)
@@ -844,6 +886,16 @@ namespace LiftoffPassthru
                 _step.passed = true;
                 yield return Change("Partly cloudy sky", "pause.env.sky.1", () => (int)env.Sky, (int)EnvironmentController.SkyPreset.PartlyCloudy);
                 yield return Change("Daylight", "pause.env.time.1", () => env.CurrentTimePresetName, "Day");
+
+                yield return Change("Open Graphics Debug", "pause.toggle.graphics_debug",
+                    () => _controls.ContainsKey("debug.gfx.close"), true, "08b_pause_graphics_debug.png");
+                var post = FlightPostProcess.Instance;
+                Vector4 Terrain() => Shader.GetGlobalVector("_EnvTerrainEnhance");
+                yield return Change("Disable Terrain Clarity", "debug.gfx.clarity", () => (env.TerrainClarityEnabled, Terrain().x), (false, 0f));
+                yield return Change("Restore Terrain Clarity", "debug.gfx.clarity", () => (env.TerrainClarityEnabled, Terrain().x), (true, post.GraphicsQuality));
+                yield return Change("Classic", "debug.gfx.classic", () => (post.GraphicsQuality, Terrain()), (0f, Vector4.zero));
+                yield return Change("Enhanced", "debug.gfx.enhanced", () => (post.GraphicsQuality, Terrain(), post.Enabled), (1f, Vector4.one, true));
+                yield return Change("Close Graphics Debug", "debug.gfx.close", () => _controls.ContainsKey("debug.gfx.close"), false);
             }
             else
             {
@@ -915,7 +967,7 @@ namespace LiftoffPassthru
             {
                 var camera = FlightCamera.Instance;
                 Require(camera && Link.Instance && !Link.Instance.LinkRequested,
-                    "The 3D clouds sky view requires an unlinked Flight overview.");
+                    "The clouds sky view requires an unlinked Flight overview.");
                 CheckDroneTrail();
                 float? previousPitch = camera.TourSkyPitchOverride;
                 try
@@ -923,30 +975,24 @@ namespace LiftoffPassthru
                     BeginStep("Flight HUD and clouds", "inspect");
                     env.SetSky(EnvironmentController.SkyPreset.PartlyCloudy);
                     env.SetTimeOfDay(14f);
-                    float groundDeadline = Time.realtimeSinceStartup + 10f;
-                    var world = WorldTiles.Instance;
-                    while (world && Time.realtimeSinceStartup < groundDeadline &&
-                        !(world.FirstLocalGroundAt >= world.LoadStartedAt && world.ActiveTileCount >= 40 &&
-                          (world.Tileset == null || world.Tileset.ComputeLoadProgress() >= 92f)))
-                        yield return null;
                     camera.TourSkyPitchOverride = 10f;
-                    yield return Frames(5);
+                    yield return WaitForMapFullyLoaded(90f);
                     CheckFlightHud();
-                    yield return CheckCloudFrames(env.CloudLayer);
+                    yield return CheckCloudFrames();
                     yield return Capture("09_flight_clouds_perf.png");
                     _step.passed = true;
 
                     BeginStep("3D clouds sky view", "inspect");
                     camera.TourSkyPitchOverride = 27f;
-                    yield return Frames(5);
-                    yield return CheckCloudFrames(env.CloudLayer);
+                    yield return WaitForMapFullyLoaded(15f);
+                    yield return CheckCloudFrames();
                     yield return Capture("10_flight_clouds_sky.png");
                     _step.passed = true;
 
                     BeginStep("Overcast clouds sky view", "inspect");
                     env.SetSky(EnvironmentController.SkyPreset.Overcast);
-                    yield return Frames(5);
-                    yield return CheckCloudFrames(env.CloudLayer);
+                    yield return WaitForMapFullyLoaded(15f);
+                    yield return CheckCloudFrames();
                     yield return Capture("10b_overcast_clouds.png");
                     _step.passed = true;
                 }
@@ -1004,11 +1050,20 @@ namespace LiftoffPassthru
         private IEnumerator Start()
         {
             Application.logMessageReceived += CaptureException;
-            Screen.SetResolution(_size.x, _size.y, FullScreenMode.Windowed);
+            if (_size.x >= 3840 && _size.y >= 2160)
+            {
+                Screen.SetResolution(UnityEngine.Display.main.systemWidth, UnityEngine.Display.main.systemHeight, FullScreenMode.FullScreenWindow);
+                float deadline = Time.realtimeSinceStartup + 3f;
+                yield return null;
+                while (Screen.fullScreenMode != FullScreenMode.FullScreenWindow && Time.realtimeSinceStartup < deadline)
+                    yield return null;
+            }
+            else
+            {
+                Screen.SetResolution(_size.x, _size.y, FullScreenMode.Windowed);
+            }
             yield return Frames(4);
 
-            _report.width = Screen.width;
-            _report.height = Screen.height;
             var cfg = ViewerKey.Config;
             var detail = (cfg.tilePreset, cfg.maximumScreenSpaceError, cfg.culledScreenSpaceError,
                 cfg.maximumCachedMegabytes, cfg.maximumSimultaneousTileLoads, cfg.preloadSiblings);
@@ -1085,6 +1140,15 @@ namespace LiftoffPassthru
             yield return Frames(2);
             Application.logMessageReceived -= CaptureException;
             _report.passed = _report.exceptions.Count == 0 && _report.steps.TrueForAll(step => step.passed || step.skipped);
+            var camera = Camera.main;
+            _report.width = Screen.width;
+            _report.height = Screen.height;
+            _report.fullScreenMode = Screen.fullScreenMode.ToString();
+            _report.dpi = Screen.dpi;
+            _report.cameraPixelWidth = camera ? camera.pixelWidth : 0;
+            _report.cameraPixelHeight = camera ? camera.pixelHeight : 0;
+            _report.cameraAllowHDR = camera && camera.allowHDR;
+            Debug.Log(FormattableString.Invariant($"UI tour display: screen={_report.width}x{_report.height} mode={_report.fullScreenMode} dpi={_report.dpi:0.##} camera={_report.cameraPixelWidth}x{_report.cameraPixelHeight} allowHDR={_report.cameraAllowHDR}"));
             try
             {
                 File.WriteAllText(Path.Combine(_outDir, "report.json"), ViewerKey.Mask(JsonUtility.ToJson(_report, true)));

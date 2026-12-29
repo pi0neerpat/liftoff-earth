@@ -21,7 +21,9 @@ namespace LiftoffPassthru
             Debug.Log($"Liftoff viewer build GUID: {Application.buildGUID}");
             UiTourRunner.Prepare();
             Application.runInBackground = true;       // keep streaming and heartbeating while Liftoff has focus
-            QualitySettings.vSyncCount = 0;
+            // shortcut: refresh rate sampled at boot; re-evaluate on display switch if moving between 60Hz and 120Hz monitors mid-session
+            double refreshHz = Screen.currentResolution.refreshRateRatio.value;
+            QualitySettings.vSyncCount = refreshHz >= 110.0 ? 2 : 1;
             Application.targetFrameRate = 60;
             // Photogrammetry textures at grazing angles (rooftops, streets seen from a low drone) need anisotropic filtering.
             QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
@@ -37,6 +39,7 @@ namespace LiftoffPassthru
             host.AddComponent<Link>();
             host.AddComponent<FlightCamera>();
             host.AddComponent<FpsCounter>();
+            host.AddComponent<VersionOverlay>();
             host.AddComponent<StatsOverlay>();
             if (FlightCamera.ViewerDiagnostics) host.AddComponent<ViewerRuntimeDiagnostics>();
             if (!Object.FindObjectOfType<EnvironmentController>()) host.AddComponent<EnvironmentController>();
@@ -50,6 +53,7 @@ namespace LiftoffPassthru
             host.AddComponent<SelfTest>();
             host.AddComponent<KeyPrompt>();
             UiTourRunner.TryAttach(host);
+            Debug.Log($"Liftoff viewer version: {ViewerVersion.Current}");
             Debug.Log(haveKey ? "Google Maps key found (value never logged)" : "No Google Maps key found");
             if (!Object.FindObjectOfType<Light>())
             {

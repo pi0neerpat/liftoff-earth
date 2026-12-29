@@ -39,6 +39,13 @@ namespace LiftoffPassthru
         private BinaryReader _packetReader;
         private uint _seq;
         private int _turtleCounter;
+        private int _portalTeleportCounter;
+        private bool _portalHoldActive;
+        private double _portalHoldUntil, _lastPoseSent;
+        private byte _portalStartFlags;
+        private Vector3 _portalHoldTarget;
+        internal bool PortalTeleportPending => _portalHoldActive;
+        internal Vector3 PortalTeleportTarget => _portalHoldTarget;
 
         private readonly Snapshot[] _snaps = new Snapshot[64];
         private Snapshot _poseScratch = new Snapshot();
@@ -103,18 +110,14 @@ namespace LiftoffPassthru
         {
             try
             {
-                if (!ViewerBoot.IsQuitting && LinkRequested && HomeMenu.Paused) SendSettings(("Paused", "0"));
+                Shutdown();
             }
             finally
             {
-                try { Shutdown(); }
-                finally
-                {
-                    _packetReader?.Dispose();
-                    if (Proxy) Destroy(Proxy.gameObject);
-                    if (Trail) Destroy(Trail.gameObject);
-                    if (Instance == this) Instance = null;
-                }
+                _packetReader?.Dispose();
+                if (Proxy) Destroy(Proxy.gameObject);
+                if (Trail) Destroy(Trail.gameObject);
+                if (Instance == this) Instance = null;
             }
         }
 
@@ -124,11 +127,15 @@ namespace LiftoffPassthru
             if (endpoint == null) return;
             try
             {
-                if (LinkRequested) Send(Wire.Unlink);
+                if (LinkRequested)
+                {
+                    if (LiftoffPaused) SendSettings(("Paused", "0"));
+                    Send(Wire.Unlink);
+                }
             }
             finally
             {
-                LinkRequested = _relinkWanted = false;
+                LinkRequested = _relinkWanted = _portalHoldActive = false;
                 _ep = null;
                 endpoint.Dispose();
             }
@@ -152,7 +159,7 @@ namespace LiftoffPassthru
                 _deadSince = -1f;
                 ClearTrail();
                 FlightCamera.Instance?.GogglesOff();
-                LinkRequested = false;
+                LinkRequested = _portalHoldActive = false;
                 if (Proxy) Proxy.SetVisible(false);
                 Unlinked?.Invoke();
                 _relinkWanted = true;
@@ -176,6 +183,7 @@ namespace LiftoffPassthru
         {
             if (ViewerBoot.IsQuitting) return;
             Receive();
+            if (_portalHoldActive && Wire.Now() >= _portalHoldUntil) _portalHoldActive = false;
             WatchLiftoff();
 
             if (ViewerSettings.Pressed(ViewerSettings.UnlinkKeys)) DoUnlink("unlinked");
@@ -211,6 +219,8 @@ namespace LiftoffPassthru
             if (_ep == null) return;
             ClearTrail();
             HomeMenu.ClearPause();
+            _portalHoldActive = false;
+            _lastPoseSent = double.NegativeInfinity;
             LinkRequested = true; _relinkWanted = false;
             PadV = pad; PadYaw = yaw;
             _snapStart = _snapCount = 0; Latest = null;
@@ -219,16 +229,20 @@ namespace LiftoffPassthru
             w.WriteD(pad); w.Write(yaw);
             if (GroundGate) w.Write((byte)1);
             w.Flush(); _ep.Send(_ms);
+            if (LiftoffPaused) SendSettings(("Paused", "1"));
             Debug.Log($"Link sent: pad {pad}, yaw {yaw:0}, ground gate {GroundGate}");
             if (!LiftoffAlive) Debug.LogWarning("Link sent, but Liftoff isn't answering: is it running with the passthrough plugin?");
             else if (LiftoffState == Wire.StateMenu) Debug.LogWarning("Liftoff is in its menus: start a free flight, then link again");
         }
 
+        private static bool LiftoffPaused =>
+            HomeMenu.Paused || (RaceController.Instance && RaceController.Instance.IsBuilderActive);
+
         internal void DoUnlink(string message)
         {
             if (ViewerBoot.IsQuitting) return;
-            _relinkWanted = false;
-            bool wasPaused = HomeMenu.Paused;
+            _relinkWanted = _portalHoldActive = false;
+            bool wasPaused = LiftoffPaused;
             HomeMenu.ClearPause();
             FlightCamera.AutoGogglesPending = false;
             if (!LinkRequested) return;
@@ -258,6 +272,43 @@ namespace LiftoffPassthru
             w.Flush(); _ep.Send(_ms);
         }
 
+        public void SetPadAndReset(Vector3 pad, float yaw)
+        {
+            if (LinkRequested)
+            {
+                // Relink so older plugins also wait for ground at the new pad.
+                FlightCamera.RequestAutoGoggles();
+                DoLink(pad, yaw);
+            }
+            else
+            {
+                PadV = pad;
+                PadYaw = yaw;
+                ClearTrail();
+                _snapStart = _snapCount = 0;
+                Latest = null;
+            }
+            WorldStream.Instance?.NotifyReset(pad);
+        }
+
+        public void SendPortalTeleport(Vector3 exitPosViewer, Quaternion deltaRot)
+        {
+            if (!Linked) return;
+            _portalTeleportCounter++;
+            SendSettings(("PortalTeleport", string.Format(CultureInfo.InvariantCulture,
+                "{0}|{1:R}|{2:R}|{3:R}|{4:R}|{5:R}|{6:R}|{7:R}", _portalTeleportCounter,
+                exitPosViewer.x, exitPosViewer.y, exitPosViewer.z, deltaRot.x, deltaRot.y, deltaRot.z, deltaRot.w)));
+            Debug.Log($"Portal teleport sent: exit {exitPosViewer} (rot {deltaRot.eulerAngles:F1})");
+            _portalHoldActive = true;
+            _portalStartFlags = Latest.Flags;
+            _portalHoldTarget = exitPosViewer;
+            _portalHoldUntil = Wire.Now() + 0.30;
+            ClearTrail();
+            _snapStart = _snapCount = 0;
+            Latest = null;
+            WorldStream.Instance?.Recenter(exitPosViewer);
+        }
+
         public void SendTurtleFlip()
         {
             if (!Linked) return;
@@ -282,7 +333,7 @@ namespace LiftoffPassthru
         internal void Send(byte type)
         {
             if (_ep == null) return;
-            if (type == Wire.Reset) { ClearTrail(); _snapStart = _snapCount = 0; Latest = null; }
+            if (type == Wire.Reset) { _portalHoldActive = false; ClearTrail(); _snapStart = _snapCount = 0; Latest = null; }
             if (type == Wire.Reset) WorldStream.Instance?.NotifyReset(PadV);
             var w = Wire.Begin(_ms, type, ++_seq); w.Flush(); _ep.Send(_ms);
         }
@@ -386,11 +437,12 @@ namespace LiftoffPassthru
             return remote + _clockOffset;
         }
 
-        private void ReadPose(BinaryReader r, double time)
+        private void ReadPose(BinaryReader r, double sent)
         {
-            time = ToLocal(time);
+            // A late datagram must not re-anchor the clock and look newer than the exit.
+            if (double.IsNaN(sent) || double.IsInfinity(sent) || (LinkRequested && sent <= _lastPoseSent)) return;
             var s = _poseScratch;
-            s.Time = time; s.Hash = r.ReadUInt32(); s.Flags = r.ReadByte();
+            s.Hash = r.ReadUInt32(); s.Flags = r.ReadByte();
             s.Pos = r.ReadD3(); s.Rot = Normalize(r.ReadQ()); s.Vel = r.ReadV3(); s.AngVel = r.ReadV3();
             s.CamPos = r.ReadV3();
             s.ExternalCamera = (s.Flags & Wire.FlagCameraMode) != 0
@@ -431,11 +483,18 @@ namespace LiftoffPassthru
                 s.HasSticks = false;
                 s.Throttle = s.Yaw = s.Pitch = s.Roll = 0f;
             }
+            _lastPoseSent = sent;
+            // Drain queued entrance poses before Update expires the hold, even after a long frame.
+            if (_portalHoldActive && ((s.Flags ^ _portalStartFlags) & Wire.FlagPortalPhase) == 0) return;
+            double time = ToLocal(sent);
+            s.Time = time;
+            if (Latest != null && s.Time <= Latest.Time) return;
+            _portalHoldActive = false;
             if (LiftoffState == Wire.StateMenu)
                 LiftoffState = (s.Flags & Wire.FlagLinked) != 0 ? Wire.StateLinked : Wire.StateFlight;
-            if (Latest != null && s.Time <= Latest.Time) return;
             // A teleport (respawn, reset) must not be interpolated across.
-            if (Latest != null && (s.Hash != Latest.Hash || (s.Pos - Latest.Pos).sqrMagnitude > 25f * 25f))
+            if (Latest != null && (s.Hash != Latest.Hash || ((s.Flags ^ Latest.Flags) & Wire.FlagPortalPhase) != 0 ||
+                (s.Pos - Latest.Pos).sqrMagnitude > 25f * 25f))
             { _snapStart = _snapCount = 0; ClearTrail(); }
             int index = (_snapStart + _snapCount) % _snaps.Length;
             // Keep incomplete or out-of-order messages out of the published history.

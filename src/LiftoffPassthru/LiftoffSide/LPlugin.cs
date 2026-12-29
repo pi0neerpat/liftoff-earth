@@ -13,7 +13,7 @@ namespace LiftoffPassthru
     public class LPlugin : BaseUnityPlugin
     {
         public const string Guid = "liftoffpassthru.liftoff";
-        public const string Version = "0.2.0";
+        public const string Version = "0.2.3";
 
         internal static ManualLogSource Log;
         internal static string Dir;

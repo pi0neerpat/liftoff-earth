@@ -27,15 +27,15 @@ Both Unity: metres, left-handed, Y up. No axis conversion. One translation per l
 
 ```
 L = V - padV + padL      padV = Viewer launch spot (ground point chosen at link)
-                         padL = Liftoff level's first DroneSpawnPoint position before linking
+                         padL = first Liftoff DroneSpawnPoint plus the launch spot lift
 ```
 
-World positions on the wire are Viewer-space doubles; each side converts at its boundary.
+The lift is `clamp(padV.y + 500, 1500, 15000)` metres upward. Binary world positions travel as Viewer-space doubles. Liftoff adds the fixed offset `padL - padV` to Viewer positions for the drone and colliders, then subtracts it for each Pose. A portal leaves this offset unchanged.
 
 ## 3. Channels (UDP, 127.0.0.1 only; the Viewer listens on 47630, Liftoff on 47631)
 
-Header: `u32 magic "LPT1"`, `u16 version`, `u8 type`, `u32 seq`, `f64 sendTime` (QPC seconds, shared by both processes).
-Current version is 2; version 1 peers reject packets rather than misread the widened Objects part fields.
+Header: `u32 magic "LPT1"`, `u16 version`, `u8 type`, `u32 seq`, `f64 sendTime` (sender's monotonic clock in seconds). The Viewer checks Pose order in sender time before converting to its own clock.
+The wire protocol remains at `Wire.Version = 2`. Version 1 peers reject packets because of the widened Objects part fields. The Viewer shows its app version, `v0.2.3`, in a bottom-right badge that moves above the hotkeys box on Pause.
 
 | Type | Direction | Rate | Payload | Late / lost |
 | --- | --- | --- | --- | --- |
@@ -53,11 +53,20 @@ Current version is 2; version 1 peers reject packets rather than misread the wid
 | `Reset` 17 | V → L | on request | — | drone respawns on the pad and the Viewer starts its next Objects frame and Ground report there |
 | `Ground` 18 | V → L | 5 Hz while the ground gate is on | `u8 state (0 missing, 1 ready)` | 2 s or older counts as missing |
 
+Two on-demand `Settings` keys carry pipe-delimited commands with a changing integer sequence and finite, culture-invariant numbers. Liftoff consumes each command and ignores repeats of the last payload for that key on the current link.
+
+- `SetPad` takes `<seq>|<x>|<y>|<z>|<yaw>`. Liftoff immediately respawns on the new Viewer-space pad with the supplied yaw in degrees, keeps the streamed colliders, and uses that pad for future `Reset` messages.
+- `PortalTeleport` takes `<seq>|<x>|<y>|<z>|<dqx>|<dqy>|<dqz>|<dqw>`. Its sequence increases per link. Liftoff ignores duplicates and older sequences. While linked, spawned and unpaused, Liftoff moves the drone to the Viewer-space exit on the next physics step and applies the normalized delta quaternion to its orientation, linear velocity and angular velocity. A zero or tiny delta acts as identity. The launch pad stays in place.
+
+The Viewer streams colliders around the requested exit and withholds `FloorY` until a spawned Pose returns. Liftoff discards the entrance floor and ignores floor samples while the move is pending and for 0.4 s afterward. After applying the move, Liftoff toggles `PortalPhase` once and sends the new value in each Pose. The Viewer clears interpolation history on a phase change at any distance. It waits up to 0.30 s for confirmation before resuming ordinary Pose reception. A timeout alone earns no gate credit.
+
+The Liftoff plugin still accepts `SetPad`. When `LinkRequested` is true, the Viewer's `SetPadAndReset` relinks via `Wire.Link` so older plugins work and the ground gate can wait for terrain at the new pad.
+
 Object entry: `i32 id, u8 shape (1 box 2 sphere 3 capsule 4 mesh), u8 category, u8 flags (1 dynamic, 2 convex),
 f64×3 pos, quat rot, v3 scale, v3 center, v3 size|radius,height,dir, u32 meshKey`.
 Categories: 0 other, 1 tree, 2 rock, 3 wood, 4 stone, 5 metal, 6 creature, 7 vehicle.
 
-Pose flags use bits `1` for linked, `2` for goggles, `4` for spawned, `8` for camera mode available, and `16` for an external camera. Bit `16` applies when bit `8` is set. Older peers ignore the camera bits. A current Viewer receiving a Pose without bit `8` infers an external camera when the relative offset exceeds 0.35 m. The byte layout stays at version 2.
+Pose flags use bits `1` for linked, `2` for goggles, `4` for spawned, `8` for camera mode available, `16` for an external camera and `32` for `PortalPhase`. Bit `16` applies when bit `8` is set. Older peers ignore the extra bits. A current Viewer receiving a Pose without bit `8` infers an external camera when the relative offset exceeds 0.35 m. The byte layout stays at version 2.
 
 ## 4. Semantics that are easy to get wrong
 

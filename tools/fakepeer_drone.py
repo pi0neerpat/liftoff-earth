@@ -9,6 +9,8 @@
       --ground-drop S with --ground-gate: Ground reports missing for 2 s starting S seconds after the link.
       --force-launch S with --ground-gate: S seconds after the link, send the Settings key that releases the launch
                       hold. Without it the drone stays frozen 1.5 m above the pad until its motors spin up (throttle).
+      --portal-teleport X,Y,Z,YAW with --link --ground-gate --mesh-ground --force-launch S: cross a blocker wall
+                      after launch, then replay the entrance FloorY after the portal grace period.
       --no-unlink     leave without sending Unlink (a crashed host): Liftoff must unlink itself after 10 s of silence.
       --far-test pos|neg  with --mesh-ground: a far tile object (pivot 800 m away, like a big coarse tile) is listed for
                       6 s, then no longer listed, and Liftoff's object count is printed as it changes. 'pos' sends the
@@ -28,7 +30,9 @@ import sys
 import tempfile
 import time
 
-MAGIC, VERSION = 0x3154504C, 1
+MAGIC, VERSION = 0x3154504C, 2
+MESH_CHUNK = 50000 if sys.platform == "win32" else 8192 - 19 - 32
+LINKED, SPAWNED, PORTAL_PHASE = 1, 4, 32
 PORT_VALHEIM, PORT_LIFTOFF = 47630, 47631
 STATUS, MODEL, POSE, NEEDMESH = 1, 2, 3, 4
 LINK, UNLINK, GOGGLES, SETTINGS, TILE, OBJECTS, MESHBLOB, RESET, GROUND = 10, 11, 12, 13, 14, 15, 16, 17, 18
@@ -94,6 +98,13 @@ def open_packet(data):
     if magic != MAGIC or ver != VERSION:
         return None
     return typ, t, R(data, 19)
+
+
+def portal_settings(seq, target, delta):
+    # The header is uint32, but Bridge parses the command sequence as int32.
+    command = seq if seq < 2**31 else seq - 2**32
+    value = f"{command}|" + "|".join(f"{x:.9g}" for x in (*target, *delta))
+    return W(SETTINGS, seq).i32(1).s("PortalTeleport").s(value)
 
 
 def endpoint(listen, peer):
@@ -296,7 +307,7 @@ def mesh_blob(verts, tris):
 
 
 
-def fake_valheim(link, seconds, gate=False, mesh=False, drop_at=None, far=None, force_launch=None, no_unlink=False):
+def fake_valheim(link, seconds, gate=False, mesh=False, drop_at=None, far=None, force_launch=None, no_unlink=False, portal=None):
     sock, peer = endpoint(PORT_VALHEIM, PORT_LIFTOFF)
     seq = 0
     def send(w):
@@ -305,10 +316,13 @@ def fake_valheim(link, seconds, gate=False, mesh=False, drop_at=None, far=None, 
     t0 = now(); last_status = None; poses = 0; first_pose = None; model_seen = set()
     linked_at = None; next_beat = 0; next_tiles = 0; next_settings = 0; last_report = 0; last = None
     sent_link = False
-    next_ground = 0; ground_sent = 0; spawned_at = None
+    next_ground = 0; ground_sent = 0; last_pose_at = 0
     gv, gt = grid_mesh(224, 1.0, pad[1]); wv, wt = wall_mesh(10.0, 6.0, 1.0)
     blobs = {0xF100: mesh_blob(gv, gt), 0xF101: mesh_blob(wv, wt)}
-    mesh_sent = 0; last_objs = None; forced = False
+    if portal:
+        blobs[0xF102] = mesh_blob(*wall_mesh(60.0, 60.0, 2.0))
+    mesh_sent = set(); last_objs = None; forced_at = None
+    portal_phase = landed_at = entrance_floor = None
     while now() - t0 < seconds:
         for data in recv_all(sock):
             pk = open_packet(data)
@@ -338,6 +352,8 @@ def fake_valheim(link, seconds, gate=False, mesh=False, drop_at=None, far=None, 
                     except Exception as e:  # noqa: BLE001
                         print("         PARSE FAILED:", e)
             elif typ == POSE:
+                if not math.isfinite(t) or (last and t <= last[0]):
+                    continue
                 poses += 1
                 h, flags = r.take("I"), r.take("B")
                 pos = r.take("3d"); rot = r.take("4f"); vel = r.take("3f"); r.take("3f")
@@ -345,7 +361,14 @@ def fake_valheim(link, seconds, gate=False, mesh=False, drop_at=None, far=None, 
                 rpm = [r.take("f") for _ in range(r.take("B"))]
                 ndyn = r.take("H")
                 last = (t, flags, pos, vel, cam, fov, rpm, ndyn)
-                first_pose = first_pose or now()
+                last_pose_at = now()
+                first_pose = first_pose or last_pose_at
+                if (portal_phase is not None and landed_at is None and flags & LINKED and flags & SPAWNED
+                        and (flags & PORTAL_PHASE) != portal_phase):
+                    landed_at = last_pose_at
+                    tx, ty, tz, _ = portal
+                    print(f"[{landed_at-t0:6.1f}] PORTAL_LANDED ({pos[0]:.2f},{pos[1]:.2f},{pos[2]:.2f}) "
+                          f"target ({tx:.2f},{ty:.2f},{tz:.2f}) err {math.dist(pos, portal[:3]):.6f} m")
             elif typ == NEEDMESH:
                 keys = [r.take("I") for _ in range(r.take("i"))]
                 print(f"[{now()-t0:6.1f}] Liftoff needs {len(keys)} meshes")
@@ -353,12 +376,12 @@ def fake_valheim(link, seconds, gate=False, mesh=False, drop_at=None, far=None, 
                     data = blobs.get(k)
                     if not data:
                         continue
-                    for off in range(0, len(data), 50000):
-                        chunk = data[off:off + 50000]
+                    for off in range(0, len(data), MESH_CHUNK):
+                        chunk = data[off:off + MESH_CHUNK]
                         w = W(MESHBLOB, seq := seq + 1).u32(k).i32(len(data)).i32(off)
                         w.b += chunk
                         send(w)
-                    mesh_sent += 1
+                    mesh_sent.add(k)
         if link and not sent_link and last_status is not None:
             sent_link = True; linked_at = now()
             seq += 1; send(W(SETTINGS, seq).i32(1).s("CrashDamage").s("1"))
@@ -373,9 +396,14 @@ def fake_valheim(link, seconds, gate=False, mesh=False, drop_at=None, far=None, 
                 # Ground and a wall 15 m north as static triangle meshes (shape 4, category stone, not convex).
                 list_far = far is not None and (now() - linked_at) < 6.0
                 radius = -60.0 if far == "neg" else 60.0
-                w = W(OBJECTS, seq := seq + 1).u32(int(now())).u8(0).u8(1).f64(*pad).f32(radius).i32(3 if list_far else 2)
+                count = (3 if list_far else 2) + (1 if portal else 0)
+                w = W(OBJECTS, seq := seq + 1).u32(int(now())).i32(0).i32(1).f64(*pad).f32(radius).i32(count)
                 w.i32(7001).u8(4).u8(4).u8(0).f64(0.0, 0.0, 0.0).f32(0, 0, 0, 1).f32(1, 1, 1).f32(0, 0, 0).f32(0, 0, 0).u32(0xF100)
                 w.i32(7002).u8(4).u8(4).u8(0).f64(0.0, pad[1], 15.0).f32(0, 0, 0, 1).f32(1, 1, 1).f32(0, 0, 0).f32(0, 0, 0).u32(0xF101)
+                if portal:
+                    tx, ty, tz, _ = portal
+                    mx, my, mz = (pad[0] + tx) * 0.5, min(pad[1], ty) - 10.0, (pad[2] + tz) * 0.5
+                    w.i32(7004).u8(4).u8(4).u8(0).f64(mx, my, mz).f32(0, 0, 0, 1).f32(1, 1, 1).f32(0, 0, 0).f32(0, 0, 0).u32(0xF102)
                 if list_far:
                     # A big coarse tile: its pivot is 800 m away, far outside the frame's sphere.
                     w.i32(7003).u8(4).u8(4).u8(0).f64(0.0, pad[1], 800.0).f32(0, 0, 0, 1).f32(1, 1, 1).f32(0, 0, 0).f32(0, 0, 0).u32(0xF101)
@@ -386,7 +414,7 @@ def fake_valheim(link, seconds, gate=False, mesh=False, drop_at=None, far=None, 
                         w = W(TILE, seq := seq + 1).i32(tx).i32(tz).f32(32.0).i32(33).u8(1).f32(30.0)
                         w.f32(*([pad[1]] * (33 * 33)))
                         send(w)
-                w = W(OBJECTS, seq := seq + 1).u32(int(now())).u8(0).u8(1).f64(*pad).f32(60.0).i32(1)
+                w = W(OBJECTS, seq := seq + 1).u32(int(now())).i32(0).i32(1).f64(*pad).f32(60.0).i32(1)
                 w.i32(12345).u8(1).u8(4).u8(0).f64(0.0, 51.0, 6.0).f32(0, 0, 0, 1).f32(1, 1, 1).f32(0, 0, 0).f32(2, 2, 2).u32(0)
                 send(w)
         if sent_link and gate and now() >= next_ground:
@@ -394,12 +422,24 @@ def fake_valheim(link, seconds, gate=False, mesh=False, drop_at=None, far=None, 
             elapsed = now() - linked_at
             missing = drop_at is not None and drop_at <= elapsed < drop_at + 2.0
             # Ready only once the meshes have been shipped (or no meshes are in play).
-            ready = (mesh_sent >= 2 or not mesh) and elapsed > 1.0 and not missing
+            ready = (not mesh or mesh_sent == blobs.keys()) and elapsed > 1.0 and not missing
             send(W(GROUND, seq := seq + 1).u8(1 if ready else 0))
-            if force_launch is not None and not forced and elapsed >= force_launch:
-                forced = True
+            spawned = last and last[1] & LINKED and last[1] & SPAWNED
+            if force_launch is not None and forced_at is None and elapsed >= force_launch and spawned and ready:
+                forced_at = now()
                 send(W(SETTINGS, seq := seq + 1).i32(1).s("ForceLaunch").s(str(int(now() * 1000))))
                 print(f"[{now()-t0:6.1f}] ForceLaunch sent: the launch hold must release now")
+            if portal and spawned and forced_at is not None and portal_phase is None and now() - forced_at >= 0.5:
+                portal_phase = last[1] & PORTAL_PHASE
+                tx, ty, tz, yaw_deg = portal
+                half = math.radians(yaw_deg) / 2
+                entrance_floor = W(SETTINGS, seq := seq + 1).i32(1).s("FloorY").s(f"{pad[1]:.2f}")
+                send(entrance_floor)
+                send(portal_settings(seq := seq + 1, portal[:3], (0, math.sin(half), 0, math.cos(half))))
+                print(f"[{now()-t0:6.1f}] PortalTeleport sent -> target ({tx:.2f},{ty:.2f},{tz:.2f}) yaw {yaw_deg:.1f}")
+            if entrance_floor and landed_at is not None and now() - landed_at >= 0.5:
+                send(entrance_floor)  # Keep the original sender time to simulate a delayed packet.
+                entrance_floor = None
             if ready and not ground_sent:
                 print(f"[{now()-t0:6.1f}] ground ready sent")
             if (ground_sent == 1) != ready and ground_sent:
@@ -408,8 +448,8 @@ def fake_valheim(link, seconds, gate=False, mesh=False, drop_at=None, far=None, 
         if sent_link and now() >= next_beat:
             next_beat = now() + 0.1
             send(W(GOGGLES, seq := seq + 1).u8(1))
-        if last and now() - last_report > 1.0:
-            last_report = now()
+        if last and last_pose_at - last_report > 1.0:
+            last_report = last_pose_at
             t, flags, pos, vel, cam, fov, rpm, ndyn = last
             rate = poses / max(now() - (first_pose or now()), 1e-3)
             print(f"[{now()-t0:6.1f}] pose {rate:5.1f}/s flags {flags:03b} pos ({pos[0]:7.2f},{pos[1]:7.2f},{pos[2]:7.2f}) "
@@ -449,7 +489,7 @@ def fake_liftoff(seconds):
             elif typ == TILE:
                 tiles.add(r.take("2i"))
             elif typ == OBJECTS:
-                r.take("I"); r.take("2B"); r.take("3d"); r.take("f")
+                r.take("I"); r.take("2i"); r.take("3d"); r.take("f")
                 for _ in range(r.take("i")):
                     oid, shape, cat, flags = r.take("i"), r.take("B"), r.take("B"), r.take("B")
                     r.p += 24 + 16 + 12 + 12 + 12 + 4
@@ -494,7 +534,8 @@ def main():
         drop = float(sys.argv[sys.argv.index("--ground-drop") + 1]) if "--ground-drop" in sys.argv else None
         far = sys.argv[sys.argv.index("--far-test") + 1] if "--far-test" in sys.argv else None
         force = float(sys.argv[sys.argv.index("--force-launch") + 1]) if "--force-launch" in sys.argv else None
-        fake_valheim("--link" in sys.argv, seconds, "--ground-gate" in sys.argv, "--mesh-ground" in sys.argv, drop, far, force, "--no-unlink" in sys.argv)
+        portal = tuple(float(v) for v in sys.argv[sys.argv.index("--portal-teleport") + 1].split(",")) if "--portal-teleport" in sys.argv else None
+        fake_valheim("--link" in sys.argv, seconds, "--ground-gate" in sys.argv, "--mesh-ground" in sys.argv, drop, far, force, "--no-unlink" in sys.argv, portal)
     elif mode == "liftoff":
         fake_liftoff(seconds)
     elif mode == "check-model":

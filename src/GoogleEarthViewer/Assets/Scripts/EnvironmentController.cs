@@ -51,7 +51,6 @@ namespace LiftoffPassthru
         public bool IsHeadlightActive => !_isMoon && (HeadlightEnabled || (HeadlightAuto && IsDark));
         public Material TerrainMaterial { get; private set; }
         public Material SkyMaterial { get; private set; }
-        public CloudLayer3D CloudLayer { get; private set; }
 
         public string CurrentTimePresetName
         {
@@ -76,7 +75,11 @@ namespace LiftoffPassthru
         private static readonly int ZenithColor = Shader.PropertyToID("_ZenithColor");
         private static readonly int HorizonColor = Shader.PropertyToID("_HorizonColor");
         private static readonly int EnvFogColor = Shader.PropertyToID("_EnvFogColor");
+        private static readonly int EnvTerrainEnhance = Shader.PropertyToID("_EnvTerrainEnhance");
         private static readonly int EnvFogParams = Shader.PropertyToID("_EnvFogParams");
+        private static readonly int EnvSunDir = Shader.PropertyToID("_EnvSunDir");
+        private static readonly int EnvSunColor = Shader.PropertyToID("_EnvSunColor");
+        private static readonly int EnvZenithColor = Shader.PropertyToID("_EnvZenithColor");
         private static readonly int GroundColor = Shader.PropertyToID("_GroundColor");
         private static readonly int HorizonExponent = Shader.PropertyToID("_HorizonExponent");
         private static readonly int SunDir = Shader.PropertyToID("_SunDir");
@@ -85,6 +88,10 @@ namespace LiftoffPassthru
         private static readonly int MoonColor = Shader.PropertyToID("_MoonColor");
         private static readonly int StarIntensity = Shader.PropertyToID("_StarIntensity");
         private static readonly int HazeAmount = Shader.PropertyToID("_HazeAmount");
+        private static readonly int CloudCoverage = Shader.PropertyToID("_CloudCoverage");
+        private static readonly int CloudSoftness = Shader.PropertyToID("_CloudSoftness");
+        private static readonly int CloudColor = Shader.PropertyToID("_CloudColor");
+        private static readonly int CloudShadowColor = Shader.PropertyToID("_CloudShadowColor");
 
         private static readonly Vector4 HeadlightBeam = new Vector4(110f, 0.883f, 2.3f, 0.966f);
         private static readonly Color HeadlightColor = new Color(1f, 0.88f, 0.73f);
@@ -92,7 +99,7 @@ namespace LiftoffPassthru
         private Material _originalSky;
         private Light _sun;
         private Camera _camera;
-        private bool _isMoon, _appliedFog;
+        private bool _isMoon, _appliedFog, _appliedHomeOpen;
         private bool _shutdown;
         public float FogEndDistance { get; private set; } = 1600f;
         private SkyPreset _appliedSky;
@@ -112,7 +119,6 @@ namespace LiftoffPassthru
             if (terrainShader && terrainShader.isSupported) TerrainMaterial = new Material(terrainShader);
             var skyShader = Shader.Find("Liftoff/FpvSky");
             if (skyShader && skyShader.isSupported) SkyMaterial = new Material(skyShader);
-            CloudLayer = GetComponent<CloudLayer3D>() ?? gameObject.AddComponent<CloudLayer3D>();
             ApplyAll();
         }
 
@@ -173,20 +179,35 @@ namespace LiftoffPassthru
         private void Update()
         {
             if (_shutdown || ViewerBoot.IsQuitting) return;
-            if (_isMoon != OnMoon || _appliedSky != Sky ||
+            if (_isMoon != OnMoon || _appliedSky != Sky || _appliedHomeOpen != HomeMenu.Open ||
                 _appliedTime != TimeOfDayHours || _appliedFog != FogEnabled)
                 ApplyAll();
         }
 
         private void LateUpdate() => ApplyHeadlight();
 
+        public bool TerrainClarityEnabled { get; set; } = true;
+        public bool TriplanarDetailEnabled { get; set; } = true;
+        public bool WaterReflectionsEnabled { get; set; } = true;
+        public bool HeightFogEnabled { get; set; } = true;
+
+        public void ApplyTerrainEnhancements()
+        {
+            float q = Mathf.Clamp01(ViewerKey.Config.graphicsQuality);
+            Shader.SetGlobalVector(EnvTerrainEnhance, OnMoon ? Vector4.zero : new Vector4(
+                TerrainClarityEnabled ? q : 0f, TriplanarDetailEnabled ? q : 0f,
+                WaterReflectionsEnabled ? q : 0f, HeightFogEnabled ? q : 0f));
+        }
+
         public void ApplyAll()
         {
             if (_shutdown || ViewerBoot.IsQuitting) return;
             _isMoon = OnMoon;
+            ApplyTerrainEnhancements();
             _appliedSky = Sky;
             _appliedTime = TimeOfDayHours;
             _appliedFog = FogEnabled;
+            _appliedHomeOpen = HomeMenu.Open;
             RenderSettings.reflectionIntensity = 0f;
             if (_sun) _sun.shadows = LightShadows.None;
 
@@ -215,6 +236,7 @@ namespace LiftoffPassthru
             Color nightTint = new Color(0.43f, 0.61f, 0.88f);
             Color sunTint = Color.Lerp(Color.white, warm, twilight);
             float terrainCloudShade, haze = 0f, fogStart, fogEnd;
+            float cloudCoverage = 0f, cloudSoftness = 0.10f;
             Color cloudLight = new Color(1.0f, 0.96f, 0.88f);
             Color cloudShadow = new Color(0.57f, 0.64f, 0.74f);
             switch (Sky)
@@ -224,6 +246,7 @@ namespace LiftoffPassthru
                     break;
                 case SkyPreset.Overcast:
                     terrainCloudShade = 0.30f; fogStart = 320f; fogEnd = 1550f;
+                    cloudCoverage = 0.85f; cloudSoftness = 0.14f;
                     cloudLight = new Color(0.92f, 0.94f, 0.98f);
                     cloudShadow = new Color(0.40f, 0.46f, 0.55f);
                     break;
@@ -232,6 +255,7 @@ namespace LiftoffPassthru
                     break;
                 default:
                     terrainCloudShade = 0.24f; fogStart = 350f; fogEnd = 1600f;
+                    cloudCoverage = 0.48f;
                     break;
             }
 
@@ -242,10 +266,6 @@ namespace LiftoffPassthru
                 horizon = MuteSkyColor(horizon);
                 sunColor = Color.Lerp(sunColor, new Color(0.78f, 0.82f, 0.88f) * (1f - night), 0.40f);
             }
-            if (CloudLayer)
-                CloudLayer.Configure(_isMoon, Sky, sunDirection, sunColor, zenith, horizon,
-                    cloudLight, cloudShadow, daylight, twilight, night, haze);
-
             if (_isMoon)
             {
                 RenderSettings.skybox = null;
@@ -253,6 +273,9 @@ namespace LiftoffPassthru
                 FogEndDistance = 0f;
                 Shader.SetGlobalColor(EnvFogColor, Color.clear);
                 Shader.SetGlobalVector(EnvFogParams, Vector4.zero);
+                Shader.SetGlobalVector(EnvSunDir, new Vector4(0f, 1f, 0f, 0f));
+                Shader.SetGlobalColor(EnvSunColor, Color.clear);
+                Shader.SetGlobalColor(EnvZenithColor, Color.clear);
                 Shader.SetGlobalColor(EnvTint, Color.white);
                 Shader.SetGlobalFloat(EnvExposure, 1f);
                 Shader.SetGlobalFloat(EnvNightAmount, 0f);
@@ -275,6 +298,9 @@ namespace LiftoffPassthru
             FogEndDistance = fogEnd;
             Shader.SetGlobalColor(EnvFogColor, horizon);
             Shader.SetGlobalVector(EnvFogParams, new Vector4(fogStart, fogEnd, FogEnabled ? 1f : 0f, haze));
+            Shader.SetGlobalVector(EnvSunDir, sunDirection);
+            Shader.SetGlobalColor(EnvSunColor, sunColor);
+            Shader.SetGlobalColor(EnvZenithColor, zenith);
 
             Shader.SetGlobalColor(EnvTint, terrainTint);
             Shader.SetGlobalFloat(EnvExposure, exposure);
@@ -299,6 +325,13 @@ namespace LiftoffPassthru
                 SkyMaterial.SetColor(MoonColor, nightTint * night);
                 SkyMaterial.SetFloat(StarIntensity, stars);
                 SkyMaterial.SetFloat(HazeAmount, haze);
+                SkyMaterial.SetFloat(CloudCoverage, _appliedHomeOpen ? 0f : cloudCoverage);
+                SkyMaterial.SetFloat(CloudSoftness, cloudSoftness);
+                Color warmLight = Color.Lerp(cloudLight, Color.Lerp(cloudLight, sunColor, 0.55f), twilight * 0.85f);
+                Color moonlight = Color.Lerp(zenith, horizon, 0.35f) * 0.34f;
+                SkyMaterial.SetColor(CloudColor, Color.Lerp(moonlight, warmLight,
+                    Mathf.Clamp01(daylight + twilight * 0.78f)));
+                SkyMaterial.SetColor(CloudShadowColor, Color.Lerp(cloudShadow, zenith * 0.48f, night));
             }
             ApplyHeadlight();
         }
@@ -331,16 +364,15 @@ namespace LiftoffPassthru
             if (_shutdown || Instance != this) return;
             _shutdown = true;
             Instance = null;
+            Shader.SetGlobalVector(EnvTerrainEnhance, Vector4.zero);
             Shader.SetGlobalVector(DroneLightParams, Vector4.zero);
             Shader.SetGlobalVector(EnvFogParams, Vector4.zero);
             Shader.SetGlobalColor(EnvFogColor, Color.clear);
+            Shader.SetGlobalVector(EnvSunDir, Vector4.zero);
+            Shader.SetGlobalColor(EnvSunColor, Color.clear);
+            Shader.SetGlobalColor(EnvZenithColor, Color.clear);
             if ((SkyMaterial && RenderSettings.skybox == SkyMaterial) || (_isMoon && !RenderSettings.skybox))
                 RenderSettings.skybox = _originalSky ? _originalSky : null;
-            if (CloudLayer)
-            {
-                CloudLayer.Shutdown();
-                Destroy(CloudLayer);
-            }
             if (TerrainMaterial) { DestroyImmediate(TerrainMaterial); TerrainMaterial = null; }
             if (SkyMaterial) { DestroyImmediate(SkyMaterial); SkyMaterial = null; }
         }

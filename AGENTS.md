@@ -24,6 +24,8 @@ Instructions for anyone (human or agent) working in this repo. Read `docs/GLOSSA
 - **Secrets.** The Google Maps API key never goes in the repo, a scene, project settings, an app bundle, a log, or a screenshot. Use the existing masking (`ViewerKey.Mask`). Do not paste keys into docs or chat.
 - **Google terms.** Personal use only. Tiles are not cached to disk except by the opt-in research cache, which must stay off by default. Google's logo and attributions stay visible (except in research-cache mode).
 - **Liftoff stays offline.** Never weaken the plugin's refusal to link in multiplayer.
+- **Before/after visual comparisons.** For environment, visual quality, shader, post-processing, or graphics screenshots, always wait for the map and 3D tiles to fully load and settle at the same target level of detail in both captures.
+- **Implementation delegation.** Use the local Codex CLI with `gpt-6.3-astra` for all implementation work. If already running under `codex exec -m gpt-6.3-astra`, edit directly without a nested call.
 - **Do not commit** anything under `Build/`, `Player*.log`, `viewer.json`, key files, `Library/`, or generated Unity output. `.gitignore` covers them; check `git status` before committing.
 
 ## Building and testing

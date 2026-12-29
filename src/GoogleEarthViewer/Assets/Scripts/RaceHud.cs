@@ -49,6 +49,7 @@ namespace LiftoffPassthru
         private GUIContent[] _gateRoles = new GUIContent[0];
         private readonly GUIContent _selectedGateDetails = new GUIContent();
         private string[] _managerRowIds = System.Array.Empty<string>();
+        private static Rect _raceHudRect;
         private static Rect _builderPanel, _gatesPanel, _selectedPanel, _managerPanel;
         private Rect _renameRect;
         private bool _renameVisible;
@@ -100,12 +101,20 @@ namespace LiftoffPassthru
                 _instance = null;
             }
             _builderPanel = _gatesPanel = _selectedPanel = _managerPanel = default;
+            _raceHudRect = Rect.zero;
         }
 
         internal static bool PointerInBuilderPanel(Vector3 screen)
         {
             var point = new Vector2(screen.x, Screen.height - screen.y) / ViewerUi.Scale;
             return _builderPanel.Contains(point) || _gatesPanel.Contains(point) || _selectedPanel.Contains(point) || _managerPanel.Contains(point);
+        }
+
+        internal static bool PointerInRaceHud(Vector3 screen)
+        {
+            var point = new Vector2(screen.x, Screen.height - screen.y) / ViewerUi.Scale;
+            var race = RaceController.Instance;
+            return race && race.IsRacing && !HomeMenu.Open && !HomeMenu.Paused && _raceHudRect.Contains(point);
         }
 
         internal static void ScrollManagerRowIntoViewForTour(int index)
@@ -116,6 +125,8 @@ namespace LiftoffPassthru
         private void OnGUI()
         {
             var race = RaceController.Instance;
+            if (!race || !race.IsRacing || HomeMenu.Open || HomeMenu.Paused || KeyPrompt.Active)
+                _raceHudRect = Rect.zero;
             if (!race || HomeMenu.Open || HomeMenu.Paused || KeyPrompt.Active) return;
             using (ViewerUi.Begin())
             using (race.IsBuilderActive || race.IsRacing ? UiTourRunner.BeginGuiPass() : default)
@@ -216,6 +227,17 @@ namespace LiftoffPassthru
             var help = new Rect((w - helpWidth) * 0.5f, h - 40f, helpWidth, 28f);
             GUI.Box(help, GUIContent.none, HomeSkin.ShortcutPanel);
             GUI.Label(help, "WASD / QE Fly · Shift Fast · Right-Click Look · Drag Gate · Space Place Gate", _center);
+            if (Event.current.type == EventType.Repaint && race.RaceCamera &&
+                race.TryGetTestStartMarkerWorldPos(out var marker))
+            {
+                var viewport = race.RaceCamera.WorldToViewportPoint(marker);
+                if (viewport.z > 0f && viewport.x > 0f && viewport.x < 1f && viewport.y > 0f && viewport.y < 1f)
+                {
+                    var pill = new Rect(viewport.x * w - 52f, (1f - viewport.y) * h - 38f, 104f, 28f);
+                    if (!_builderPanel.Overlaps(pill) && !_gatesPanel.Overlaps(pill) && !_selectedPanel.Overlaps(pill))
+                        GUI.Label(pill, "START HERE", HomeSkin.Badge[2]);
+                }
+            }
             string notice = race.TransientNotice;
             if (notice != null)
                 GUI.Label(new Rect(help.x, help.y - 32f, help.width, 28f), notice, _center);
@@ -531,11 +553,14 @@ namespace LiftoffPassthru
             var panel = _gatesPanel;
             float x = panel.x + Margin, width = panel.width - 2f * Margin;
             float y = panel.y + 106f;
-            GUI.Label(new Rect(x, y, width - 56f, 28f), "GATES", _heading);
-            GUI.Label(new Rect(x + width - 52f, y, 52f, 28f), _gateCountLabel, HomeSkin.Badge[0]);
+            GUI.Label(new Rect(x, y, 56f, 28f), "GATES", _heading);
+            GUI.Label(new Rect(x + 58f, y, 44f, 28f), _gateCountLabel, HomeSkin.Badge[0]);
+            if (GUI.Button(new Rect(x + width - 92f, y, 92f, ToolHeight),
+                race.ShowFlightTrack ? "Track On" : "Track Off", _toolButton))
+                race.ShowFlightTrack = !race.ShowFlightTrack;
 
             float footerY = panel.yMax - 12f - 34f;
-            float actionsY = footerY - 62f;
+            float actionsY = footerY - 2f * (ToolHeight + Gap);
             var list = new Rect(x, y + 30f, width, Mathf.Max(0f, actionsY - y - 36f));
             int count = race.GateCount;
             if (count == 0)
@@ -555,12 +580,21 @@ namespace LiftoffPassthru
                 {
                     var row = new Rect(0f, i * GateRowPitch, rowWidth, 30f);
                     bool selected = i == race.SelectedIndex;
-                    if (GUI.Toggle(row, selected, _gateLabels[i], _gateRow) && !selected) race.SelectGate(i);
+                    var select = new Rect(row.x, row.y, row.width - 34f, row.height);
+                    if (GUI.Toggle(select, selected, _gateLabels[i], _gateRow) && !selected) race.SelectGate(i);
+                    bool portal = race.GateAt(i).isPortal;
+                    if (portal)
+                        GUI.Label(new Rect(select.xMax - 62f, row.y + 1f, 60f, ToolHeight), "PORTAL", HomeSkin.Badge[2]);
                     if (_gateRoles[i] != null)
                     {
-                        GUI.Label(new Rect(row.xMax - 116f, row.y + 1f, 110f, ToolHeight), _gateRoles[i],
+                        float endX = select.xMax - (portal ? 64f : 3f);
+                        GUI.Label(new Rect(endX - 108f, row.y + 1f, 108f, ToolHeight), _gateRoles[i],
                             HomeSkin.Badge[_gateRoles[i] == FinishRole ? 2 : 1]);
                     }
+                    var testStart = new Rect(row.xMax - 30f, row.y + 1f, 30f, ToolHeight);
+                    bool marked = i == race.TestStartGateIndex;
+                    if (GUI.Toggle(testStart, marked, "▶", _toolButton) != marked)
+                        race.SetTestStartGate(marked ? -1 : i);
                 }
                 UiTourRunner.EndScrollView();
             }
@@ -594,8 +628,24 @@ namespace LiftoffPassthru
 
             GUI.enabled = enabled;
             bool ready = race.GateCount >= 2;
-            GUI.Label(new Rect(x, footerY - 30f, width, 28f), ready ? "Ready to race" : "Add at least 2 gates to start race",
-                ready ? HomeSkin.Badge[1] : _text);
+            GUI.enabled = enabled && ready;
+            float testWidth = (width - 2f * Gap) / 3f;
+            float testY = footerY - ToolHeight - Gap;
+            bool lastFive = GUI.Button(new Rect(x, testY, testWidth, ToolHeight), "Last 5", _toolButton);
+            bool lastTen = GUI.Button(new Rect(x + testWidth + Gap, testY, testWidth, ToolHeight), "Last 10", _toolButton);
+            bool testHere = GUI.Button(new Rect(x + 2f * (testWidth + Gap), testY, testWidth, ToolHeight), "Test Here", _toolButton);
+            GUI.enabled = enabled;
+            if (lastFive || lastTen)
+            {
+                race.StartTestFlightLastGates(lastFive ? 5 : 10);
+                return;
+            }
+            if (testHere)
+            {
+                int gate = race.TestStartGateIndex >= 0 ? race.TestStartGateIndex : race.SelectedIndex;
+                race.StartTestFlightFromGate(gate >= 0 ? gate : race.StartGateIndex);
+                return;
+            }
             float saveWidth = (width - Gap) * 0.36f;
             if (Button(new Rect(x, footerY, saveWidth, 34f), "Save", "race.builder.save")) race.SaveCourse();
 
@@ -611,7 +661,7 @@ namespace LiftoffPassthru
         {
             var panel = _selectedPanel;
             GUI.Box(panel, GUIContent.none, HomeSkin.Glass);
-            const float contentHeight = 440f, rowStep = ToolHeight + Gap;
+            const float contentHeight = 512f, rowStep = ToolHeight + Gap;
             var list = new Rect(panel.x + 10f, panel.y + 6f, panel.width - 20f, panel.height - 12f);
             float width = list.width - (list.height < contentHeight ? 16f : 0f);
             _selectedScroll = UiTourRunner.BeginScrollView(list, _selectedScroll, new Rect(0f, 0f, width, contentHeight));
@@ -652,6 +702,14 @@ namespace LiftoffPassthru
             if (Pair(0f, y, width, "Set Start", "Set Finish", out bool finish)) race.SetStartSelected();
             if (finish) race.SetFinishSelected();
             y += rowStep;
+            bool portal = race.GateAt(race.SelectedIndex).isPortal;
+            if (GUI.Button(new Rect(0f, y, width, ToolHeight), portal ? "Portal Gate: On" : "Portal Gate: Off", _toolButton))
+                race.TogglePortalSelected();
+            y += rowStep;
+            bool marked = race.TestStartGateIndex == race.SelectedIndex;
+            if (GUI.Button(new Rect(0f, y, width, ToolHeight), marked ? "Clear Start Here" : "Set Start Here", _toolButton))
+                race.SetTestStartGate(marked ? -1 : race.SelectedIndex);
+            y += rowStep;
             if (GUI.Button(new Rect(0f, y, width, ToolHeight), "Duplicate Gate", _toolButton)) race.DuplicateSelected();
             UiTourRunner.EndScrollView();
         }
@@ -674,39 +732,58 @@ namespace LiftoffPassthru
             float width = finished ? 144f + timeWidth : 151f + timeWidth +
                 8f * (DigitCount(gate) + DigitCount(race.GateCount)) +
                 (lap ? 45f + 8f * DigitCount(race.CurrentLap) : 0f);
+            width += race.IsTestFlight ? 186f : 72f;
             float x = (ViewerUi.Width - width) * 0.5f;
-            GUI.Box(new Rect(x, y, width, height), GUIContent.none, HomeSkin.Glass);
-            var restart = new Rect(x + width - 74f, y + 3f, 68f, 30f);
+            float top = x >= 204f ? y : 38f;
+            _raceHudRect = new Rect(x, top, width, height);
+            GUI.Box(_raceHudRect, GUIContent.none, HomeSkin.Glass);
+            var edit = new Rect(_raceHudRect.xMax - 72f, top + 3f, 66f, 30f);
+            var restart = new Rect(edit.x - 74f, top + 3f, 68f, 30f);
             UiTourRunner.RecordControl("race.hud.restart", restart);
+            if (GUI.Button(edit, "Edit (B)", _toolButton))
+            {
+                race.EditCurrentRace();
+                return;
+            }
             if (GUI.Button(restart, Restart, _toolButton)) race.RestartRace();
+            if (race.IsTestFlight)
+            {
+                var full = new Rect(restart.x - 60f, top + 3f, 54f, 30f);
+                if (GUI.Button(full, "Full", _toolButton))
+                {
+                    race.StartRace();
+                    return;
+                }
+                GUI.Label(new Rect(full.x - 54f, top + 3f, 48f, 30f), "TEST", HomeSkin.Badge[2]);
+            }
             if (Event.current.type != EventType.Repaint) return;
             float left = x + 10f;
             if (finished)
             {
-                GUI.Label(new Rect(left, y, 48f, height), Finish, _text);
-                DrawTime(race.LastLapSeconds, left + 50f, y, height);
+                GUI.Label(new Rect(left, top, 48f, height), Finish, _text);
+                DrawTime(race.LastLapSeconds, left + 50f, top, height);
             }
             else
             {
                 if (lap)
                 {
-                    GUI.Label(new Rect(left, y, 31f, height), Lap, _text);
-                    left = DrawNumber(race.CurrentLap, left + 27f, y, height, 1);
-                    GUI.Label(new Rect(left + 4f, y, 14f, height), Separator, _center);
+                    GUI.Label(new Rect(left, top, 31f, height), Lap, _text);
+                    left = DrawNumber(race.CurrentLap, left + 27f, top, height, 1);
+                    GUI.Label(new Rect(left + 4f, top, 14f, height), Separator, _center);
                     left += 18f;
                 }
-                GUI.Label(new Rect(left, y, 33f, height), Gate, _text);
-                left = DrawNumber(gate, left + 33f, y, height, 1);
-                GUI.Label(new Rect(left, y, 8f, height), Slash, _number);
-                left = DrawNumber(race.GateCount, left + 8f, y, height, 1);
-                GUI.Label(new Rect(left + 4f, y, 14f, height), Separator, _center);
-                DrawTime(race.LapElapsed, left + 18f, y, height);
+                GUI.Label(new Rect(left, top, 33f, height), Gate, _text);
+                left = DrawNumber(gate, left + 33f, top, height, 1);
+                GUI.Label(new Rect(left, top, 8f, height), Slash, _number);
+                left = DrawNumber(race.GateCount, left + 8f, top, height, 1);
+                GUI.Label(new Rect(left + 4f, top, 14f, height), Separator, _center);
+                DrawTime(race.LapElapsed, left + 18f, top, height);
             }
 
             string notice = race.TransientNotice;
             if (!finished && notice != null)
             {
-                const float noticeY = y + height + 4f;
+                float noticeY = top > y ? top - 32f : top + height + 4f;
                 float center = ViewerUi.Width * 0.5f;
                 if (!race.RaceStarted)
                 {

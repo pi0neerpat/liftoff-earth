@@ -864,7 +864,6 @@ class ResearchTileCacheFixtures(unittest.TestCase):
         environment = (viewer / "Assets/Scripts/EnvironmentController.cs").read_text()
         terrain = (viewer / "Assets/Shaders/CesiumMatteTerrain.shader").read_text()
         sky = (viewer / "Assets/Shaders/FpvSky.shader").read_text()
-        cloud_shader = (viewer / "Assets/Shaders/CloudPuff.shader").read_text()
         graphics = (viewer / "ProjectSettings/GraphicsSettings.asset").read_text()
         self.assertIn('Shader.PropertyToID("_EnvFogColor")', environment)
         self.assertIn('Shader.PropertyToID("_EnvFogParams")', environment)
@@ -872,7 +871,7 @@ class ResearchTileCacheFixtures(unittest.TestCase):
         self.assertIn("_EnvFogColor", terrain)
         self.assertIn("_EnvFogParams", terrain)
         for prop in re.findall(r'Shader\.PropertyToID\("([^"]+)"\)', environment):
-            self.assertTrue(prop in terrain or prop in sky or prop in cloud_shader, prop)
+            self.assertTrue(prop in terrain or prop in sky, prop)
         self.assertIn('Tags { "Queue"="Geometry" "RenderType"="Opaque" }', terrain)
         self.assertIn("Cull Back", terrain)
         self.assertNotIn("clip(albedo.a", terrain)
@@ -883,48 +882,36 @@ class ResearchTileCacheFixtures(unittest.TestCase):
         self.assertEqual(2, environment.count("Shader.SetGlobalVector(EnvFogParams, Vector4.zero);"))
         self.assertNotIn("_Time", sky)
         self.assertIn("if (_StarIntensity > 0.001 && dir.y > 0.0)", sky)
-        self.assertNotIn("_CloudCoverage", sky)
-        cloud = (viewer / "Assets/Scripts/CloudLayer3D.cs").read_text()
-        environment = (viewer / "Assets/Scripts/EnvironmentController.cs").read_text()
-        self.assertIn("private const float ShellRadius = 4500f;", cloud)
-        for sky, base, top in (("Clear", 1300, 2050), ("Hazy", 1200, 1950),
-                               ("Overcast", 950, 1750)):
-            self.assertIn(f"case EnvironmentController.SkyPreset.{sky}: BaseAltitudeMeters = {base}f; TopAltitudeMeters = {top}f;", cloud)
-        self.assertIn("BaseAltitudeMeters = 1050f; TopAltitudeMeters = 2150f;", cloud)
+        self.assertEqual(1, len(re.findall(r"^\s*Pass\s*$", sky, re.M)))
+        self.assertIn("float cloudNoise(float2 p)", sky)
+        self.assertIn("_WorldSpaceCameraPos.xz * 0.25 + dir.xz * rayDistance", sky)
+        for setter, name in (("SetFloat", "CloudCoverage"), ("SetFloat", "CloudSoftness"),
+                             ("SetColor", "CloudColor"), ("SetColor", "CloudShadowColor")):
+            self.assertRegex(sky, rf"\b_{name}\b")
+            self.assertIn(f'Shader.PropertyToID("_{name}")', environment)
+            self.assertIn(f"SkyMaterial.{setter}({name},", environment)
+
+        self.assertIn("float cloudCoverage = 0f,", environment)
+        presets = environment.split("switch (Sky)", 1)[1].split("Color sunColor", 1)[0]
+        for label, coverage in (("case SkyPreset.Clear:", None), ("default:", "0.48"),
+                                ("case SkyPreset.Overcast:", "0.85"), ("case SkyPreset.Hazy:", None)):
+            body = presets.split(label, 1)[1].split("break;", 1)[0]
+            assignments = re.findall(r"cloudCoverage = ([0-9.]+)f;", body)
+            self.assertEqual([coverage] if coverage else [], assignments, label)
+        self.assertIn("SkyMaterial.SetFloat(CloudCoverage, _appliedHomeOpen ? 0f : cloudCoverage);", environment)
         self.assertIn("zenith = MuteSkyColor(zenith);", environment)
         self.assertIn("horizon = MuteSkyColor(horizon);", environment)
-        self.assertIn("Texture3D", cloud)
-        self.assertIn("CreateNoiseTextures", cloud)
-        self.assertIn("Perlin(px, py, pz", cloud)
-        self.assertIn("Worley(px, py, pz", cloud)
-        self.assertIn("Shader.Find(\"Liftoff/CloudPuff\")", cloud)
-        self.assertIn("CloudLayer.Configure(_isMoon, Sky", environment)
-        self.assertIn("_isMoon || HomeMenu.Open", cloud)
-        self.assertIn("sampler3D _ShapeNoise3D", cloud_shader)
-        self.assertIn("sampler3D _DetailNoise3D", cloud_shader)
-        self.assertIn("#pragma target 3.0", cloud_shader)
-        for snippet in ("if (!_camera) _camera = Camera.main;",
-                        "ShaderSupported => _material != null && _shapeNoiseTex != null && _detailNoiseTex != null",
-                        "LastRenderedPuffCount = 0;", "LastRenderedPuffCount = 1;",
-                        "ViewerDiagnostics clouds shader_ok={0} noise3d={1} base_m={2} top_m={3} rendered_puffs={4}",
-                        "Graphics.DrawMesh(_volumeMesh", "_camera.depthTextureMode |= DepthTextureMode.Depth;"):
-            self.assertIn(snippet, cloud)
-        for snippet in ("step < 5", "tex3Dlod(_ShapeNoise3D", "tex3Dlod(_DetailNoise3D",
-                        "sampleBaseDensity", "exp(-opticalDepth)", "exp(-opticalDepth * 2.0)",
-                        "transmittance *= sampleT", "SV_Depth", "SAMPLE_DEPTH_TEXTURE_PROJ",
-                        "MAX_CLOUD_DISTANCE", "SAMPLE_DEPTH_TEXTURE_PROJ"):
-            self.assertIn(snippet, cloud_shader)
-        self.assertIn('"Liftoff/CloudPuff" }) EnsureShaderIncluded(name);',
-                      (viewer / "Assets/Editor/BuildViewer.cs").read_text())
+
         build = (viewer / "Assets/Editor/BuildViewer.cs").read_text()
-        for shader in ("Sprites/Default", "Liftoff/FpvSky", "Liftoff/CloudPuff"):
+        for removed in ("CloudLayer3D", "CloudPuff"):
+            for source in (environment, sky, build):
+                self.assertNotIn(removed, source)
+        for shader in ("Sprites/Default", "Liftoff/FpvSky"):
             self.assertIn(f'"{shader}"', build)
         self.assertIn("m_SpritesDefaultMaterial:", graphics)
-        for shader in ("CloudPuff", "FpvSky"):
-            meta = (viewer / "Assets/Shaders" / f"{shader}.shader.meta").read_text()
-            guid = re.search(r"^guid: ([0-9a-f]+)$", meta, re.M).group(1)
-            self.assertIn(f"guid: {guid}", graphics)
-        self.assertIn("CloudLayer = GetComponent<CloudLayer3D>() ?? gameObject.AddComponent<CloudLayer3D>();", environment)
+        meta = (viewer / "Assets/Shaders/FpvSky.shader.meta").read_text()
+        guid = re.search(r"^guid: ([0-9a-f]+)$", meta, re.M).group(1)
+        self.assertIn(f"guid: {guid}", graphics)
         self.assertIn("m_FogStripping: 1", graphics)
         self.assertIn("m_FogKeepLinear: 1", graphics)
 
@@ -953,7 +940,7 @@ class ResearchTileCacheFixtures(unittest.TestCase):
         self.assertIn("_cam.farClipPlane = wt && wt.IsMoon ? 20000f : 6000f;", flight)
         self.assertIn("_nextTileCompaction = now + 0.25f;", tiles)
         self.assertIn("private void ClearTrackedTiles(bool main)\n        {\n            CompactTrackedTiles();", tiles)
-        self.assertIn("QualitySettings.vSyncCount = 0;", boot)
+        self.assertIn("QualitySettings.vSyncCount = refreshHz >= 110.0 ? 2 : 1;", boot)
         self.assertIn("Application.targetFrameRate = 60;", boot)
 
     def test_cache_folder_size_reconciles_accurately_without_double_counting(self):

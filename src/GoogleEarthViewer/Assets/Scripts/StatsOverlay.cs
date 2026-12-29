@@ -28,6 +28,8 @@ namespace LiftoffPassthru
         internal static string PerformanceLogFields => string.Format(CultureInfo.InvariantCulture,
             "fps={0:0} worst_frame_ms={1:0}", _latestFps, _latestWorstMs);
 
+        internal static float PanelHeight => Visible ? _instance._panelHeight : 0f;
+
         public static bool Visible
         {
             get => _instance && _instance._on;

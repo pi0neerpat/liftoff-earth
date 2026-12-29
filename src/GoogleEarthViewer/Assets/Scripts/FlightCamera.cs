@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using UnityEngine;
@@ -56,6 +57,16 @@ namespace LiftoffPassthru
         private string _actionNotice, _placeLabel, _placeName = "";
         private float _actionNoticeUntil, _nextTelemetry;
         private int _hudSpeed, _hudHeight;
+        private bool _cursorInitialized, _hasTeleportTarget;
+        private float _cursorHideAt, _teleportHitDistance;
+        private float _lastHitAt = -100f;
+        private Vector3 _lastMousePos, _teleportHitPoint, _teleportLabelWorldPos;
+        private GameObject _teleportArrowGo;
+        private Transform _teleportArrow, _teleportRing;
+        private Mesh _teleportArrowMesh, _teleportRingMesh;
+        private Material _teleportMaterial;
+        private const float TeleportArrowTop = 1.65f;
+        private static readonly GUIContent TeleportLabel = new GUIContent("teleport");
 
         private void Awake()
         {
@@ -70,6 +81,9 @@ namespace LiftoffPassthru
                 _cam.fieldOfView = 70f;
                 _cam.transform.position = new Vector3(0f, 1.7f, -2f);
             }
+            _cam.allowHDR = false;
+            _cam.allowMSAA = false;
+            if (!_cam.GetComponent<FlightPostProcess>()) _cam.gameObject.AddComponent<FlightPostProcess>();
         }
 
         private void Update()
@@ -130,6 +144,177 @@ namespace LiftoffPassthru
             if (Time.unscaledTime >= _nextBeat) { _nextBeat = Time.unscaledTime + 0.1f; link.SendGoggles(true); }
         }
 
+        private static bool IsInFlightMode(RaceController race) =>
+            Application.isFocused && !HomeMenu.Open && !HomeMenu.Paused && !KeyPrompt.Active && !(race && race.IsBuilderActive);
+
+        private void ResetFlightCursor()
+        {
+            Cursor.visible = true;
+            _cursorInitialized = false;
+            _cursorHideAt = 0f;
+            HideTeleportPointer();
+        }
+
+        private void HideTeleportPointer()
+        {
+            if (Time.unscaledTime >= _cursorHideAt) _lastHitAt = -100f;
+            _hasTeleportTarget = false;
+            if (_teleportArrowGo) _teleportArrowGo.SetActive(false);
+        }
+
+        private void OnApplicationFocus(bool focused)
+        {
+            if (!focused) ResetFlightCursor();
+        }
+
+        private void OnDestroy()
+        {
+            ResetFlightCursor();
+            if (_teleportArrowGo) Destroy(_teleportArrowGo);
+            if (_teleportArrowMesh) Destroy(_teleportArrowMesh);
+            if (_teleportRingMesh) Destroy(_teleportRingMesh);
+            if (_teleportMaterial) Destroy(_teleportMaterial);
+            if (Instance == this) Instance = null;
+        }
+
+        private void UpdateFlightPointer(bool inFlightMode)
+        {
+            if (!inFlightMode || UiTourRunner.Active)
+            {
+                ResetFlightCursor();
+                return;
+            }
+
+            Vector3 mousePos = Input.mousePosition;
+            float now = Time.unscaledTime;
+            if (!_cursorInitialized)
+            {
+                _cursorInitialized = true;
+                _cursorHideAt = 0f;
+                Cursor.visible = false;
+            }
+            else if ((mousePos - _lastMousePos).sqrMagnitude > 2.25f)
+            {
+                Cursor.visible = true;
+                _cursorHideAt = now + 3.0f;
+            }
+            _lastMousePos = mousePos;
+
+            if (now >= _cursorHideAt)
+            {
+                Cursor.visible = false;
+                HideTeleportPointer();
+                return;
+            }
+
+            var tiles = WorldTiles.Instance;
+            if (!_cam || !tiles || RaceHud.PointerInRaceHud(mousePos))
+            {
+                HideTeleportPointer();
+                return;
+            }
+
+            var ray = _cam.ScreenPointToRay(mousePos);
+            if (tiles.RaycastTiles(ray.origin, ray.direction, 5000f, float.MaxValue, false, out var hit) && hit.Hit)
+            {
+                _teleportHitPoint = hit.Point;
+                _teleportHitDistance = hit.Distance;
+                _lastHitAt = now;
+                _hasTeleportTarget = true;
+            }
+            else _hasTeleportTarget = _hasTeleportTarget && now - _lastHitAt <= 0.25f;
+            if (!_hasTeleportTarget)
+            {
+                HideTeleportPointer();
+                return;
+            }
+
+            DrawTeleportPointer(now);
+            if (!Input.GetMouseButtonDown(0)) return;
+
+            Vector3 targetPad = _teleportHitPoint + Vector3.up * 0.05f;
+            var link = Link.Instance;
+            float yaw = link && link.LinkRequested ? link.PadYaw : _cam.transform.eulerAngles.y;
+            PlaceController.Instance?.SetCustomStartSpot(targetPad, yaw);
+            tiles.SnapGroundCameraTo(targetPad);
+            _cursorHideAt = 0f;
+            Cursor.visible = false;
+            HideTeleportPointer();
+            ShowActionNotice("Teleported — start spot updated");
+        }
+
+        private void DrawTeleportPointer(float now)
+        {
+            if (!_teleportArrowGo)
+            {
+                var shader = Shader.Find("Unlit/Color");
+                if (!shader) shader = Shader.Find("Sprites/Default");
+                if (!shader) return;
+                _teleportMaterial = new Material(shader) { color = new Color(0.22f, 0.95f, 1f) };
+                _teleportArrowGo = new GameObject("Teleport pointer");
+                _teleportArrowMesh = BuildTeleportMesh((0f, 0.12f), (0.38f, 0.72f),
+                    (0.13f, 0.72f), (0.13f, TeleportArrowTop), (0f, TeleportArrowTop));
+                _teleportRingMesh = BuildTeleportMesh((0.82f, 0f), (0.68f, 0f));
+                _teleportArrow = AddTeleportMesh("Arrow", _teleportArrowMesh);
+                _teleportRing = AddTeleportMesh("Ground ring", _teleportRingMesh);
+            }
+
+            float scale = Mathf.Clamp(_teleportHitDistance * 0.035f, 0.5f, 18f);
+            float bob = 0.08f + Mathf.Sin(now * 5f) * 0.06f;
+            _teleportArrowGo.transform.position = _teleportHitPoint;
+            _teleportArrowGo.transform.localScale = Vector3.one * scale;
+            _teleportArrow.localPosition = Vector3.up * bob;
+            _teleportRing.localPosition = Vector3.up * (0.08f / scale);
+            _teleportLabelWorldPos = _teleportHitPoint + Vector3.up * ((TeleportArrowTop + bob + 0.12f) * scale);
+            _teleportArrowGo.SetActive(true);
+        }
+
+        private Transform AddTeleportMesh(string name, Mesh mesh)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(_teleportArrowGo.transform, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var renderer = go.AddComponent<MeshRenderer>();
+            renderer.sharedMaterial = _teleportMaterial;
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+            return go.transform;
+        }
+
+        private static Mesh BuildTeleportMesh(params (float radius, float height)[] profile)
+        {
+            const int sides = 32;
+            var vertices = new Vector3[profile.Length * sides];
+            var triangles = new List<int>();
+            for (int ring = 0; ring < profile.Length; ring++)
+            {
+                var (radius, height) = profile[ring];
+                for (int side = 0; side < sides; side++)
+                {
+                    float angle = side * (2f * Mathf.PI / sides);
+                    int current = ring * sides + side;
+                    vertices[current] = new Vector3(Mathf.Cos(angle) * radius, height, Mathf.Sin(angle) * radius);
+                    if (ring == profile.Length - 1) continue;
+                    int next = ring * sides + (side + 1) % sides;
+                    if (radius > 0f)
+                    {
+                        triangles.Add(current);
+                        triangles.Add(current + sides);
+                        triangles.Add(next);
+                    }
+                    if (profile[ring + 1].radius > 0f)
+                    {
+                        triangles.Add(next);
+                        triangles.Add(current + sides);
+                        triangles.Add(next + sides);
+                    }
+                }
+            }
+            var mesh = new Mesh { vertices = vertices };
+            mesh.SetTriangles(triangles, 0);
+            return mesh;
+        }
+
         private void ShowActionNotice(string text)
         {
             _actionNotice = text;
@@ -179,12 +364,17 @@ namespace LiftoffPassthru
 
         private void LateUpdate()
         {
+            var race = RaceController.Instance;
             var link = Link.Instance;
             Link.Snapshot pose = null;
             bool sampled = link && link.SampleRenderPose(out pose);
             bool waitForGoggles = UseFpvCamera && (!GogglesOn || (WaitingForFpvPose &&
                 (!sampled || pose.Time < _gogglesRequestedAt || (pose.Flags & Wire.FlagGoggles) == 0)));
-            if (link) link.ApplyProxy(sampled, pose, HomeMenu.Paused || waitForGoggles);
+            if (link && race)
+                link.ApplyProxy(sampled, pose, HomeMenu.Paused || (race && race.IsBuilderActive) || waitForGoggles);
+            else if (link)
+                link.ApplyProxy(sampled, pose, HomeMenu.Paused || waitForGoggles);
+            if (HomeMenu.Paused || HomeMenu.Open) ResetFlightCursor();
             if (HomeMenu.Paused) return;
 
             var wt = WorldTiles.Instance;
@@ -197,9 +387,11 @@ namespace LiftoffPassthru
 
             if (HomeMenu.Open) return;
             if (_cam) _cam.farClipPlane = wt && wt.IsMoon ? 20000f : 6000f;
-            var race = RaceController.Instance;
-            if (race && race.IsBuilderActive) return;
-            if (!link || !_cam) return;
+            if ((race && race.IsBuilderActive) || !link || !_cam)
+            {
+                ResetFlightCursor();
+                return;
+            }
 
             string label = PlaceController.Instance ? PlaceController.Instance.CurrentLabel : "";
             if (label != _placeLabel)
@@ -321,6 +513,7 @@ namespace LiftoffPassthru
                 _cam.fieldOfView = 60f;
                 _cam.nearClipPlane = 0.1f;
             }
+            UpdateFlightPointer(IsInFlightMode(race));
         }
 
         private void LogInitialCamera()
@@ -336,13 +529,13 @@ namespace LiftoffPassthru
 
         internal static HudLayout ComputeHudLayout(float w, float h)
         {
-            const float box = 68f, gap = 14f, bottom = 14f;
+            const float box = 68f, gap = 14f, bottom = 8f;
             const float colW = 112f, readoutH = 52f;
             const float telemetryGap = 20f;
             float rightMargin = w >= 480f ? 48f : 24f;
-            float sticksX = (w - (box * 2f + gap)) * 0.5f, sticksY = h - bottom - box;
-            float statusW = Mathf.Min(460f, Mathf.Max(1f, w - 48f)), statusY = sticksY - 6f - 24f;
-            float barW = Mathf.Min(220f, Mathf.Max(1f, w - 48f)), barY = statusY - 6f - 6f;
+            float statusW = Mathf.Min(460f, Mathf.Max(1f, w - 48f)), statusY = h - bottom - 24f;
+            float sticksX = (w - (box * 2f + gap)) * 0.5f, sticksY = statusY - 6f - box;
+            float barW = Mathf.Min(220f, Mathf.Max(1f, w - 48f)), barY = sticksY - 6f - 6f;
             float telemetryX = w - rightMargin - colW;
             // On narrow viewports, start below the race notice and the FPS counter.
             float telemetryY = w >= 760f ? 34f : 92f;
@@ -387,8 +580,6 @@ namespace LiftoffPassthru
             {
                 float w = ViewerUi.Width, h = ViewerUi.Height;
                 var hud = ComputeHudLayout(w, h);
-                var link = Link.Instance;
-                if (!link) return;
                 if (_statusStyle == null)
                 {
                     _statusStyle = new GUIStyle(GUI.skin.label) { fontSize = 13, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, wordWrap = true };
@@ -396,6 +587,17 @@ namespace LiftoffPassthru
                     _telemetryValueStyle.normal.textColor = Color.white;
                     _telemetryUnitStyle = new GUIStyle(_telemetryValueStyle) { fontSize = 11 };
                 }
+                if (_hasTeleportTarget && _teleportArrowGo && IsInFlightMode(race) && !UiTourRunner.Active && _cam)
+                {
+                    var vp = _cam.WorldToViewportPoint(_teleportLabelWorldPos);
+                    if (vp.z > 0f)
+                    {
+                        float x = vp.x * w, y = (1f - vp.y) * h;
+                        Shadowed(new Rect(x - 44f, y - 20f, 88f, 20f), TeleportLabel, _statusStyle);
+                    }
+                }
+                var link = Link.Instance;
+                if (!link) return;
                 var wt = WorldTiles.Instance;
                 if (wt && wt.ShowLoadBar) DrawLoadBar(hud.LoadBar, wt.UiLoadProgress);
 

@@ -31,7 +31,7 @@ parser.add_argument("repo", metavar="REPO_DIR", nargs="?",
                     help="checkout to watch (defaults to HARNESS_REPO or the script's parent checkout)")
 parser.add_argument("--once", action="store_true", help="check once for a request")
 parser.add_argument("--poll-seconds", type=positive, default=1, metavar="N")
-parser.add_argument("--timeout", type=positive, default=60, metavar="N")
+parser.add_argument("--timeout", type=positive, default=150, metavar="N")
 parser.add_argument("--build-timeout", type=positive, default=900, metavar="N")
 args = parser.parse_args(sys.argv[2:])
 repo = Path(args.repo or os.environ.get("HARNESS_REPO") or Path(sys.argv[1]).resolve().parent.parent).resolve()
