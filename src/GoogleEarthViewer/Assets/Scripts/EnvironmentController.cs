@@ -98,6 +98,7 @@ namespace LiftoffPassthru
 
         private Material _originalSky;
         private Light _sun;
+        private bool _sunSuppressed, _sunWasEnabled;
         private Camera _camera;
         private bool _isMoon, _appliedFog, _appliedHomeOpen;
         private bool _shutdown;
@@ -122,20 +123,16 @@ namespace LiftoffPassthru
             ApplyAll();
         }
 
-        private void Start()
+        internal void SetWorldSun(Light sun) => _sun = sun;
+
+        private void Start() => ApplyAll();
+
+        internal void SuppressWorldSun(bool suppress)
         {
-            _sun = RenderSettings.sun;
-            if (!_sun || _sun.type != LightType.Directional)
-            {
-                _sun = null;
-                foreach (var light in FindObjectsOfType<Light>())
-                {
-                    if (light.type != LightType.Directional) continue;
-                    _sun = light;
-                    break;
-                }
-            }
-            ApplyAll();
+            if (!_sun || _sunSuppressed == suppress) return;
+            if (suppress) _sunWasEnabled = _sun.enabled;
+            _sunSuppressed = suppress;
+            _sun.enabled = !suppress && _sunWasEnabled;
         }
 
         public void SetTimePreset(string name)
@@ -362,6 +359,7 @@ namespace LiftoffPassthru
         internal void Shutdown()
         {
             if (_shutdown || Instance != this) return;
+            SuppressWorldSun(false);
             _shutdown = true;
             Instance = null;
             Shader.SetGlobalVector(EnvTerrainEnhance, Vector4.zero);

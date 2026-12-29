@@ -64,7 +64,7 @@ namespace LiftoffPassthru
         /// <summary>True while a Home text field has the keyboard.</summary>
         internal static bool Typing;
 
-        private const int GlobeLayer = 30;
+        internal const int GlobeLayer = 30;
         private static readonly Color Accent = new Color(0.20f, 0.62f, 1f, 1f);
 
         private int _selected, _confirmRemove = -1;
@@ -145,6 +145,7 @@ namespace LiftoffPassthru
         // ---------- globe backdrop ----------
 
         private Camera _cam, _globeCamera;
+        private Light _homeSun;
         private bool _globe;
         private CameraClearFlags _clear;
         private Color _bg;
@@ -678,9 +679,12 @@ namespace LiftoffPassthru
                 _globeCamera.nearClipPlane = 0.05f;
                 _globeCamera.farClipPlane = 20f;
                 _globeCamera.allowHDR = true;
+                FlightCamera.ConfigureBaseCamera(_globeCamera);
                 _globeCamera.transform.SetParent(transform, false);
             }
+            EnvironmentController.Instance?.SuppressWorldSun(true);
             _globeRoot.gameObject.SetActive(true);
+            _homeSun.enabled = true;
             _globeCamera.enabled = true;
             if (_drone) _drone.gameObject.SetActive(true);
         }
@@ -688,8 +692,10 @@ namespace LiftoffPassthru
         private void EndGlobe()
         {
             _globeHoveredPlace = -1;
+            if (_homeSun) _homeSun.enabled = false;
             if (_globeRoot) _globeRoot.gameObject.SetActive(false);
             if (_globeCamera) _globeCamera.enabled = false;
+            EnvironmentController.Instance?.SuppressWorldSun(false);
             if (!_globe || !_cam) { _globe = false; return; }
             _globe = false;
             _cam.clearFlags = _clear; _cam.backgroundColor = _bg; _cam.nearClipPlane = _near; _cam.farClipPlane = _far; _cam.fieldOfView = _fov; _cam.cullingMask = _cullingMask;
@@ -721,6 +727,21 @@ namespace LiftoffPassthru
             for (int i = 0; i < _props.Length; i++) _props[i].localRotation = Quaternion.Euler(0f, t * 1500f * (i % 2 == 0 ? 1f : -1f), 0f);
         }
 
+        private static Material GlobeMaterial(Color color, bool lit = false)
+        {
+            var material = new Material(lit ? Shader.Find("Liftoff/SimpleLit") : Shader.Find("Universal Render Pipeline/Unlit"));
+            material.SetColor("_BaseColor", color);
+            if (lit)
+            {
+                material.SetFloat("_Smoothness", 0.18f);
+                material.SetFloat("_Metallic", 0f);
+                material.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.One);
+                material.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.Zero);
+                material.SetInt("_ZWrite", 1);
+            }
+            return material;
+        }
+
         private void BuildGlobe()
         {
             _globeRoot = new GameObject("HomeGlobe").transform;
@@ -730,25 +751,27 @@ namespace LiftoffPassthru
             _earthMesh = BuildSphere(64, 32); earth.AddComponent<MeshFilter>().sharedMesh = _earthMesh;
             var renderer = earth.AddComponent<MeshRenderer>();
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; renderer.receiveShadows = false;
-            var shader = Shader.Find("Standard");
-            _earthMaterial = new Material(shader) { mainTexture = Resources.Load<Texture2D>("Earth"), color = Color.white };
-            _earthMaterial.SetFloat("_Glossiness", 0.18f);
+            _earthMaterial = GlobeMaterial(Color.white, lit: true);
+            _earthMaterial.SetTexture("_BaseMap", Resources.Load<Texture2D>("Earth"));
             renderer.sharedMaterial = _earthMaterial;
             var sunGo = new GameObject("HomeSun"); sunGo.layer = GlobeLayer; sunGo.transform.SetParent(_globeRoot, false); sunGo.transform.rotation = Quaternion.Euler(25f, -35f, 0f);
-            var sun = sunGo.AddComponent<Light>(); sun.type = LightType.Directional; sun.intensity = 1.35f; sun.color = new Color(0.80f, 0.89f, 1f); sun.cullingMask = 1 << GlobeLayer;
-            // The scene's own sun (ViewerBoot, soft shadows) would light the night side and render shadow maps for the globe.
-            foreach (var other in FindObjectsOfType<Light>()) if (other != sun) other.cullingMask &= ~(1 << GlobeLayer);
+            _homeSun = sunGo.AddComponent<Light>();
+            _homeSun.enabled = false;
+            _homeSun.type = LightType.Directional;
+            _homeSun.intensity = 1.35f;
+            _homeSun.color = new Color(0.80f, 0.89f, 1f);
+            _homeSun.cullingMask = 1 << GlobeLayer;
             var stars = new GameObject("HomeStars"); stars.layer = GlobeLayer; stars.transform.SetParent(_globeRoot, false);
             _starsMesh = BuildStars(); stars.AddComponent<MeshFilter>().sharedMesh = _starsMesh;
-            _starMaterial = new Material(Shader.Find("Unlit/Color")); _starMaterial.color = new Color(0.72f, 0.82f, 1f); stars.AddComponent<MeshRenderer>().sharedMaterial = _starMaterial;
+            _starMaterial = GlobeMaterial(new Color(0.72f, 0.82f, 1f));
+            stars.AddComponent<MeshRenderer>().sharedMaterial = _starMaterial;
             // A shell of the unit Earth mesh (Unity's primitive sphere has radius 0.5 and would sit inside the Earth).
             var atmosphere = new GameObject("EarthAtmosphere"); atmosphere.layer = GlobeLayer; atmosphere.transform.SetParent(_globeRoot, false); atmosphere.transform.localScale = Vector3.one * 1.035f;
             atmosphere.AddComponent<MeshFilter>().sharedMesh = _earthMesh;
             _rimMaterial = new Material(Shader.Find("Liftoff/AtmosphereRim")); var rim = atmosphere.AddComponent<MeshRenderer>(); rim.sharedMaterial = _rimMaterial; rim.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            var pinShader = Shader.Find("Unlit/Color");
             _globePinMesh = BuildSphere(12, 8);
-            _globePinMaterial = new Material(pinShader) { color = HomeSkin.Signal };
-            _globeFavoriteMaterial = new Material(pinShader) { color = HomeSkin.Arm };
+            _globePinMaterial = GlobeMaterial(HomeSkin.Signal);
+            _globeFavoriteMaterial = GlobeMaterial(HomeSkin.Arm);
             BuildDrone();
         }
 
@@ -849,12 +872,20 @@ namespace LiftoffPassthru
         private Transform Part(PrimitiveType type, Vector3 pos, Vector3 scale, Color c, int mat)
         {
             var go = GameObject.CreatePrimitive(type); go.layer = GlobeLayer; Destroy(go.GetComponent<Collider>()); var r = go.GetComponent<Renderer>();
-            if (_materials[mat] == null) { _materials[mat] = new Material(Shader.Find("Standard")); _materials[mat].color = c; }
+            if (_materials[mat] == null) _materials[mat] = GlobeMaterial(c, lit: true);
             r.sharedMaterial = _materials[mat]; r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; go.transform.SetParent(_drone, false); go.transform.localPosition = pos; go.transform.localScale = scale; return go.transform;
+        }
+
+        private void OnDisable() => EndGlobe();
+
+        private void OnEnable()
+        {
+            if (_wasOpen && Open) BeginGlobe();
         }
 
         internal void Shutdown()
         {
+            EndGlobe();
             StopAllCoroutines();
             _map?.Shutdown();
             _previewMap?.Shutdown();

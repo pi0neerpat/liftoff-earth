@@ -10,25 +10,31 @@ Shader "Liftoff/PortalWindow"
     }
     SubShader
     {
-        Tags { "Queue"="Transparent" "RenderType"="Transparent" }
+        Tags { "Queue"="Transparent" "RenderType"="Transparent" "RenderPipeline"="UniversalPipeline" }
         Cull Off
         ZWrite On
         Blend SrcAlpha OneMinusSrcAlpha
         Pass
         {
-            CGPROGRAM
+            Name "UniversalForward"
+            Tags { "LightMode"="UniversalForward" }
+            HLSLPROGRAM
+            #pragma target 3.0
             #pragma vertex vert
             #pragma fragment frag
-            #include "UnityCG.cginc"
-            sampler2D _MainTex;
-            float4 _RimColor, _Tint;
-            float _RimWidth, _HasTex;
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            TEXTURE2D(_MainTex);
+            SAMPLER(sampler_MainTex);
+            CBUFFER_START(UnityPerMaterial)
+                float4 _RimColor, _Tint;
+                float _RimWidth, _HasTex;
+            CBUFFER_END
             struct appdata { float4 positionOS : POSITION; float2 uv : TEXCOORD0; };
             struct v2f { float4 clipPos : SV_POSITION; float4 screenPos : TEXCOORD0; float2 uv : TEXCOORD1; };
             v2f vert(appdata vin)
             {
                 v2f result;
-                result.clipPos = UnityObjectToClipPos(vin.positionOS);
+                result.clipPos = TransformObjectToHClip(vin.positionOS.xyz);
                 result.screenPos = ComputeScreenPos(result.clipPos);
                 result.uv = vin.uv;
                 return result;
@@ -40,7 +46,7 @@ Shader "Liftoff/PortalWindow"
                 if (_HasTex > 0.5)
                 {
                     float2 uvs = fin.screenPos.xy / max(fin.screenPos.w, 1e-5);
-                    color = float4(tex2D(_MainTex, uvs).rgb * _Tint.rgb, 1.0);
+                    color = float4(SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, uvs).rgb * _Tint.rgb, 1.0);
                 }
                 else
                 {
@@ -50,7 +56,7 @@ Shader "Liftoff/PortalWindow"
                 if (border < _RimWidth) color = _RimColor;
                 return color;
             }
-            ENDCG
+            ENDHLSL
         }
     }
 }

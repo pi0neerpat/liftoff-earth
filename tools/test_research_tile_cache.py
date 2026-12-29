@@ -872,7 +872,7 @@ class ResearchTileCacheFixtures(unittest.TestCase):
         self.assertIn("_EnvFogParams", terrain)
         for prop in re.findall(r'Shader\.PropertyToID\("([^"]+)"\)', environment):
             self.assertTrue(prop in terrain or prop in sky, prop)
-        self.assertIn('Tags { "Queue"="Geometry" "RenderType"="Opaque" }', terrain)
+        self.assertIn('Tags { "Queue"="Geometry" "RenderType"="Opaque" "RenderPipeline"="UniversalPipeline" }', terrain)
         self.assertIn("Cull Back", terrain)
         self.assertNotIn("clip(albedo.a", terrain)
         for symbol in ("multi_compile_fog", "UNITY_FOG_COORDS", "UNITY_TRANSFER_FOG", "UNITY_APPLY_FOG"):

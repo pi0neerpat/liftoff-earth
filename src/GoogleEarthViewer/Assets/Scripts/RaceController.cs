@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace LiftoffPassthru
 {
@@ -1667,11 +1668,16 @@ namespace LiftoffPassthru
             RebuildTrackVisual();
         }
 
-        private void DestroyVisuals()
+        private void OnDisable() => ReleasePortalViews();
+
+        private void ReleasePortalViews()
         {
             foreach (var aperture in _portalApertures)
-                if (aperture) Destroy(aperture.sharedMaterial);
-            _portalApertures.Clear();
+            {
+                if (!aperture || !aperture.sharedMaterial) continue;
+                aperture.sharedMaterial.SetFloat("_HasTex", 0f);
+                aperture.sharedMaterial.SetTexture("_MainTex", null);
+            }
             for (int i = 0; i < _portalCameras.Length; i++)
             {
                 if (_portalCameras[i])
@@ -1688,6 +1694,14 @@ namespace LiftoffPassthru
                 _portalCameras[i] = null;
                 _portalViews[i] = null;
             }
+        }
+
+        private void DestroyVisuals()
+        {
+            foreach (var aperture in _portalApertures)
+                if (aperture) Destroy(aperture.sharedMaterial);
+            _portalApertures.Clear();
+            ReleasePortalViews();
             if (_portalMesh) Destroy(_portalMesh);
             _portalMesh = null;
             if (_startMarker)
@@ -1884,11 +1898,13 @@ namespace LiftoffPassthru
             portal.targetTexture = _portalViews[slot];
             portal.rect = new Rect(0f, 0f, 1f, 1f);
             portal.aspect = viewer.aspect;
-            portal.allowMSAA = false;
+            FlightCamera.ConfigureBaseCamera(portal);
             PortalTransform(GateAt(index), GateAt((index + 1) % GateCount), viewer.transform.position, false, 1f,
                 out Vector3 position, out Quaternion rotation);
             portal.transform.SetPositionAndRotation(position, rotation * viewer.transform.rotation);
-            portal.Render();
+            var previousTarget = RenderTexture.active;
+            try { portal.Render(); }
+            finally { RenderTexture.active = previousTarget; }
             var material = _portalApertures[index].sharedMaterial;
             material.SetTexture("_MainTex", _portalViews[slot]);
             material.SetFloat("_HasTex", 1f);
@@ -1905,13 +1921,14 @@ namespace LiftoffPassthru
             if (!visible) return;
             if (!_trackObject)
             {
-                var shader = Shader.Find("Sprites/Default");
+                var shader = Shader.Find("Liftoff/VertexColorTransparent");
                 if (!shader) return;
                 var renderer = CreateVisual("Race flight track");
                 _trackObject = renderer.gameObject;
                 _trackMesh = new Mesh { name = "Race flight track", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
                 _trackMesh.MarkDynamic();
                 _trackMaterial = new Material(shader);
+                _trackMaterial.SetColor("_BaseColor", Color.white);
                 renderer.GetComponent<MeshFilter>().sharedMesh = _trackMesh;
                 renderer.sharedMaterial = _trackMaterial;
             }
@@ -2106,23 +2123,35 @@ namespace LiftoffPassthru
         private bool EnsureVisualAssets()
         {
             if (_gateMesh) return true;
-            var shader = Shader.Find("Unlit/Color");
-            if (!shader) shader = Shader.Find("Sprites/Default");
+            var shader = Shader.Find("Universal Render Pipeline/Unlit");
             if (!shader) { Notice("Race gate shader unavailable"); return false; }
+            Material GateMaterial(Color color)
+            {
+                var material = new Material(shader);
+                material.SetColor("_BaseColor", color);
+                return material;
+            }
             _gateMaterials = new[]
             {
-                new Material(shader) { color = new Color(1f, 0.82f, 0.18f) },
-                new Material(shader) { color = new Color(0.15f, 1f, 0.78f) },
-                new Material(shader) { color = new Color(0.75f, 0.9f, 1f) },
-                new Material(shader) { color = new Color(0.42f, 0.48f, 0.54f) },
-                new Material(shader) { color = new Color(0.25f, 1f, 0.55f, 1f) },
-                new Material(shader) { color = new Color(1f, 0.45f, 0.08f, 1f) },
-                new Material(shader) { color = new Color(0.68f, 0.35f, 1f) }
+                GateMaterial(new Color(1f, 0.82f, 0.18f)),
+                GateMaterial(new Color(0.15f, 1f, 0.78f)),
+                GateMaterial(new Color(0.75f, 0.9f, 1f)),
+                GateMaterial(new Color(0.42f, 0.48f, 0.54f)),
+                GateMaterial(new Color(0.25f, 1f, 0.55f, 1f)),
+                GateMaterial(new Color(1f, 0.45f, 0.08f, 1f)),
+                GateMaterial(new Color(0.68f, 0.35f, 1f))
             };
 
-            var ghostShader = Shader.Find("Sprites/Default");
-            if (!ghostShader) ghostShader = Shader.Find("Unlit/Transparent");
-            if (ghostShader) _ghostMaterial = new Material(ghostShader) { color = new Color(0.35f, 0.92f, 1f, 0.42f) };
+            _ghostMaterial = GateMaterial(new Color(0.35f, 0.92f, 1f, 0.42f));
+            _ghostMaterial.SetFloat("_Surface", 1f);
+            _ghostMaterial.SetFloat("_Blend", 0f);
+            _ghostMaterial.SetFloat("_AlphaClip", 0f);
+            _ghostMaterial.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+            _ghostMaterial.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+            _ghostMaterial.SetInt("_ZWrite", 0);
+            _ghostMaterial.renderQueue = (int)RenderQueue.Transparent;
+            _ghostMaterial.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            _ghostMaterial.SetOverrideTag("RenderType", "Transparent");
 
             var vertices = new List<Vector3>(48);
             var indices = new List<int>(216);

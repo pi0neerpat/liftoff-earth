@@ -13,60 +13,51 @@ Shader "Liftoff/FlightPostProcess"
 
     SubShader
     {
+        Tags { "RenderPipeline"="UniversalPipeline" }
         Cull Off
         ZWrite Off
         ZTest Always
 
         Pass
         {
-            CGPROGRAM
+            Name "FlightPostProcess"
+            HLSLPROGRAM
             #pragma target 3.0
-            #pragma vertex vert
-            #pragma fragment frag
-            #include "UnityCG.cginc"
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
 
-            sampler2D _MainTex;
-            float4 _MainTex_TexelSize;
-            half _Sharpness;
-            half _AaStrength;
-            float _PostExposure;
-            half _Contrast;
-            half _Saturation;
-            half _TonemapAmount;
+            float4 _BlitTexture_TexelSize;
+            CBUFFER_START(UnityPerMaterial)
+                half _Sharpness;
+                half _AaStrength;
+                float _PostExposure;
+                half _Contrast;
+                half _Saturation;
+                half _TonemapAmount;
+            CBUFFER_END
 
-            struct appdata
+            half3 SampleBlit(float2 uv)
             {
-                float4 position : POSITION;
-                float2 uv : TEXCOORD0;
-            };
-
-            struct v2f
-            {
-                float4 pos : SV_POSITION;
-                float2 uv : TEXCOORD0;
-            };
+                return SAMPLE_TEXTURE2D_X_LOD(_BlitTexture, sampler_LinearClamp, uv, 0).rgb;
+            }
 
             half calcLuma(half3 c)
             {
                 return dot(c, half3(0.299h, 0.587h, 0.114h));
             }
 
-            v2f vert(appdata v)
+            half4 Frag(Varyings fin) : SV_Target
             {
-                v2f o;
-                o.pos = UnityObjectToClipPos(v.position);
-                o.uv = v.uv;
-                return o;
-            }
-
-            half4 frag(v2f i) : SV_Target
-            {
-                float2 texel = _MainTex_TexelSize.xy;
-                half3 cC = tex2D(_MainTex, i.uv).rgb;
-                half3 cN = tex2D(_MainTex, i.uv + float2(0.0, texel.y)).rgb;
-                half3 cS = tex2D(_MainTex, i.uv - float2(0.0, texel.y)).rgb;
-                half3 cE = tex2D(_MainTex, i.uv + float2(texel.x, 0.0)).rgb;
-                half3 cW = tex2D(_MainTex, i.uv - float2(texel.x, 0.0)).rgb;
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(fin);
+                float2 uv = fin.texcoord;
+                float2 texel = _BlitTexture_TexelSize.xy;
+                half3 cC = SampleBlit(uv);
+                half3 cN = SampleBlit(uv + float2(0.0, texel.y));
+                half3 cS = SampleBlit(uv - float2(0.0, texel.y));
+                half3 cE = SampleBlit(uv + float2(texel.x, 0.0));
+                half3 cW = SampleBlit(uv - float2(texel.x, 0.0));
 
                 half3 rgb = cC;
 
@@ -84,10 +75,10 @@ Shader "Liftoff/FlightPostProcess"
 
                     if (lRange >= max(0.0312h, lMax * 0.125h))
                     {
-                        half lNW = calcLuma(tex2D(_MainTex, i.uv + float2(-texel.x, texel.y)).rgb);
-                        half lNE = calcLuma(tex2D(_MainTex, i.uv + float2(texel.x, texel.y)).rgb);
-                        half lSW = calcLuma(tex2D(_MainTex, i.uv + float2(-texel.x, -texel.y)).rgb);
-                        half lSE = calcLuma(tex2D(_MainTex, i.uv + float2(texel.x, -texel.y)).rgb);
+                        half lNW = calcLuma(SampleBlit(uv + float2(-texel.x, texel.y)));
+                        half lNE = calcLuma(SampleBlit(uv + float2(texel.x, texel.y)));
+                        half lSW = calcLuma(SampleBlit(uv + float2(-texel.x, -texel.y)));
+                        half lSE = calcLuma(SampleBlit(uv + float2(texel.x, -texel.y)));
 
                         float2 edgeDir;
                         edgeDir.x = -((lNW + lNE) - (lSW + lSE));
@@ -98,11 +89,11 @@ Shader "Liftoff/FlightPostProcess"
                         edgeDir = clamp(edgeDir * rcpDirMin, float2(-6.0, -6.0), float2(6.0, 6.0)) * texel;
 
                         half3 tapA = 0.5h * (
-                            tex2D(_MainTex, i.uv + edgeDir * (1.0 / 3.0 - 0.5)).rgb +
-                            tex2D(_MainTex, i.uv + edgeDir * (2.0 / 3.0 - 0.5)).rgb);
+                            SampleBlit(uv + edgeDir * (1.0 / 3.0 - 0.5)) +
+                            SampleBlit(uv + edgeDir * (2.0 / 3.0 - 0.5)));
                         half3 tapB = tapA * 0.5h + 0.25h * (
-                            tex2D(_MainTex, i.uv + edgeDir * -0.5).rgb +
-                            tex2D(_MainTex, i.uv + edgeDir * 0.5).rgb);
+                            SampleBlit(uv + edgeDir * -0.5) +
+                            SampleBlit(uv + edgeDir * 0.5));
 
                         half lB = calcLuma(tapB);
                         half lCornerMin = min(lMin, min(min(lNW, lNE), min(lSW, lSE)));
@@ -147,7 +138,7 @@ Shader "Liftoff/FlightPostProcess"
                 rgb = pow(saturate(lin), 1.0h / 2.2h);
                 return half4(rgb, 1.0h);
             }
-            ENDCG
+            ENDHLSL
         }
     }
     Fallback Off

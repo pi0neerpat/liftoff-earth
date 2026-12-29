@@ -10,22 +10,31 @@ Shader "Liftoff/CesiumMatteTerrain"
 
     SubShader
     {
-        Tags { "Queue"="Geometry" "RenderType"="Opaque" }
-        Cull Back
-        ZWrite On
+        Tags { "Queue"="Geometry" "RenderType"="Opaque" "RenderPipeline"="UniversalPipeline" }
+        HLSLINCLUDE
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+
+            TEXTURE2D(_baseColorTexture);
+            SAMPLER(sampler_baseColorTexture);
+            CBUFFER_START(UnityPerMaterial)
+                float4 _baseColorTexture_ST;
+                float4 _baseColorTextureRotation;
+                float _baseColorTextureCoordinateIndex;
+                half4 _baseColorFactor;
+            CBUFFER_END
+        ENDHLSL
 
         Pass
         {
-            CGPROGRAM
+            Name "UniversalForward"
+            Tags { "LightMode"="UniversalForward" }
+            Cull Back
+            ZWrite On
+            HLSLPROGRAM
             #pragma target 3.0
             #pragma vertex vert
             #pragma fragment frag
-            #include "UnityCG.cginc"
 
-            sampler2D _baseColorTexture;
-            float4 _baseColorTexture_ST, _baseColorTextureRotation;
-            float _baseColorTextureCoordinateIndex;
-            half4 _baseColorFactor;
             half4 _EnvTint, _DroneLightColor;
             half4 _EnvFogColor, _EnvSunColor, _EnvZenithColor;
             float4 _EnvTerrainEnhance;
@@ -35,7 +44,7 @@ Shader "Liftoff/CesiumMatteTerrain"
 
             struct appdata
             {
-                float4 position : POSITION;
+                float4 positionOS : POSITION;
                 float2 uv0 : TEXCOORD0;
                 float2 uv1 : TEXCOORD1;
                 float2 uv2 : TEXCOORD2;
@@ -82,8 +91,8 @@ Shader "Liftoff/CesiumMatteTerrain"
             v2f vert(appdata v)
             {
                 v2f o;
-                o.pos = UnityObjectToClipPos(v.position);
-                o.worldPos = mul(unity_ObjectToWorld, v.position).xyz;
+                o.pos = TransformObjectToHClip(v.positionOS.xyz);
+                o.worldPos = TransformObjectToWorld(v.positionOS.xyz);
                 int index = (int)_baseColorTextureCoordinateIndex;
                 float2 uv = index == 1 ? v.uv1 : index == 2 ? v.uv2 : index == 3 ? v.uv3 : v.uv0;
                 uv *= _baseColorTexture_ST.xy;
@@ -97,7 +106,7 @@ Shader "Liftoff/CesiumMatteTerrain"
 
             half4 frag(v2f i) : SV_Target
             {
-                half4 albedo = tex2D(_baseColorTexture, i.uv) * _baseColorFactor;
+                half4 albedo = SAMPLE_TEXTURE2D(_baseColorTexture, sampler_baseColorTexture, i.uv) * _baseColorFactor;
                 float dist = length(i.worldPos - _WorldSpaceCameraPos);
                 float3 viewDir = (_WorldSpaceCameraPos - i.worldPos) / max(dist, 0.001);
 
@@ -188,7 +197,33 @@ Shader "Liftoff/CesiumMatteTerrain"
                 }
                 return color;
             }
-            ENDCG
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "DepthOnly"
+            Tags { "LightMode"="DepthOnly" }
+            ZWrite On
+            ColorMask 0
+            Cull Back
+            HLSLPROGRAM
+            #pragma target 3.0
+            #pragma vertex DepthVert
+            #pragma fragment DepthFrag
+
+            struct DepthAttributes { float4 positionOS : POSITION; };
+
+            float4 DepthVert(DepthAttributes v) : SV_POSITION
+            {
+                return TransformObjectToHClip(v.positionOS.xyz);
+            }
+
+            half4 DepthFrag() : SV_Target
+            {
+                return 0;
+            }
+            ENDHLSL
         }
     }
     Fallback Off

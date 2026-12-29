@@ -227,7 +227,7 @@ namespace LiftoffPassthru
                 camera.nearClipPlane = 0.3f;
                 camera.farClipPlane = main ? Mathf.Max(main.farClipPlane, 6000f) : 6000f;
                 camera.allowHDR = main && main.allowHDR;
-                camera.allowMSAA = false;
+                FlightCamera.ConfigureBaseCamera(camera);
                 target = new RenderTexture(Width, Height, 24, RenderTextureFormat.ARGB32) { antiAliasing = 1 };
                 if (!target.Create()) return;
                 camera.targetTexture = target;

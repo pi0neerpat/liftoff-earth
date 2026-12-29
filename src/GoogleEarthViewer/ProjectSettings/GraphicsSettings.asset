@@ -38,10 +38,14 @@ GraphicsSettings:
   - {fileID: 4800000, guid: 76c05ccd7e814765a6e32d1a0b7f85ff, type: 3}
   - {fileID: 4800000, guid: d317e1c9a4e048d18ca1e3540bfaabd7, type: 3}
   - {fileID: 4800000, guid: c4f8a21d9e3b4762a51c80f3d62e9b41, type: 3}
+  - {fileID: 4800000, guid: 4f81bd09a51e4ae58ce7b734fc0952d1, type: 3}
+  - {fileID: 4800000, guid: d5bc99ad83dd4d319b9a56910b0fba01, type: 3}
+  - {fileID: 4800000, guid: 489487e3052b4a4b931ed24d5cddb358, type: 3}
+  - {fileID: 4800000, guid: 650dd9526735d5b46b79224bc6e94025, type: 3}
   m_PreloadedShaders: []
   m_PreloadShadersBatchTimeLimit: -1
   m_SpritesDefaultMaterial: {fileID: 10754, guid: 0000000000000000f000000000000000, type: 0}
-  m_CustomRenderPipeline: {fileID: 0}
+  m_CustomRenderPipeline: {fileID: 11400000, guid: 546e942ca788c43d1992542c4d27ceac, type: 2}
   m_TransparencySortMode: 0
   m_TransparencySortAxis: {x: 0, y: 0, z: 1}
   m_DefaultRenderingPath: 1
