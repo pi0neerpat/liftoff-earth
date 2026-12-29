@@ -505,7 +505,7 @@ The pitch adjustment applied to Liftoff's camera in the goggles. In Flight, ↑ 
 Each move logs `ViewerDiagnostics overview_camera_move reason=initial|settle|resample|timeout`.
 
 **Goggles lost**
-If the link drops while goggles are on for more than 1 s, the Viewer turns them off by itself.
+While relinking at a new launch spot, the Viewer keeps the last goggles pose until Liftoff reports a fresh, spawned Pose. It never interpolates across a change in `Spawned`. After 1 s without a spawned drone, including a lost link, the Viewer turns the goggles off. A launch spot relink still requests automatic goggles when the drone spawns.
 
 ## 20. Places and the launch spot
 

@@ -71,6 +71,7 @@ Open **Race Builder** from the **Flight** tab to manage the saved races for the 
 | Esc | Open the pause menu or resume |
 | L / Insert | Link manually at the current place |
 | G / Home key | Toggle goggles manually |
+| Left click at the cyan arrow | Set a new launch spot and relink. The goggles hold their last view for up to 1 second, then switch to the pilot spot if the drone is still waiting to spawn. |
 | R / PageUp | Drone back to the launch spot |
 | U / End | Unlink manually |
 | ↑ / ↓ | Raise or lower the goggles' camera angle offset by 5°, from −45° to +60° |

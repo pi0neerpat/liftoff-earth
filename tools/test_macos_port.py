@@ -1527,6 +1527,9 @@ class SourceChecks(unittest.TestCase):
         bridge = (REPO / "src/LiftoffPassthru/LiftoffSide/Bridge.cs").read_text()
         self.assertRegex(camera, r"if \(now >= _cursorHideAt\)\s+\{\s+Cursor\.visible = false;")
         self.assertIn("RaceHud.PointerInRaceHud(mousePos)", camera)
+        self.assertIn('AddTeleportMesh("Arrow",', camera)
+        self.assertIn('AddTeleportMesh("Ground ring",', camera)
+        self.assertNotIn('new guicontent("teleport")', camera.lower())
         self.assertIn("SetCustomStartSpot(targetPad, yaw);", camera)
         late = camera.split("private void LateUpdate()", 1)[1].split("\n        }", 1)[0]
         self.assertLess(late.rindex("_cam.transform.SetPositionAndRotation"), late.index("UpdateFlightPointer(IsInFlightMode(race));"))
@@ -1545,6 +1548,18 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("ApplySetPad();", bridge)
         self.assertIn('_settings.Str("SetPad", "")', bridge)
         self.assertRegex(bridge, r"_padV = padV;\s+_padYaw = yaw;\s+SpawnOnPad\(\);")
+
+    def test_launch_spot_relink_only_renders_spawned_poses(self):
+        camera = (self.scripts / "FlightCamera.cs").read_text()
+        link = (self.scripts / "Link.cs").read_text()
+        receive = link.split("private void ReadPose(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("_linkRequestedAt = Wire.Now();", link)
+        self.assertLess(receive.index("time < _linkRequestedAt"), receive.index("Latest = s;"))
+        self.assertIn("(s.Flags ^ Latest.Flags) & (Wire.FlagPortalPhase | Wire.FlagSpawned)", receive)
+        self.assertIn("link && link.Spawned && link.SampleRenderPose(out pose)", camera)
+        self.assertIn("if (GogglesOn && sampled && ViewerSettings.ShowOsd", camera)
+        self.assertRegex(camera, r"if \(!link.Spawned\)\s+\{\s+if \(_lostSince < 0f\)[^\n]+\s+"
+                                 r"if \(Time.unscaledTime - _lostSince > 1f\)\s+\{[^}]*GogglesOff\(\);")
 
     def test_wave2_clicking_a_home_globe_pin_opens_its_place(self):
         home = (self.scripts / "HomeMenu.cs").read_text()
