@@ -66,6 +66,8 @@ On Earth, open **Environment → Graphics** and drag **Visual Quality** to adjus
 
 Open **Race Builder** from the **Flight** tab to manage the saved races for the current place. The manager lists the most recently edited race first and shows each race's gate count and Lap or Point-to-Point mode. Create a race or open an existing one to edit its gates. The builder has separate panels for the gate list and selected gate. Use **Place Gate** to build the course, **Save** to keep it and **Start Race** to fly it. Click a race name to rename it and press **Enter** to save the name. Use the row controls to start, duplicate, clear, or delete a race. During a race, **Restart** starts the run over at Gate 1.
 
+Turn on **Portal Gate** to see out from the center of the next gate. From either side, your viewing angle through the entrance carries over to the exit. Moving closer widens the opening on screen while the viewpoint stays at the exit.
+
 | Key | What it does |
 |---|---|
 | Esc | Open the pause menu or resume |
