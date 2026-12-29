@@ -1941,8 +1941,8 @@ namespace LiftoffPassthru
                 if (IsRacing)
                 {
                     bool active = !RaceFinished && (i == NextGateIndex || next == NextGateIndex);
-                    color = active ? new Color(0.2f, 1f, 0.94f, 0.32f) : new Color(0.36f, 0.8f, 1f, 0.14f);
-                    width = active ? 0.055f : 0.03f;
+                    color = active ? new Color(0.2f, 1f, 0.94f, 0.416f) : new Color(0.36f, 0.8f, 1f, 0.182f);
+                    width = active ? 0.0715f : 0.039f;
                 }
                 else
                 {
@@ -2071,10 +2071,10 @@ namespace LiftoffPassthru
             Debug.Assert(track.vertexCount == 2 * segmentVertices, "Flight track uses a single ribbon and omits arrows");
             var vertices = track.vertices;
             var colors = track.colors;
-            Debug.Assert(Mathf.Abs(Vector3.Distance(vertices[0], vertices[1]) - 2f * 0.03f) < 0.001f &&
-                Mathf.Approximately(colors[0].a, 0.14f), "Subtle inactive flight track");
-            Debug.Assert(Mathf.Abs(Vector3.Distance(vertices[segmentVertices], vertices[segmentVertices + 1]) - 2f * 0.055f) < 0.001f &&
-                Mathf.Approximately(colors[segmentVertices].a, 0.32f), "Subtle active flight track");
+            Debug.Assert(Mathf.Abs(Vector3.Distance(vertices[0], vertices[1]) - 2f * 0.039f) < 0.001f &&
+                Mathf.Approximately(colors[0].a, 0.182f), "Subtle inactive flight track");
+            Debug.Assert(Mathf.Abs(Vector3.Distance(vertices[segmentVertices], vertices[segmentVertices + 1]) - 2f * 0.0715f) < 0.001f &&
+                Mathf.Approximately(colors[segmentVertices].a, 0.416f), "Subtle active flight track");
             Destroy(track);
             entry.isStart = true;
             exit.isFinish = true;

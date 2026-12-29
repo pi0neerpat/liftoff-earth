@@ -1259,8 +1259,8 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("index != finish && (IsBuilderActive || !GateAt(index).isPortal)", race)
         track = race.split("private void BuildTrackMesh(", 1)[1].split("\n        }", 1)[0]
         flight, builder = track.split("if (IsRacing)", 1)[1].split("else", 1)
-        self.assertIn("width = active ? 0.055f : 0.03f;", flight)
-        self.assertIn("0.32f) : new Color(0.36f, 0.8f, 1f, 0.14f)", flight)
+        self.assertIn("width = active ? 0.0715f : 0.039f;", flight)
+        self.assertIn("0.416f) : new Color(0.36f, 0.8f, 1f, 0.182f)", flight)
         self.assertIn("width = portal ? 0.08f : selected ? 0.22f : 0.13f;", builder)
         self.assertRegex(track, r"if \(IsBuilderActive && !portal && step % 6 == 3\)\s+\{\s+Vector3 tail")
         self.assertEqual(track.count("AddTrackRibbon(vertices, indices, colors, previous, current,"), 2)
