@@ -63,6 +63,7 @@ namespace LiftoffPassthru
 
         internal bool LinkRequested;
         private double _linkRequestedAt;
+        private bool _awaitingRelinkSpawn, _requirePadMatch;
         /// <summary>Set by the world provider: send the ground-gate byte with Link and Ground messages (contract, ground gate).</summary>
         internal bool GroundGate;
         internal Vector3 PadV;
@@ -223,6 +224,8 @@ namespace LiftoffPassthru
             _portalHoldActive = false;
             _lastPoseSent = double.NegativeInfinity;
             _linkRequestedAt = Wire.Now();
+            _awaitingRelinkSpawn = LinkRequested;
+            _requirePadMatch = LinkRequested && !Spawned;
             LinkRequested = true; _relinkWanted = false;
             PadV = pad; PadYaw = yaw;
             _snapStart = _snapCount = 0; Latest = null;
@@ -244,6 +247,7 @@ namespace LiftoffPassthru
         {
             if (ViewerBoot.IsQuitting) return;
             _relinkWanted = _portalHoldActive = false;
+            _awaitingRelinkSpawn = _requirePadMatch = false;
             bool wasPaused = LiftoffPaused;
             HomeMenu.ClearPause();
             FlightCamera.AutoGogglesPending = false;
@@ -492,6 +496,15 @@ namespace LiftoffPassthru
             if (LinkRequested && time < _linkRequestedAt) return;
             s.Time = time;
             if (Latest != null && s.Time <= Latest.Time) return;
+            if (_awaitingRelinkSpawn && (s.Flags & Wire.FlagLinked) != 0)
+            {
+                // A Pose can be sent before Liftoff receives Link. Gated spawns start 1.5 m above the pad.
+                bool spawned = (s.Flags & Wire.FlagSpawned) != 0;
+                bool nearPad = (s.Pos - PadV).sqrMagnitude <= 2f * 2f;
+                if (spawned && !nearPad) return;
+                // With overlapping requests even an unspawned Pose can belong to the previous pad.
+                if (spawned || !_requirePadMatch) _awaitingRelinkSpawn = false;
+            }
             _portalHoldActive = false;
             if (LiftoffState == Wire.StateMenu)
                 LiftoffState = (s.Flags & Wire.FlagLinked) != 0 ? Wire.StateLinked : Wire.StateFlight;

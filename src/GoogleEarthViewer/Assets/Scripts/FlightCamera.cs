@@ -130,19 +130,23 @@ namespace LiftoffPassthru
                     if (Input.GetKeyDown(KeyCode.DownArrow)) AdjustCameraAngle(-5f);
                 }
             }
-            if (!GogglesOn) return;
+            if (HomeMenu.Paused) { _lostSince = -1f; return; }
+            if (HomeMenu.Open || !UseFpvCamera) return;
 
             if (!link.Spawned)
             {
                 if (_lostSince < 0f) _lostSince = Time.unscaledTime;
                 if (Time.unscaledTime - _lostSince > 1f)
                 {
+                    _pausedWithGoggles = false;
                     if (!link.Linked) Debug.LogWarning("Link to Liftoff lost");
                     GogglesOff();
                     return;
                 }
             }
             else _lostSince = -1f;
+            if (!GogglesOn) return;
+            if (link.Spawned) AutoGogglesPending = false;
 
             // Liftoff reads the radio in the background only while this heartbeat is fresh.
             if (Time.unscaledTime >= _nextBeat) { _nextBeat = Time.unscaledTime + 0.1f; link.SendGoggles(true); }
