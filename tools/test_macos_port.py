@@ -1530,6 +1530,90 @@ class SourceChecks(unittest.TestCase):
                         self.assertLess(math.dist(returned[0], add(exit_pos, (1.5*sign, -1, -2))), 1e-4)
                         self.assertLess(math.dist(returned[2], (12*sign, -1, -2)), 1e-4)
 
+    def test_map_boundary_geometry_and_visibility(self):
+        boundary = (self.scripts / "MapBoundary.cs").read_text()
+        self.assertIn("host.AddComponent<MapBoundary>();", (self.scripts / "ViewerBoot.cs").read_text())
+        for name, value in dict(HalfExtent=1500, WarnDistance=120, ShowDistance=300, TeleportMargin=15,
+                                WallThickness=10, WallHeight=400, WallSpan=240, WallQuantize=60).items():
+            self.assertIn(f"const float {name} = {value}f;", boundary)
+        self.assertIn("IsActive => WorldTiles.Instance != null && !WorldTiles.Instance.IsMoon;", boundary)
+        self.assertIn("IsInside(Vector3 pos, float margin = 0f)", boundary)
+        self.assertIn("DistanceToEdge(Vector3 pos)", boundary)
+        self.assertIn("HalfExtent - Mathf.Max(Mathf.Abs(pos.x), Mathf.Abs(pos.z))", boundary)
+        clamp = boundary.split("ClampInside(Vector3 pos, float margin = 0f)", 1)[1].split("\n        }", 1)[0]
+        for axis in "xz":
+            self.assertIn(f"Mathf.Abs(pos.{axis}) <= HalfExtent - margin", boundary)
+            self.assertIn(f"Mathf.Clamp(pos.{axis}, -limit, limit)", clamp)
+        self.assertNotIn("pos.y =", clamp)
+        self.assertIn("Vector3.right, Vector3.left, Vector3.forward, Vector3.back", boundary)
+        self.assertIn('Shader.Find("Liftoff/VertexColorTransparent")', boundary)
+        self.assertIn("MeshTopology.Lines", boundary)
+        self.assertNotIn("Collider", boundary)
+        update = boundary.split("void LateUpdate()", 1)[1].split("\n        }", 1)[0]
+        for token in ("IsActive && !HomeMenu.Open ? Camera.main : null", "distance < ShowDistance",
+                      "tangent = Vector3.Cross(Vector3.up, normal)",
+                      "across = Mathf.Abs(HalfExtent - Vector3.Dot(pos, normal))",
+                      "outsideAlong = Mathf.Max(0f, Mathf.Abs(Vector3.Dot(pos, tangent)) - HalfExtent)",
+                      "distance = Mathf.Sqrt(across * across + outsideAlong * outsideAlong)",
+                      "wall.Fill.enabled = wall.Grid.enabled = visible", "1f - distance / ShowDistance", '"_BaseColor"'):
+            self.assertIn(token, update)
+        cleanup = boundary.split("void OnDestroy()", 1)[1]
+        for resource in ("wall.Fill.gameObject", "wall.Material", "_fillMesh", "_gridMesh"):
+            self.assertIn(f"Destroy({resource})", cleanup)
+
+    def test_map_boundary_matches_square_origin_bounds(self):
+        excluder = (self.scripts / "DistanceTileExcluder.cs").read_text()
+        self.assertIn("new Vector3(MapBoundary.HalfExtent * 2f, 40000f, MapBoundary.HalfExtent * 2f)", excluder)
+        self.assertIn("_keepOrigin = IsFullRange && Mathf.Abs(focusX) <= MapBoundary.HalfExtent && "
+                      "Mathf.Abs(focusZ) <= MapBoundary.HalfExtent;", " ".join(excluder.split()))
+
+    def test_map_boundary_boxes_use_actual_pose_and_share_object_parts(self):
+        stream = (self.scripts / "WorldStream.cs").read_text()
+        self.assertIn("BoundaryWallIdBase = int.MinValue + 1;", stream)
+        self.assertIn("StreamedObjectCount => _listedPrimitives.Count", stream)
+        reset = stream.split("void ResetObjectFrame()", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("_boundaryList.Clear();", reset)
+        prepare = stream.split("void PrepareObjects(", 1)[1].split("\n        }", 1)[0]
+        walls = prepare.split("if (!Withhold && MapBoundary.IsActive)", 1)[1].split("\n            }", 1)[0]
+        self.assertNotIn("_center", walls)
+        self.assertNotIn("SamplePose(", walls)
+        for token in ("link.Spawned && link.Latest != null ? link.Latest.Pos : link.PadV",
+                      "MapBoundary.HalfExtent - Vector3.Dot(pos, normal)", "distance < 0f || distance > ObjectRadius",
+                      "MapBoundary.HalfExtent + MapBoundary.WallThickness * 0.5f", "Snap(pos.y)",
+                      "Snap(Vector3.Dot(pos, tangent))", "_boundaryList.Add((BoundaryWallIdBase +"):
+            self.assertIn(token, walls)
+        self.assertIn("Mathf.Round(value / MapBoundary.WallQuantize) * MapBoundary.WallQuantize", stream)
+        batch = stream.split("void ProcessObjectBatch()", 1)[1].split("\n        }", 1)[0]
+        guard = "if (item.Id >= BoundaryWallIdBase && item.Id < BoundaryWallIdBase + MapBoundary.Normals.Length) continue;"
+        self.assertLess(batch.index(guard), batch.index("_objectList.Add(item);"))
+        self.assertIn("totalCount = _objectList.Count + _boundaryList.Count", stream)
+        self.assertIn("Ceiling(totalCount / (double)perPart)", stream)
+        send = stream.split("void SendObjectPart(", 1)[1].split("\n        }", 1)[0]
+        for token in ("Wire.ObjectPartCapacity", "Mathf.Min(_objectList.Count + _boundaryList.Count, from + perPart)",
+                      "_boundaryList[k - _objectList.Count]", "Wire.ShapeBox", "Wire.CatOther", "w.Write((byte)0)",
+                      "w.WriteD(wall.Position); w.Write(Quaternion.identity); w.Write(Vector3.one);",
+                      "w.Write(Vector3.zero); w.Write(wall.Size); w.Write(0u);", "foreach (var item in _objectList)",
+                      "item.MeshKey != 0"):
+            self.assertIn(token, send)
+
+    def test_map_boundary_status_and_fresh_or_cached_teleport_targets(self):
+        camera = (self.scripts / "FlightCamera.cs").read_text()
+        gui = camera.split("void OnGUI()", 1)[1].split("\n        }", 1)[0]
+        self.assertLess(gui.index("ws.BelowTerrain"), gui.index("HoldLine(link, ws)"))
+        self.assertLess(gui.index("HoldLine(link, ws)"), gui.index("if (topStatus.Length == 0 && MapBoundary.IsActive)"))
+        self.assertLess(gui.index("MapBoundary.WarnDistance"), gui.index("_actionNoticeUntil"))
+        for token in ("link.SamplePose(", "link.LinkRequested ? link.PadV", "_cam.transform.position",
+                      "!MapBoundary.IsInside(pos)", "MapBoundary.DistanceToEdge(pos) <= MapBoundary.WarnDistance",
+                      "Outside map boundary — fly back inside or press R to reset",
+                      "Map boundary — stay inside for best performance"):
+            self.assertIn(token, gui)
+        pointer = camera.split("void UpdateFlightPointer(", 1)[1].split("DrawTeleportPointer(now);", 1)[0]
+        fresh, cached = pointer.split("_teleportHitPoint = hit.Point;", 1)
+        for block, point in ((fresh, "hit.Point"), (cached, "_teleportHitPoint")):
+            guard = f"MapBoundary.IsActive && !MapBoundary.IsInside({point}, MapBoundary.TeleportMargin)"
+            clear = r"_hasTeleportTarget = false;\s*" if point == "hit.Point" else ""
+            self.assertRegex(block.split(guard, 1)[1], r"^\)*\s*\{\s*" + clear + r"HideTeleportPointer\(\);\s*return;")
+
     def test_wave2_flight_pointer_updates_the_liftoff_launch_spot(self):
         camera = (self.scripts / "FlightCamera.cs").read_text()
         place = (self.scripts / "PlaceController.cs").read_text()

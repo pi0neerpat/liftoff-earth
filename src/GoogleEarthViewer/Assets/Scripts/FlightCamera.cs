@@ -236,13 +236,19 @@ namespace LiftoffPassthru
             var ray = _cam.ScreenPointToRay(mousePos);
             if (tiles.RaycastTiles(ray.origin, ray.direction, 5000f, float.MaxValue, false, out var hit) && hit.Hit)
             {
+                if (MapBoundary.IsActive && !MapBoundary.IsInside(hit.Point, MapBoundary.TeleportMargin))
+                {
+                    _hasTeleportTarget = false;
+                    HideTeleportPointer();
+                    return;
+                }
                 _teleportHitPoint = hit.Point;
                 _teleportHitDistance = hit.Distance;
                 _lastHitAt = now;
                 _hasTeleportTarget = true;
             }
             else _hasTeleportTarget = _hasTeleportTarget && now - _lastHitAt <= 0.25f;
-            if (!_hasTeleportTarget)
+            if (!_hasTeleportTarget || (MapBoundary.IsActive && !MapBoundary.IsInside(_teleportHitPoint, MapBoundary.TeleportMargin)))
             {
                 HideTeleportPointer();
                 return;
@@ -626,20 +632,25 @@ namespace LiftoffPassthru
                 }
 
                 var ws = WorldStream.Instance;
-                string topStatus;
+                string topStatus = "";
                 if (WorldTiles.Problem.Length > 0) topStatus = WorldTiles.Problem;
                 else if (link.BindError.Length > 0) topStatus = link.BindError;
                 else if (link.ProtocolMismatch.Length > 0) topStatus = link.ProtocolMismatch;
                 else if (!link.LiftoffAlive) topStatus = "Start Liftoff in Free Flight";
                 else if (link.LiftoffState == Wire.StateMenu) topStatus = "Start a Free Flight in Liftoff";
                 else if (ws && ws.BelowTerrain) topStatus = "Below terrain — press R to reset";
-                else
+                else topStatus = HoldLine(link, ws);
+                if (topStatus.Length == 0 && MapBoundary.IsActive)
                 {
-                    topStatus = HoldLine(link, ws);
-                    if (topStatus.Length == 0)
-                        topStatus = Time.unscaledTime < _actionNoticeUntil ? _actionNotice
-                            : Time.unscaledTime < _angleNoticeUntil ? _angleNotice : PlaceStatus();
+                    var pos = link.Spawned && link.Latest != null && link.SamplePose(out var bPos, out _) ? bPos
+                        : link.LinkRequested ? link.PadV : _cam ? _cam.transform.position : Vector3.zero;
+                    if (!MapBoundary.IsInside(pos)) topStatus = "Outside map boundary — fly back inside or press R to reset";
+                    else if (MapBoundary.DistanceToEdge(pos) <= MapBoundary.WarnDistance)
+                        topStatus = "Map boundary — stay inside for best performance";
                 }
+                if (topStatus.Length == 0)
+                    topStatus = Time.unscaledTime < _actionNoticeUntil ? _actionNotice
+                        : Time.unscaledTime < _angleNoticeUntil ? _angleNotice : PlaceStatus();
                 if (topStatus.Length > 0)
                 {
                     if (_statusContent.text != topStatus) _statusContent.text = topStatus;

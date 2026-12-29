@@ -57,6 +57,7 @@ namespace LiftoffPassthru
             // Google tiles stream in over the network: Liftoff must wait for ground before launch (contract, ground gate).
             Link.Instance.GroundGate = true;
             host.AddComponent<WorldStream>();
+            host.AddComponent<MapBoundary>();
             host.AddComponent<PlaceController>();
             if (!Object.FindObjectOfType<RaceController>()) host.AddComponent<RaceController>();
             host.AddComponent<HomeMenu>();

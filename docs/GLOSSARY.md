@@ -288,10 +288,10 @@ A sequenced Settings command that changes the Viewer-space launch pad and yaw an
 A sequenced Settings command that asks Liftoff to move the linked, unpaused drone to a Viewer-space portal exit. The Viewer scales the crossing point to the exit opening, clamps each lateral offset to 42% of the corresponding exit dimension and places the target 1.5 m beyond the plane in the crossing direction. The portal camera keeps its unscaled offset. Liftoff rotates the drone and both velocities without changing the launch pad. The Viewer waits for a change in `PortalPhase` before crediting an in-order crossing and its exit.
 
 **Object / object entry**
-One collider as the wire describes it: an `id`, a `shape`, a `category`, `flags`, a transform, and a `meshKey`. The Viewer sends only `shape = mesh` objects. See *mesh key* below.
+One collider as the wire describes it: an `id`, a `shape`, a `category`, `flags`, a transform, and a `meshKey`. The Viewer sends tile meshes and nearby map boundary walls (`Wire.ShapeBox`, `meshKey = 0`). See *mesh key* below.
 
 **Shape / category / object flags**
-Shapes: box, sphere, capsule, mesh. Categories: other, tree, rock, wood, stone, metal, creature, vehicle. Flags: dynamic, convex. Categories select Liftoff's collision material. The Viewer sends every tile collider as `mesh`, category `stone`, not dynamic, so Liftoff treats everything as one solid surface. The other shapes and categories are leftovers from the Valheim era.
+Shapes: box, sphere, capsule, mesh. Categories: other, tree, rock, wood, stone, metal, creature, vehicle. Flags: dynamic, convex. Categories select Liftoff's collision material. The Viewer sends static tile colliders as `mesh`, category `stone`, and static map boundary walls as `Wire.ShapeBox`, category `other`, with `meshKey = 0` and no `MeshBlob`.
 
 **Objects frame / part**
 An **Objects frame** is the complete set of colliders at one moment, numbered by `frame`. It is sent as **parts**, each holding up to the part capacity. Liftoff updates colliders as parts arrive and removes unlisted colliders when the frame is complete. A periodic sweep also removes colliders that have gone unseen for over 15 seconds, even if parts are missing.
@@ -424,6 +424,9 @@ The anchor that ties Unity's flat coordinates to a point on Earth or the Moon. T
 
 **Origin**
 The georeference's anchor point: the chosen place. Unity (0, y, 0) sits at the origin. A place change moves the georeference rather than creating a new one, so Cesium's in-memory tiles can be reused.
+
+**Map boundary**
+The 3 km × 3 km Earth flight area centered on the origin (±1,500 m in Unity X and Z). The Viewer fades in a grid within 300 m, warns on the HUD within 120 m and streams a box collider only on the inside of each nearby edge so the drone can fly back in. Click-to-teleport targets must be at least 15 m inside. The Moon has no map boundary.
 
 **Origin ground**
 The ground surface at Unity (x = 0, z = 0): what lies under the place's coordinates. `first_origin_ground` is the moment a usable sample exists there.

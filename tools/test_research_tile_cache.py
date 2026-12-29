@@ -842,7 +842,8 @@ class ResearchTileCacheFixtures(unittest.TestCase):
         self.assertIn("new Vector3(r * 2f, 40000f, r * 2f)", excluder)
         self.assertIn("!b.Intersects(_allowedBounds)", excluder)
         self.assertIn("!b.Intersects(OriginBounds)", excluder)
-        self.assertIn("IsFullRange && focusX * focusX + focusZ * focusZ <= 1500f * 1500f", excluder)
+        self.assertIn("IsFullRange && Mathf.Abs(focusX) <= MapBoundary.HalfExtent && "
+                      "Mathf.Abs(focusZ) <= MapBoundary.HalfExtent", " ".join(excluder.split()))
         self.assertIn("IsMoon ? float.PositiveInfinity", tiles)
         self.assertIn("RenderSettings.fog ? Mathf.Clamp(fogEnd + 700f, 2400f, 3500f) : 3500f", tiles)
         self.assertIn("_distanceExcluder.SetFocus(focus.x, focus.z, focus.y)", tiles)

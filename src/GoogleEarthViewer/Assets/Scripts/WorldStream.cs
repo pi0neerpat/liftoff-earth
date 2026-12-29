@@ -27,6 +27,8 @@ namespace LiftoffPassthru
             { Id = tile.MeshFilter.GetInstanceID(); Position = tile.Transform.position; Rotation = tile.Transform.rotation; Scale = tile.Transform.lossyScale; MeshKey = key; }
         }
         private readonly List<ObjectEntry> _objectList = new List<ObjectEntry>(4096);
+        private const int BoundaryWallIdBase = int.MinValue + 1;
+        private readonly List<(int Id, Vector3 Position, Vector3 Size)> _boundaryList = new List<(int, Vector3, Vector3)>(4);
         private readonly List<WorldTiles.TrackedTile> _objectCandidates = new List<WorldTiles.TrackedTile>();
         private int _objectScan;
         private bool _objectBuilding;
@@ -119,6 +121,7 @@ namespace LiftoffPassthru
         internal void ResetObjectFrame()
         {
             _objectCandidates.Clear(); _objectScan = 0; _objectBuilding = _objectFrameReady = false; _objectList.Clear(); _objectPart = _objectParts = 0;
+            _boundaryList.Clear();
             _nextListed.Clear(); _nextListedPrimitives.Clear(); _priorityGround = null; _priorityGroundIndex = -1; _nextObjects = _nextGround = Time.unscaledTime;
             _listed.Clear(); _listedPrimitives.Clear(); GroundReady = MainGroundReady = BelowTerrain = false;
             _serializing = false; _serializingMesh = null; _serializingVerts = null; _serializingTris = null; _serializingBody = null; _serializingWriter = null;
@@ -187,7 +190,7 @@ namespace LiftoffPassthru
             if (!_objectBuilding && !_objectFrameReady && Time.unscaledTime >= _nextObjects)
             {
                 _nextObjects = Time.unscaledTime + 1f / ObjectRate;
-                PrepareObjects();
+                PrepareObjects(link);
             }
             if (_objectBuilding) ProcessObjectBatch();
             if (_objectFrameReady) SendObjectPart(link);
@@ -332,9 +335,31 @@ namespace LiftoffPassthru
             return mesh && mesh.isReadable ? mesh : null;
         }
 
-        private void PrepareObjects()
+        private static float Snap(float value) => Mathf.Round(value / MapBoundary.WallQuantize) * MapBoundary.WallQuantize;
+
+        private void PrepareObjects(Link link)
         {
             _objectFrameCenter = _center;
+            _boundaryList.Clear();
+            if (!Withhold && MapBoundary.IsActive)
+            {
+                // Extrapolating past the boundary can drop the wall just before impact.
+                var pos = link.Spawned && link.Latest != null ? link.Latest.Pos : link.PadV;
+                for (int index = 0; index < MapBoundary.Normals.Length; index++)
+                {
+                    var normal = MapBoundary.Normals[index];
+                    float distance = MapBoundary.HalfExtent - Vector3.Dot(pos, normal);
+                    if (distance < 0f || distance > ObjectRadius) continue;
+
+                    var tangent = Vector3.Cross(Vector3.up, normal);
+                    var center = normal * (MapBoundary.HalfExtent + MapBoundary.WallThickness * 0.5f)
+                               + Vector3.up * Snap(pos.y) + tangent * Snap(Vector3.Dot(pos, tangent));
+                    var size = normal.x != 0f
+                        ? new Vector3(MapBoundary.WallThickness, MapBoundary.WallHeight, MapBoundary.WallSpan)
+                        : new Vector3(MapBoundary.WallSpan, MapBoundary.WallHeight, MapBoundary.WallThickness);
+                    _boundaryList.Add((BoundaryWallIdBase + index, center, size));
+                }
+            }
             _objectCandidates.Clear();
             var wt = WorldTiles.Instance;
             if (!Withhold && wt && !wt.Releasing)
@@ -369,6 +394,7 @@ namespace LiftoffPassthru
                 if (!mesh || !mesh.isReadable) continue;
                 uint key = KeyFor(tile);
                 var item = new ObjectEntry(tile, key);
+                if (item.Id >= BoundaryWallIdBase && item.Id < BoundaryWallIdBase + MapBoundary.Normals.Length) continue;
                 _objectList.Add(item);
                 if (tile == _priorityGround) _priorityGroundIndex = _objectList.Count - 1;
                 _nextListed.Add(key); _nextListedPrimitives.Add(item.Id);
@@ -380,7 +406,8 @@ namespace LiftoffPassthru
             }
             _objectCandidates.Clear(); _priorityGround = null; _priorityGroundIndex = -1; _objectBuilding = false;
             int perPart = Wire.ObjectPartCapacity;
-            _objectParts = Mathf.Max(1, (int)System.Math.Ceiling(_objectList.Count / (double)perPart));
+            int totalCount = _objectList.Count + _boundaryList.Count;
+            _objectParts = Mathf.Max(1, (int)System.Math.Ceiling(totalCount / (double)perPart));
             _frame++;
             _objectPart = 0;
             _objectFrameReady = true;
@@ -389,13 +416,22 @@ namespace LiftoffPassthru
         private void SendObjectPart(Link link)
         {
             int perPart = Wire.ObjectPartCapacity;
-            int from = _objectPart * perPart, to = Mathf.Min(_objectList.Count, from + perPart);
+            int from = _objectPart * perPart, to = Mathf.Min(_objectList.Count + _boundaryList.Count, from + perPart);
             var w = Wire.Begin(_ms, Wire.Objects, link.NextSeq());
             w.Write(_frame); w.Write(_objectPart); w.Write(_objectParts);
             w.WriteD(_objectFrameCenter); w.Write(-ObjectRadius);   // negative: full multipart snapshot removes unlisted colliders
             w.Write(to - from);
             for (int k = from; k < to; k++)
             {
+                if (k >= _objectList.Count)
+                {
+                    var wall = _boundaryList[k - _objectList.Count];
+                    w.Write(wall.Id);
+                    w.Write(Wire.ShapeBox); w.Write(Wire.CatOther); w.Write((byte)0);
+                    w.WriteD(wall.Position); w.Write(Quaternion.identity); w.Write(Vector3.one);
+                    w.Write(Vector3.zero); w.Write(wall.Size); w.Write(0u);
+                    continue;
+                }
                 var item = _objectList[k];
                 w.Write(item.Id);
                 w.Write(Wire.ShapeMesh); w.Write(Wire.CatStone); w.Write((byte)0);
@@ -411,7 +447,7 @@ namespace LiftoffPassthru
             _objectFrameReady = false;
             if (_serializing && !_listed.Contains(_serializingKey)) { _serializing = false; _serializingMesh = null; _serializingVerts = null; _serializingTris = null; _serializingBody = null; _serializingWriter = null; }
             if (_sendingPayload != null && !_listed.Contains(_sendingKey)) { _sendingPayload = null; _sendingOffset = 0; }
-            foreach (var item in _objectList) if (!_meshSent.Contains(item.MeshKey)) Enqueue(item.MeshKey);
+            foreach (var item in _objectList) if (item.MeshKey != 0 && !_meshSent.Contains(item.MeshKey)) Enqueue(item.MeshKey);
             // Forget meshes no longer in the object sphere so memory does not grow over a long flight. Keys still listed
             // stay known and sent, so trimming never makes the ground under the drone look unsent.
             if (_tileByKey.Count > 3000) TrimCache();
