@@ -1318,6 +1318,16 @@ class SourceChecks(unittest.TestCase):
         unregister = tiles.split("void UnregisterExtraCamera(Camera camera)", 1)[1].split("\n        }", 1)[0]
         self.assertIn("_groundCameraManager.additionalCameras.Remove(camera);", unregister)
 
+    def test_portal_camera_keeps_unscaled_offset(self):
+        race = (self.scripts / "RaceController.cs").read_text()
+        transform = race.split("void PortalTransform(", 1)[1].split("\n        }", 1)[0]
+        self.assertRegex(transform, r"Vector3 offset = inverse \* \(point - entry.position\);\s+if \(crossing\)")
+        self.assertIn("Portal camera view remains unscaled", race)
+        self.assertNotIn("The eye is on the exit plane", race)
+        self.assertIn("FlightCamera.ConfigureBaseCamera(portal);", race)
+        self.assertIn("The portal camera keeps its unscaled offset.", (REPO / "docs/GLOSSARY.md").read_text())
+        self.assertNotIn("see out from the center of the next gate", (REPO / "docs/GOOGLE_EARTH_README.md").read_text())
+
     def test_wave2_portals_preserve_crossing_direction_and_race_order(self):
         race = (self.scripts / "RaceController.cs").read_text()
         self.assertIn("crossingSign = start.z < 0f && end.z >= 0f ? 1f : -1f;", race)
