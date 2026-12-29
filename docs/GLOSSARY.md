@@ -288,10 +288,10 @@ A sequenced Settings command that changes the Viewer-space launch pad and yaw an
 A sequenced Settings command that asks Liftoff to move the linked, unpaused drone to a Viewer-space portal exit. The Viewer scales the crossing point to the exit opening, clamps each lateral offset to 42% of the corresponding exit dimension and places the target 1.5 m beyond the plane in the crossing direction. The portal camera keeps its unscaled offset. Liftoff rotates the drone and both velocities without changing the launch pad. The Viewer waits for a change in `PortalPhase` before crediting an in-order crossing and its exit.
 
 **Object / object entry**
-One collider as the wire describes it: an `id`, a `shape`, a `category`, `flags`, a transform, and a `meshKey`. The Viewer sends only `shape = mesh` objects. See *mesh key* below.
+One collider as the wire describes it: an `id`, a `shape`, a `category`, `flags`, a transform, and a `meshKey`. The Viewer sends tile meshes and nearby map boundary walls (`Wire.ShapeBox`, `meshKey = 0`). See *mesh key* below.
 
 **Shape / category / object flags**
-Shapes: box, sphere, capsule, mesh. Categories: other, tree, rock, wood, stone, metal, creature, vehicle. Flags: dynamic, convex. Categories select Liftoff's collision material. The Viewer sends every tile collider as `mesh`, category `stone`, not dynamic, so Liftoff treats everything as one solid surface. The other shapes and categories are leftovers from the Valheim era.
+Shapes: box, sphere, capsule, mesh. Categories: other, tree, rock, wood, stone, metal, creature, vehicle. Flags: dynamic, convex. Categories select Liftoff's collision material. The Viewer sends static tile colliders as `mesh`, category `stone`, and static map boundary walls as `Wire.ShapeBox`, category `other`, with `meshKey = 0` and no `MeshBlob`.
 
 **Objects frame / part**
 An **Objects frame** is the complete set of colliders at one moment, numbered by `frame`. It is sent as **parts**, each holding up to the part capacity. Liftoff updates colliders as parts arrive and removes unlisted colliders when the frame is complete. A periodic sweep also removes colliders that have gone unseen for over 15 seconds, even if parts are missing.
@@ -397,7 +397,7 @@ For anyone reading or changing `src/GoogleEarthViewer/Assets/Scripts`. Class nam
 | **World tiles** | `WorldTiles` | Owns the Cesium georeference and tileset, tile detail, load timing, ground queries, and the place snapshot tileset |
 | **World stream** | `WorldStream` | Selects readable tile primitives near the drone and streams them to Liftoff as Objects frames and MeshBlobs; computes the ground report |
 | **Place controller** | `PlaceController` | Place search, geocoding, Google Maps URL parsing, recent places, elevation lookup, launch spot search, link and relink at a place |
-| **Camera** | `FlightCamera` | The single Viewer camera: overview, pilot spot, and goggles; the goggles heartbeat; the on-screen status text |
+| **Camera** | `FlightCamera` | The main Viewer camera for overview, pilot spot and goggles; the goggles heartbeat; the on-screen status text |
 | **Drone proxy** | `DroneProxy` | The drone model drawn from Liftoff's exported files and posed from Pose messages. No colliders |
 | **Home** | `HomeMenu`, `HomeSkin`, `UiControls`, `MapPicker` | Places, Settings, Moon landing sites, the pause menu, orbiting-Earth backdrop and shared IMGUI controls |
 | **Key prompt** | `KeyPrompt` | First-run box that asks for the API key |
@@ -407,6 +407,11 @@ For anyone reading or changing `src/GoogleEarthViewer/Assets/Scripts`. Class nam
 | **Stats overlay** | `StatsOverlay` | The **Perf Overlay** in Flight |
 | **Self-test** | `SelfTest` | The F10 end-to-end check against a real Liftoff |
 | **Research cache** | `ResearchTileCache`, `ResearchTileCacheHost` | The opt-in on-disk tile cache served through a loopback listener |
+
+**Universal Render Pipeline (URP)**
+The Viewer uses URP 14.0.12 in Gamma color space. `FlightCamera.ConfigureBaseCamera` sets up the main, globe, portal and thumbnail cameras as Base cameras with MSAA, URP post-processing, camera anti-aliasing and shadows off. `FlightPostProcessFeature` runs the custom pass before URP post-processing when `FlightPostProcess.TryPrepare` supplies a material for the Flight camera.
+
+The world `Sun` excludes globe layer 30. Home suppresses it while `HomeSun` lights the globe, then restores its previous state. The drone proxy uses `Universal Render Pipeline/Lit`. Home and races also use `Universal Render Pipeline/Unlit`. Trails and race tracks use `Liftoff/VertexColorTransparent`.
 
 All custom UI is Unity IMGUI (`OnGUI`), not uGUI. "UI scale" means the IMGUI scale, default 2.0x on Retina.
 
@@ -419,6 +424,9 @@ The anchor that ties Unity's flat coordinates to a point on Earth or the Moon. T
 
 **Origin**
 The georeference's anchor point: the chosen place. Unity (0, y, 0) sits at the origin. A place change moves the georeference rather than creating a new one, so Cesium's in-memory tiles can be reused.
+
+**Map boundary**
+The 3 km × 3 km Earth flight area centered on the origin (±1,500 m in Unity X and Z). The Viewer fades in a grid within 300 m, warns on the HUD within 120 m and streams a box collider only on the inside of each nearby edge so the drone can fly back in. Click-to-teleport targets must be at least 15 m inside. The Moon has no map boundary.
 
 **Origin ground**
 The ground surface at Unity (x = 0, z = 0): what lies under the place's coordinates. `first_origin_ground` is the moment a usable sample exists there.
@@ -505,7 +513,9 @@ The pitch adjustment applied to Liftoff's camera in the goggles. In Flight, ↑ 
 Each move logs `ViewerDiagnostics overview_camera_move reason=initial|settle|resample|timeout`.
 
 **Goggles lost**
-If the link drops while goggles are on for more than 1 s, the Viewer turns them off by itself.
+A Pose stays fresh for 1 s. Once the drone stops counting as *Spawned*, the Viewer holds the last goggles view for a separate 1 s before falling back to the pilot spot while a link is requested. Pause holds the view and resets this grace period. A launch spot relink still requests automatic goggles on spawn, even after fallback.
+
+On relink, the Viewer waits for a fresh linked Pose that is unspawned or shows the drone within 2 m of the requested launch spot. If the previous link was still awaiting spawn, only a spawn within 2 m confirms the new spot. Poses carry no link request ID, so nearby spots can be indistinguishable. The Viewer never interpolates across a change in `Spawned`.
 
 ## 20. Places and the launch spot
 
@@ -674,7 +684,7 @@ A passing fixture or static check is not a flight result. **Verified** in this r
 Part of the Self-test: it withholds colliders so the drone must fall through. It exists to prove the "drone rests on ground" check *can* fail.
 
 **Viewer UI tour**
-The Viewer's opt-in `-ui-tour` run waits for Home to draw, clicks through Home and the Flight pause menu, checks state changes, and records screenshots and `report.json`. It checks compact cards, equal-width selectors and the pause-only shortcuts. It exercises Fly now, the place preview and launch pin, the pause drawer and Flight HUD, and the race manager and builder without saving pilot data. It creates and saves a race in memory, starts and restarts it, and launches it again from its preview row. It records control rectangles in window coordinates using the Viewer UI scale and the accumulated origin of scroll views and groups. Synthetic mouse passes bypass native scroll view and group clipping. The tour converts window positions to local coordinates and clips events against the requested pointer position, allowing captured drags and releases to cross clip boundaries. Leaving a clip restores an active parent event from `Ignore`. Repaints use native clipping. Drag deltas are divided by the Viewer UI scale. Failed interactions log the requested window and target-local mouse positions along with mouse capture state in `Player.log`. The tour captures the race manager, race builder, normal Flight HUD and upward views for 3D clouds, including `10b_overcast_clouds.png`. After setting the camera pitch or changing to Overcast, it waits up to 90 seconds for the first cloud capture and up to 15 seconds for each later cloud capture. The wait requires ground from the current load, at least 40 active tiles, and, when a main tileset is present, either the current load's full-view milestone or at least 99.5% view load. These conditions must hold for one second with zero recent tile creations and an unchanged active tile count. A timeout fails the tour step before its screenshot. The **host harness** (`tools/host_harness.sh`) accepts `tour`, `viewer+tour` and `build+tour` with an optional window size on line two. It stages an existing app in a private host cache and replaces that copy after a successful build. Build output is in `Build/.harness/build.log`, the Viewer log is `Build/.harness/Player.log`, and reports and screenshots go under `Build/.harness/out`.
+The Viewer's opt-in `-ui-tour` run waits for Home to draw, clicks through Home and the Flight pause menu, checks state changes, and records screenshots and `report.json`. It checks compact cards, equal-width selectors and the pause-only shortcuts. It exercises Fly now, the place preview and launch pin, the pause drawer and Flight HUD, and the race manager and builder without saving pilot data. It creates and saves a race in memory, starts and restarts it, and launches it again from its preview row. It records control rectangles in window coordinates using the Viewer UI scale and the accumulated origin of scroll views and groups. Synthetic mouse passes bypass native scroll view and group clipping. The tour converts window positions to local coordinates and clips events against the requested pointer position, allowing captured drags and releases to cross clip boundaries. Leaving a clip restores an active parent event from `Ignore`. Repaints use native clipping. Drag deltas are divided by the Viewer UI scale. Failed interactions log the requested window and target-local mouse positions along with mouse capture state in `Player.log`. The tour captures the race manager, race builder, normal Flight HUD and upward views for 3D clouds, including `10b_overcast_clouds.png`. After setting the camera pitch or changing to Overcast, it waits up to 90 seconds for the first cloud capture and up to 15 seconds for each later cloud capture. The active, enabled, unsuspended main tileset must report 100% live progress with current-load ground, full loading range, no place load, release, snapshot ground hold or portal teleport pending, and no tiles created in the last second. Both total and main active counts must reach 40 on Earth or 1 on the Moon. The view, detail settings, counts and geometry signature (`sig`, an order-independent 64-bit FNV-1a hash of active main tile bounds and mesh counts) must stay stable for 2.0 s. The tour rechecks immediately before each cloud capture. A timeout or changed state fails the step before the screenshot. The **host harness** (`tools/host_harness.sh`) accepts `tour`, `viewer+tour` and `build+tour` with an optional window size on line two. It stages an existing app in a private host cache and replaces that copy after a successful build. Build output is in `Build/.harness/build.log`, the Viewer log is `Build/.harness/Player.log`, and reports and screenshots go under `Build/.harness/out`.
 
 **Viewer shutdown**
 The Viewer stops the Home map and place preview, cancels place lookups, unlinks Liftoff and disposes Cesium tilesets before stopping the research cache proxy. It then releases the environment resources. `ViewerDiagnostics shutdown phase=` lines record the order and any phase errors. The map picker stops logging when shutdown begins.

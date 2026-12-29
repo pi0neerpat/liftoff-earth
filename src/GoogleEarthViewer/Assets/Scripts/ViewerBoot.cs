@@ -42,11 +42,22 @@ namespace LiftoffPassthru
             host.AddComponent<VersionOverlay>();
             host.AddComponent<StatsOverlay>();
             if (FlightCamera.ViewerDiagnostics) host.AddComponent<ViewerRuntimeDiagnostics>();
-            if (!Object.FindObjectOfType<EnvironmentController>()) host.AddComponent<EnvironmentController>();
+            var sun = GameObject.Find("Sun")?.GetComponent<Light>();
+            if (!sun || sun.type != LightType.Directional)
+            {
+                sun = new GameObject("Sun").AddComponent<Light>();
+                sun.type = LightType.Directional;
+                sun.transform.SetParent(host.transform, false);
+            }
+            sun.cullingMask &= ~(1 << HomeMenu.GlobeLayer);
+            var environment = Object.FindObjectOfType<EnvironmentController>();
+            if (!environment) environment = host.AddComponent<EnvironmentController>();
+            environment.SetWorldSun(sun);
             host.AddComponent<WorldTiles>();
             // Google tiles stream in over the network: Liftoff must wait for ground before launch (contract, ground gate).
             Link.Instance.GroundGate = true;
             host.AddComponent<WorldStream>();
+            host.AddComponent<MapBoundary>();
             host.AddComponent<PlaceController>();
             if (!Object.FindObjectOfType<RaceController>()) host.AddComponent<RaceController>();
             host.AddComponent<HomeMenu>();
@@ -55,13 +66,6 @@ namespace LiftoffPassthru
             UiTourRunner.TryAttach(host);
             Debug.Log($"Liftoff viewer version: {ViewerVersion.Current}");
             Debug.Log(haveKey ? "Google Maps key found (value never logged)" : "No Google Maps key found");
-            if (!Object.FindObjectOfType<Light>())
-            {
-                var sun = new GameObject("Sun").AddComponent<Light>();
-                sun.type = LightType.Directional;
-                sun.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
-                sun.shadows = LightShadows.None;
-            }
             Debug.Log($"Liftoff viewer: {ViewerSettings.Label(ViewerSettings.LinkKeys)} link, {ViewerSettings.Label(ViewerSettings.GogglesKeys)} goggles, {ViewerSettings.Label(ViewerSettings.ResetKeys)} reset, {ViewerSettings.Label(ViewerSettings.UnlinkKeys)} unlink");
         }
 

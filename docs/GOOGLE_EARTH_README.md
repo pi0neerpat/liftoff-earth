@@ -58,9 +58,11 @@ On Windows laptops with two graphics chips, open Windows **Settings, System, Dis
 5. Raise the throttle on your radio. The drone launches. Fly with your radio as usual. Liftoff reads it even while the viewer is in front.
 6. Press **Esc** in Flight to open the pause drawer on the left. The Viewer holds the drone in Liftoff and freezes the camera and drone proxy. Choose **Resume** or press **Esc** to resume and restore the previous goggles state. **Reset Drone** returns to the launch spot and resumes. **Home** unlinks Liftoff and opens Home. In the race builder, **Esc** cancels an active rename or returns to the pause drawer. On Home, **Esc** closes the active picker or confirmation. Use **Quit** at the upper-right corner to close the Viewer.
 
+On Earth, you can fly in a **3 km × 3 km square** centered on the initial launch area. A grid fades in within 300 m of an edge, and the HUD warns you within 120 m. The drone can hit the boundary. If you end up outside, fly back in or press **R** to reset. Click-to-teleport works only at least 15 m inside the boundary. These limits don’t apply on the Moon.
+
 For map quality, open **Flight → Display & Performance**. **Detail Level** and **Native SSE (HiDPI)** control tile detail independently of Graphics. Flight also contains the FPS counter, performance overlay, propeller visibility and race controls.
 
-On Earth, open **Environment → Graphics** and drag **Visual Quality** to adjust terrain effects and camera post-processing together. **Graphics Debug** lets you switch individual effects on or off and adjust exposure, sharpness, contrast and saturation. **Classic** turns enhancements off and keeps your adjustments. **Enhanced** enables all effects at 100%. **Reset** also restores the four adjustments to their defaults.
+The Viewer uses Unity’s Universal Render Pipeline (URP) 14.0.12. On Earth, open **Environment → Graphics** and drag **Visual Quality** to adjust terrain effects and camera post-processing together. **Graphics Debug** lets you switch individual effects on or off and adjust exposure, sharpness, contrast and saturation. **Classic** turns enhancements off and keeps your adjustments. **Enhanced** enables all effects at 100%. Both presets use the same render pipeline. **Reset** also restores the four adjustments to their defaults.
 
 **Environment** also contains time of day, sky, distance fog and the night headlight. Earth skies render a procedural curved cloud layer. Clear clouds sit around 1.3–2.05 km above local ground, Overcast clouds around 0.95–1.75 km, and other presets use their own height and coverage. Moon flights have no cloud layer. The Viewer follows Liftoff's camera in world space when the pilot uses an external view and preserves local camera articulation in FPV. A colored contrail follows the drone, pauses with Flight and clears on reset, unlink, teleport or place change. The shortcut reference sits in the lower-right corner while paused. In Flight, the lower-center HUD shows the map loading bar and a single status line as needed, with two stick indicators at the bottom when the goggles are on. The bar advances without dropping and hides for the rest of the load once it reaches 95% or the Viewer records completion. A new load starts the bar again. Speed and altitude sit in a spaced column inset from the right edge. The compact **Perf Overlay** appears near the top in Flight and below the timer and notices during a race. It hides while the race manager or builder is open.
 
@@ -71,6 +73,7 @@ Open **Race Builder** from the **Flight** tab to manage the saved races for the 
 | Esc | Open the pause menu or resume |
 | L / Insert | Link manually at the current place |
 | G / Home key | Toggle goggles manually |
+| Left click at the cyan arrow | Set a new launch spot and relink. The goggles hold their last view for up to 1 second, then switch to the pilot spot if the drone is still waiting to spawn. |
 | R / PageUp | Drone back to the launch spot |
 | U / End | Unlink manually |
 | ↑ / ↓ | Raise or lower the goggles' camera angle offset by 5°, from −45° to +60° |

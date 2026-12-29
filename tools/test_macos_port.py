@@ -267,7 +267,7 @@ class MacPortScripts(unittest.TestCase):
         for setting in ("QualitySettings.vSyncCount = refreshHz >= 110.0 ? 2 : 1;", "Application.targetFrameRate = 60",
                         "QualitySettings.antiAliasing = 0", "QualitySettings.shadows = ShadowQuality.Disable",
                         "QualitySettings.pixelLightCount = 1", "QualitySettings.realtimeReflectionProbes = false",
-                        "sun.shadows = LightShadows.None"):
+                        "environment.SetWorldSun(sun);"):
             self.assertIn(setting, boot)
         self.assertNotIn("QualitySettings.shadowDistance", boot)
         self.assertIn("PlayerSettings.runInBackground = true", build)
@@ -1259,8 +1259,8 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("index != finish && (IsBuilderActive || !GateAt(index).isPortal)", race)
         track = race.split("private void BuildTrackMesh(", 1)[1].split("\n        }", 1)[0]
         flight, builder = track.split("if (IsRacing)", 1)[1].split("else", 1)
-        self.assertIn("width = active ? 0.055f : 0.03f;", flight)
-        self.assertIn("0.32f) : new Color(0.36f, 0.8f, 1f, 0.14f)", flight)
+        self.assertIn("width = active ? 0.0715f : 0.039f;", flight)
+        self.assertIn("0.416f) : new Color(0.36f, 0.8f, 1f, 0.182f)", flight)
         self.assertIn("width = portal ? 0.08f : selected ? 0.22f : 0.13f;", builder)
         self.assertRegex(track, r"if \(IsBuilderActive && !portal && step % 6 == 3\)\s+\{\s+Vector3 tail")
         self.assertEqual(track.count("AddTrackRibbon(vertices, indices, colors, previous, current,"), 2)
@@ -1317,6 +1317,16 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("if (!cameras.Contains(camera)) cameras.Add(camera);", register)
         unregister = tiles.split("void UnregisterExtraCamera(Camera camera)", 1)[1].split("\n        }", 1)[0]
         self.assertIn("_groundCameraManager.additionalCameras.Remove(camera);", unregister)
+
+    def test_portal_camera_keeps_unscaled_offset(self):
+        race = (self.scripts / "RaceController.cs").read_text()
+        transform = race.split("void PortalTransform(", 1)[1].split("\n        }", 1)[0]
+        self.assertRegex(transform, r"Vector3 offset = inverse \* \(point - entry.position\);\s+if \(crossing\)")
+        self.assertIn("Portal camera view remains unscaled", race)
+        self.assertNotIn("The eye is on the exit plane", race)
+        self.assertIn("FlightCamera.ConfigureBaseCamera(portal);", race)
+        self.assertIn("The portal camera keeps its unscaled offset.", (REPO / "docs/GLOSSARY.md").read_text())
+        self.assertNotIn("see out from the center of the next gate", (REPO / "docs/GOOGLE_EARTH_README.md").read_text())
 
     def test_wave2_portals_preserve_crossing_direction_and_race_order(self):
         race = (self.scripts / "RaceController.cs").read_text()
@@ -1520,6 +1530,90 @@ class SourceChecks(unittest.TestCase):
                         self.assertLess(math.dist(returned[0], add(exit_pos, (1.5*sign, -1, -2))), 1e-4)
                         self.assertLess(math.dist(returned[2], (12*sign, -1, -2)), 1e-4)
 
+    def test_map_boundary_geometry_and_visibility(self):
+        boundary = (self.scripts / "MapBoundary.cs").read_text()
+        self.assertIn("host.AddComponent<MapBoundary>();", (self.scripts / "ViewerBoot.cs").read_text())
+        for name, value in dict(HalfExtent=1500, WarnDistance=120, ShowDistance=300, TeleportMargin=15,
+                                WallThickness=10, WallHeight=400, WallSpan=240, WallQuantize=60).items():
+            self.assertIn(f"const float {name} = {value}f;", boundary)
+        self.assertIn("IsActive => WorldTiles.Instance != null && !WorldTiles.Instance.IsMoon;", boundary)
+        self.assertIn("IsInside(Vector3 pos, float margin = 0f)", boundary)
+        self.assertIn("DistanceToEdge(Vector3 pos)", boundary)
+        self.assertIn("HalfExtent - Mathf.Max(Mathf.Abs(pos.x), Mathf.Abs(pos.z))", boundary)
+        clamp = boundary.split("ClampInside(Vector3 pos, float margin = 0f)", 1)[1].split("\n        }", 1)[0]
+        for axis in "xz":
+            self.assertIn(f"Mathf.Abs(pos.{axis}) <= HalfExtent - margin", boundary)
+            self.assertIn(f"Mathf.Clamp(pos.{axis}, -limit, limit)", clamp)
+        self.assertNotIn("pos.y =", clamp)
+        self.assertIn("Vector3.right, Vector3.left, Vector3.forward, Vector3.back", boundary)
+        self.assertIn('Shader.Find("Liftoff/VertexColorTransparent")', boundary)
+        self.assertIn("MeshTopology.Lines", boundary)
+        self.assertNotIn("Collider", boundary)
+        update = boundary.split("void LateUpdate()", 1)[1].split("\n        }", 1)[0]
+        for token in ("IsActive && !HomeMenu.Open ? Camera.main : null", "distance < ShowDistance",
+                      "tangent = Vector3.Cross(Vector3.up, normal)",
+                      "across = Mathf.Abs(HalfExtent - Vector3.Dot(pos, normal))",
+                      "outsideAlong = Mathf.Max(0f, Mathf.Abs(Vector3.Dot(pos, tangent)) - HalfExtent)",
+                      "distance = Mathf.Sqrt(across * across + outsideAlong * outsideAlong)",
+                      "wall.Fill.enabled = wall.Grid.enabled = visible", "1f - distance / ShowDistance", '"_BaseColor"'):
+            self.assertIn(token, update)
+        cleanup = boundary.split("void OnDestroy()", 1)[1]
+        for resource in ("wall.Fill.gameObject", "wall.Material", "_fillMesh", "_gridMesh"):
+            self.assertIn(f"Destroy({resource})", cleanup)
+
+    def test_map_boundary_matches_square_origin_bounds(self):
+        excluder = (self.scripts / "DistanceTileExcluder.cs").read_text()
+        self.assertIn("new Vector3(MapBoundary.HalfExtent * 2f, 40000f, MapBoundary.HalfExtent * 2f)", excluder)
+        self.assertIn("_keepOrigin = IsFullRange && Mathf.Abs(focusX) <= MapBoundary.HalfExtent && "
+                      "Mathf.Abs(focusZ) <= MapBoundary.HalfExtent;", " ".join(excluder.split()))
+
+    def test_map_boundary_boxes_use_actual_pose_and_share_object_parts(self):
+        stream = (self.scripts / "WorldStream.cs").read_text()
+        self.assertIn("BoundaryWallIdBase = int.MinValue + 1;", stream)
+        self.assertIn("StreamedObjectCount => _listedPrimitives.Count", stream)
+        reset = stream.split("void ResetObjectFrame()", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("_boundaryList.Clear();", reset)
+        prepare = stream.split("void PrepareObjects(", 1)[1].split("\n        }", 1)[0]
+        walls = prepare.split("if (!Withhold && MapBoundary.IsActive)", 1)[1].split("\n            }", 1)[0]
+        self.assertNotIn("_center", walls)
+        self.assertNotIn("SamplePose(", walls)
+        for token in ("link.Spawned && link.Latest != null ? link.Latest.Pos : link.PadV",
+                      "MapBoundary.HalfExtent - Vector3.Dot(pos, normal)", "distance < 0f || distance > ObjectRadius",
+                      "MapBoundary.HalfExtent + MapBoundary.WallThickness * 0.5f", "Snap(pos.y)",
+                      "Snap(Vector3.Dot(pos, tangent))", "_boundaryList.Add((BoundaryWallIdBase +"):
+            self.assertIn(token, walls)
+        self.assertIn("Mathf.Round(value / MapBoundary.WallQuantize) * MapBoundary.WallQuantize", stream)
+        batch = stream.split("void ProcessObjectBatch()", 1)[1].split("\n        }", 1)[0]
+        guard = "if (item.Id >= BoundaryWallIdBase && item.Id < BoundaryWallIdBase + MapBoundary.Normals.Length) continue;"
+        self.assertLess(batch.index(guard), batch.index("_objectList.Add(item);"))
+        self.assertIn("totalCount = _objectList.Count + _boundaryList.Count", stream)
+        self.assertIn("Ceiling(totalCount / (double)perPart)", stream)
+        send = stream.split("void SendObjectPart(", 1)[1].split("\n        }", 1)[0]
+        for token in ("Wire.ObjectPartCapacity", "Mathf.Min(_objectList.Count + _boundaryList.Count, from + perPart)",
+                      "_boundaryList[k - _objectList.Count]", "Wire.ShapeBox", "Wire.CatOther", "w.Write((byte)0)",
+                      "w.WriteD(wall.Position); w.Write(Quaternion.identity); w.Write(Vector3.one);",
+                      "w.Write(Vector3.zero); w.Write(wall.Size); w.Write(0u);", "foreach (var item in _objectList)",
+                      "item.MeshKey != 0"):
+            self.assertIn(token, send)
+
+    def test_map_boundary_status_and_fresh_or_cached_teleport_targets(self):
+        camera = (self.scripts / "FlightCamera.cs").read_text()
+        gui = camera.split("void OnGUI()", 1)[1].split("\n        }", 1)[0]
+        self.assertLess(gui.index("ws.BelowTerrain"), gui.index("HoldLine(link, ws)"))
+        self.assertLess(gui.index("HoldLine(link, ws)"), gui.index("if (topStatus.Length == 0 && MapBoundary.IsActive)"))
+        self.assertLess(gui.index("MapBoundary.WarnDistance"), gui.index("_actionNoticeUntil"))
+        for token in ("link.SamplePose(", "link.LinkRequested ? link.PadV", "_cam.transform.position",
+                      "!MapBoundary.IsInside(pos)", "MapBoundary.DistanceToEdge(pos) <= MapBoundary.WarnDistance",
+                      "Outside map boundary — fly back inside or press R to reset",
+                      "Map boundary — stay inside for best performance"):
+            self.assertIn(token, gui)
+        pointer = camera.split("void UpdateFlightPointer(", 1)[1].split("DrawTeleportPointer(now);", 1)[0]
+        fresh, cached = pointer.split("_teleportHitPoint = hit.Point;", 1)
+        for block, point in ((fresh, "hit.Point"), (cached, "_teleportHitPoint")):
+            guard = f"MapBoundary.IsActive && !MapBoundary.IsInside({point}, MapBoundary.TeleportMargin)"
+            clear = r"_hasTeleportTarget = false;\s*" if point == "hit.Point" else ""
+            self.assertRegex(block.split(guard, 1)[1], r"^\)*\s*\{\s*" + clear + r"HideTeleportPointer\(\);\s*return;")
+
     def test_wave2_flight_pointer_updates_the_liftoff_launch_spot(self):
         camera = (self.scripts / "FlightCamera.cs").read_text()
         place = (self.scripts / "PlaceController.cs").read_text()
@@ -1527,6 +1621,9 @@ class SourceChecks(unittest.TestCase):
         bridge = (REPO / "src/LiftoffPassthru/LiftoffSide/Bridge.cs").read_text()
         self.assertRegex(camera, r"if \(now >= _cursorHideAt\)\s+\{\s+Cursor\.visible = false;")
         self.assertIn("RaceHud.PointerInRaceHud(mousePos)", camera)
+        self.assertIn('AddTeleportMesh("Arrow",', camera)
+        self.assertIn('AddTeleportMesh("Ground ring",', camera)
+        self.assertNotIn('new guicontent("teleport")', camera.lower())
         self.assertIn("SetCustomStartSpot(targetPad, yaw);", camera)
         late = camera.split("private void LateUpdate()", 1)[1].split("\n        }", 1)[0]
         self.assertLess(late.rindex("_cam.transform.SetPositionAndRotation"), late.index("UpdateFlightPointer(IsInFlightMode(race));"))
@@ -1545,6 +1642,77 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("ApplySetPad();", bridge)
         self.assertIn('_settings.Str("SetPad", "")', bridge)
         self.assertRegex(bridge, r"_padV = padV;\s+_padYaw = yaw;\s+SpawnOnPad\(\);")
+
+    def test_launch_spot_relink_only_renders_spawned_poses(self):
+        camera = (self.scripts / "FlightCamera.cs").read_text()
+        link = (self.scripts / "Link.cs").read_text()
+        receive = link.split("private void ReadPose(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("_linkRequestedAt = Wire.Now();", link)
+        self.assertLess(receive.index("time < _linkRequestedAt"), receive.index("Latest = s;"))
+        request = link.split("internal void DoLink(", 1)[1].split("\n        }", 1)[0]
+        unlink = link.split("internal void DoUnlink(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("_awaitingRelinkSpawn = LinkRequested;", request.split("LinkRequested = true;")[0])
+        self.assertLess(request.index("_requirePadMatch = LinkRequested && !Spawned;"), request.index("Latest = null;"))
+        self.assertIn("_awaitingRelinkSpawn = _requirePadMatch = false;", unlink)
+        gate = receive.index("if (_awaitingRelinkSpawn && (s.Flags & Wire.FlagLinked) != 0)")
+        self.assertLess(receive.index("time < _linkRequestedAt"), gate)
+        self.assertLess(gate, receive.index("_snaps[index] = s;"))
+        self.assertIn("bool nearPad = (s.Pos - PadV).sqrMagnitude <= 2f * 2f;", receive)
+        self.assertIn("if (spawned && !nearPad) return;", receive)
+        self.assertIn("if (spawned || !_requirePadMatch) _awaitingRelinkSpawn = false;", receive)
+        self.assertIn("(s.Flags ^ Latest.Flags) & (Wire.FlagPortalPhase | Wire.FlagSpawned)", receive)
+        self.assertIn("link && link.Spawned && link.SampleRenderPose(out pose)", camera)
+        self.assertIn("if (GogglesOn && sampled && ViewerSettings.ShowOsd", camera)
+        self.assertRegex(camera, r"if \(!link.Spawned\)\s+\{\s+if \(_lostSince < 0f\)[^\n]+\s+"
+                                 r"if \(Time.unscaledTime - _lostSince > 1f\)\s+\{[^}]*GogglesOff\(\);")
+
+        update = camera.split("private void Update()", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("if (HomeMenu.Paused) { _lostSince = -1f; return; }", update)
+        self.assertLess(update.index("if (HomeMenu.Open || !UseFpvCamera) return;"), update.index("if (!link.Spawned)"))
+        timeout = update.split("Time.unscaledTime - _lostSince > 1f", 1)[1].split("return;", 1)[0]
+        self.assertIn("_pausedWithGoggles = false;", timeout)
+        self.assertNotIn("AutoGogglesPending = false;", timeout)
+        self.assertLess(update.index("if (!GogglesOn) return;"), update.index("link.SendGoggles(true)"))
+        self.assertIn("if (link.Spawned) AutoGogglesPending = false;", update)
+
+        # A linked, unspawned Pose acknowledges a single relink. During overlapping
+        # requests it could belong to the earlier launch spot.
+        def accepted(requested, previously_spawned, poses):
+            waiting = requested
+            strict = requested and not previously_spawned
+            for linked, distance in poses:
+                if waiting and linked:
+                    if distance is not None and not distance <= 2:
+                        continue
+                    if distance is not None or not strict:
+                        waiting = False
+                if linked and distance is not None:
+                    yield distance
+
+        far, ready, waiting = (True, 80), (True, 1.5), (True, None)
+        self.assertEqual([80], list(accepted(False, False, [far])))
+        self.assertEqual([1.5, 80], list(accepted(True, True, [far, (False, None), far, ready, far])))
+        self.assertEqual([80], list(accepted(True, True, [waiting, far])))
+        self.assertEqual([.55], list(accepted(True, False, [far, waiting, far, (True, .55)])))
+
+        def frames(events):
+            goggles, retained, pending, lost = True, False, True, None
+            for now, paused, spawned in events:
+                if paused:
+                    retained, goggles, lost = goggles or retained, False, None
+                elif spawned and pending:
+                    goggles, retained, pending, lost = True, False, False, None
+                elif not spawned and (goggles or retained):
+                    if lost is None:
+                        lost = now
+                    if now - lost > 1:
+                        goggles = retained = False
+                yield goggles or retained, pending
+
+        events = [(0, False, False), (.8, True, False), (9, False, False),
+                  (9.9, False, False), (10.1, False, False), (11, False, True)]
+        self.assertEqual([(True, True)] * 4 + [(False, True), (True, False)], list(frames(events)))
+        self.assertEqual([(True, False)], list(frames([(0, False, True)])))
 
     def test_wave2_clicking_a_home_globe_pin_opens_its_place(self):
         home = (self.scripts / "HomeMenu.cs").read_text()
@@ -1570,15 +1738,58 @@ class SourceChecks(unittest.TestCase):
             self.assertIn(token, bridge)
         self.assertIn("Version = 2;", (liftoff.parent / "Shared/Wire.cs").read_text())
 
-    def test_wave1_environment_shaders_and_controller(self):
+    custom_shaders = ("CesiumMatteTerrain", "FpvSky", "PortalWindow", "AtmosphereRim",
+                      "FlightPostProcess", "VertexColorTransparent", "SimpleLit")
+
+    def test_urp_packages_and_quality_settings(self):
+        project = self.assets.parent
+        manifest = json.loads((project / "Packages/manifest.json").read_text())
+        self.assertEqual(manifest["dependencies"]["com.unity.render-pipelines.universal"], "14.0.12")
+        self.assertEqual(manifest["dependencies"]["com.cesium.unity"], "1.26.0")
+        self.assertIn({"name": "Cesium", "url": "https://unity.pkg.cesium.com", "scopes": ["com.cesium.unity"]},
+                      manifest["scopedRegistries"])
+        settings = project / "ProjectSettings"
+        quality = (settings / "QualitySettings.asset").read_text()
+        tiers = re.split(r"^  - serializedVersion:", quality, flags=re.M)[1:]
+        self.assertEqual(len(tiers), 6)
+        for tier in tiers:
+            self.assertRegex(tier, r"(?m)^    antiAliasing: 0$")
+            self.assertRegex(tier, r"(?m)^    customRenderPipeline: \{fileID: 0\}$")
+        self.assertRegex((settings / "ProjectSettings.asset").read_text(), r"(?m)^  m_ActiveColorSpace: 0$")
+
+    def test_urp_build_assets_and_required_shaders(self):
         build = (self.assets / "Editor/BuildViewer.cs").read_text()
-        bundled = re.search(r"foreach \(var name in new\[\] \{([^}]+)\}\) EnsureShaderIncluded\(name\);", build)
-        self.assertIsNotNone(bundled)
-        self.assertNotIn("CloudPuff", bundled.group(1))
-        shaders = []
-        for name in ("CesiumMatteTerrain", "FpvSky"):
-            shaders.append((self.assets / "Shaders" / (name + ".shader")).read_text())
-            self.assertIn(f'"Liftoff/{name}"', bundled.group(1))
+        array = re.search(r"\bRequiredShaders\s*=\s*\{([^}]*)\}\s*;", build)
+        self.assertIsNotNone(array)
+        required = re.findall(r'"([^"]+)"', array.group(1))
+        self.assertNotIn("Universal Render Pipeline/Lit", required)
+        self.assertCountEqual(required,
+                              [f"Liftoff/{name}" for name in self.custom_shaders] +
+                              ["Universal Render Pipeline/Unlit", "Sprites/Default"])
+        for token in ("CreateInstance<UniversalRendererData>()", "ConfigureRenderer(rendererData);",
+                      "CreateInstance<FlightPostProcessFeature>()", "AssetDatabase.AddObjectToAsset(feature, rendererData)",
+                      "feature.SetActive(true)", "UniversalRenderPipelineAsset.Create(rendererData)",
+                      "renderers.GetArrayElementAtIndex(0).objectReferenceValue = rendererData;",
+                      "GraphicsSettings.defaultRenderPipeline = urpAsset;", 'RequiredProperty(so, "m_AlwaysIncludedShaders")',
+                      "objectReferenceValue = shader;"):
+            self.assertIn(token, build)
+        validate, prepare = build.split("private static bool ValidateBuildReady(", 1)[1].split("private static bool PrepareBuild()", 1)
+        for token in ("valid = false;", "if (!urpAsset || GraphicsSettings.defaultRenderPipeline != urpAsset) Fail(",
+                      "objectReferenceValue != rendererData", "if (!rendererData) Fail(",
+                      "entry is FlightPostProcessFeature", "if (!feature.isActive) Fail(", "if (count != 1) Fail(",
+                      "return valid;"):
+            self.assertIn(token, validate)
+        self.assertRegex(validate, r"foreach \(var name in RequiredShaders\)\s+if \(!Shader.Find\(name\)\) Fail\(")
+        self.assertIn("EnsureUrpPipelineAssets(out var urpAsset, out var rendererData);", prepare)
+        self.assertIn('RemoveShaderIncluded("Universal Render Pipeline/Lit");', prepare)
+        self.assertIn("foreach (var name in RequiredShaders) EnsureShaderIncluded(name);", prepare)
+        self.assertIn("return ValidateBuildReady(urpAsset, rendererData);", prepare)
+        for method in ("Build", "BuildMac"):
+            body = prepare.split(f"private static bool {method}()", 1)[1].split("\n        }", 1)[0]
+            self.assertLess(body.index("if (!PrepareBuild()) return false;"), body.index("BuildPipeline.BuildPlayer("))
+
+    def test_environment_shader_uniforms(self):
+        shaders = [(self.assets / "Shaders" / f"{name}.shader").read_text() for name in ("CesiumMatteTerrain", "FpvSky")]
         environment = (self.scripts / "EnvironmentController.cs").read_text()
         uniforms = re.findall(r'Shader\.PropertyToID\("([^"]+)"\)', environment)
         self.assertTrue(uniforms)
@@ -1586,20 +1797,67 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual(set(), set(uniforms) - shader_tokens)
         self.assertIn("RenderSettings.reflectionIntensity = 0f;", (self.scripts / "ViewerBoot.cs").read_text())
 
-    def test_shaders_avoid_metal_hlsl_reserved_identifiers(self):
+    def test_urp_shaders_and_metal_identifiers(self):
         reserved = r"point|sample|line|triangle|input|output|matrix|pixel|vertex|fragment"
-        shaders = sorted((self.assets / "Shaders").glob("*.shader"))
-        self.assertTrue(shaders)
-        for shader in shaders:
-            programs = re.findall(r"\b(?:CGPROGRAM|HLSLPROGRAM)\b(.*?)\b(?:ENDCG|ENDHLSL)\b",
-                                  shader.read_text(), re.S)
-            self.assertTrue(programs, shader.name)
-            for program in programs:
-                program = re.sub(r"/\*.*?\*/|//[^\n]*|^\s*#[^\n]*", "", program, flags=re.S | re.M)
-                # Shader stages and legacy vertex struct fields are outside this variable/parameter check.
-                program = re.sub(r"\bstruct\s+\w+\s*\{[^{}]*\}\s*;", "", program)
-                self.assertNotRegex(program, rf"(?:\b\w+(?:\s*<[^>]+>)?\s+|,\s*)(?:{reserved})\s*(?=[,;:=)\[])",
-                                    shader.name)
+        for name in self.custom_shaders:
+            with self.subTest(shader=name):
+                shader = (self.assets / "Shaders" / f"{name}.shader").read_text()
+                self.assertIn(f'Shader "Liftoff/{name}"', shader)
+                self.assertRegex(shader, r'"RenderPipeline"\s*=\s*"UniversalPipeline"')
+                self.assertNotRegex(shader, r"\b(?:CGPROGRAM|UnityCG\.cginc|UnityObjectToClipPos|tex2D\s*\()")
+                if name == "CesiumMatteTerrain":
+                    for mode in ("UniversalForward", "DepthOnly"):
+                        self.assertRegex(shader, rf'"LightMode"\s*=\s*"{mode}"')
+                    self.assertIn("_EnvTerrainEnhance", shader)
+                if name == "SimpleLit":
+                    self.assertNotRegex(shader, r"(?m)^\s*#\s*pragma\s+(?:shader_feature|multi_compile)")
+                    self.assertRegex(shader, r'"LightMode"\s*=\s*"UniversalForward"')
+                    self.assertIn("Blend [_SrcBlend] [_DstBlend]", shader)
+                # Include shared declarations and struct fields, excluding strings, comments and stage pragmas.
+                code = re.sub(r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*', " ", shader, flags=re.S)
+                code = re.sub(r"^\s*#.*$", "", code.replace("\\\n", " "), flags=re.M)
+                self.assertRegex(code, r"(?s)\bHLSLPROGRAM\b.*?\bENDHLSL\b")
+                for program in re.findall(r"\bHLSL(?:PROGRAM|INCLUDE)\b(.*?)\bENDHLSL\b", code, re.S):
+                    self.assertNotRegex(program, rf"(?:\b\w+(?:\s*<[^>]+>)?\s+|,\s*)(?:{reserved})\s*(?=[,;:=)\[])")
+
+    def test_urp_base_cameras_and_portal_materials(self):
+        camera = (self.scripts / "FlightCamera.cs").read_text()
+        base = camera.split("static void ConfigureBaseCamera(Camera camera)", 1)[1].split("\n        }", 1)[0]
+        for token in ("camera.allowMSAA = false;", "data.renderType = CameraRenderType.Base;",
+                      "data.renderPostProcessing = false;", "data.antialiasing = AntialiasingMode.None;",
+                      "data.renderShadows = false;"):
+            self.assertIn(token, base)
+        self.assertIn('Shader.Find("Universal Render Pipeline/Unlit")', camera)
+        self.assertIn("FlightCamera.ConfigureBaseCamera(camera);", (self.scripts / "PlaceThumbnailStore.cs").read_text())
+        race = (self.scripts / "RaceController.cs").read_text()
+        self.assertIn("OnDisable() => ReleasePortalViews();", race)
+        self.assertLess(race.index("portal.CopyFrom(viewer);"), race.index("FlightCamera.ConfigureBaseCamera(portal);"))
+        for shader in ("Liftoff/PortalWindow", "Liftoff/VertexColorTransparent", "Universal Render Pipeline/Unlit"):
+            self.assertIn(f'Shader.Find("{shader}")', race)
+        self.assertNotRegex(race, r'"(?:Standard|Unlit/Color)"')
+
+    def test_urp_world_and_home_lighting(self):
+        boot = (self.scripts / "ViewerBoot.cs").read_text()
+        for token in ('GameObject.Find("Sun")?.GetComponent<Light>()', 'new GameObject("Sun").AddComponent<Light>()',
+                      "sun.cullingMask &= ~(1 << HomeMenu.GlobeLayer);", "environment.SetWorldSun(sun);"):
+            self.assertIn(token, boot)
+        env = (self.scripts / "EnvironmentController.cs").read_text()
+        for token in ("SetWorldSun(Light sun) => _sun = sun;", "_sun.shadows = LightShadows.None;",
+                      "void SuppressWorldSun(bool suppress)", "if (suppress) _sunWasEnabled = _sun.enabled;",
+                      "_sun.enabled = !suppress && _sunWasEnabled;"):
+            self.assertIn(token, env)
+        self.assertIn("SuppressWorldSun(false);", env.split("void Shutdown()", 1)[1].split("\n        }", 1)[0])
+        home = (self.scripts / "HomeMenu.cs").read_text()
+        self.assertIn("const int GlobeLayer = 30;", home)
+        self.assertIn('new GameObject("HomeSun")', home)
+        for method, enabled in (("BeginGlobe", "true"), ("EndGlobe", "false")):
+            body = home.split(f"void {method}()", 1)[1].split("\n        }", 1)[0]
+            self.assertIn(f"SuppressWorldSun({enabled});", body)
+            self.assertIn(f"_homeSun.enabled = {enabled};", body)
+        self.assertIn("FlightCamera.ConfigureBaseCamera(_globeCamera);", home)
+        self.assertNotIn("Universal Render Pipeline/Lit", home)
+        for shader in ("Liftoff/SimpleLit", "Universal Render Pipeline/Unlit", "Liftoff/AtmosphereRim"):
+            self.assertIn(f'Shader.Find("{shader}")', home)
 
     def test_spawn_camera_trail_cloud_and_thumbnail_contracts(self):
         bridge = (REPO / "src/LiftoffPassthru/LiftoffSide/Bridge.cs").read_text()
@@ -1626,7 +1884,7 @@ class SourceChecks(unittest.TestCase):
         for token in ("ExternalCamera", "if (a.ExternalCamera && b.ExternalCamera)", "sampled.CamPos = Vector3.LerpUnclamped", "sampled.CamRot = Normalize(Quaternion.Slerp"):
             self.assertIn(token, link)
         self.assertIn("_cam.allowHDR = false;", camera)
-        self.assertIn("_cam.allowMSAA = false;", camera)
+        self.assertIn("ConfigureBaseCamera(_cam);", camera)
         self.assertIn("IsExternalLiftoffCamera = pose.ExternalCamera", camera)
         self.assertIn("_lastFpvCamPos = pose.ExternalCamera ? pose.CamPos : pose.Pos + pose.Rot * pose.CamPos", camera)
         self.assertIn("IsExternalLiftoffCamera", proxy)
@@ -1636,7 +1894,8 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("PlayerPalette[(playerIndex % PlayerPalette.Length + PlayerPalette.Length) % PlayerPalette.Length]", trail)
         self.assertIn("new Color(1f, 1f, 1f, 1f)", trail)
         self.assertGreaterEqual(trail.count("new Color("), 7)
-        self.assertIn('Shader.Find("Sprites/Default")', trail)
+        self.assertIn('Shader.Find("Liftoff/VertexColorTransparent")', trail)
+        self.assertIn('_material.SetColor("_BaseColor", Color.white)', trail)
         self.assertIn("public int PlayerIndex { get; private set; }", trail)
         self.assertIn("ClearTrail();", link)
         self.assertIn("SetVisible(false)", link)
@@ -2216,7 +2475,7 @@ class SourceChecks(unittest.TestCase):
     def test_locked_performance_guardrails(self):
         boot = (self.scripts / "ViewerBoot.cs").read_text()
         for token in ("QualitySettings.vSyncCount = refreshHz >= 110.0 ? 2 : 1;", "targetFrameRate = 60;", "antiAliasing = 0;",
-                      "ShadowQuality.Disable", "LightShadows.None"):
+                      "ShadowQuality.Disable"):
             self.assertIn(token, boot)
         tiles = (self.scripts / "WorldTiles.cs").read_text()
         self.assertIn("Tileset.createPhysicsMeshes = false;", tiles)
@@ -2807,7 +3066,7 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("float lon = (u - 0.5f) * Mathf.PI * 2f;", home)
         self.assertIn("pin.marker.SetParent(_earth, false);", home)
         self.assertIn("pin.marker.localPosition = LatLonToGlobeLocal(lat, lon);", home)
-        self.assertIn("sun.cullingMask = 1 << GlobeLayer", home)
+        self.assertIn("_homeSun.cullingMask = 1 << GlobeLayer", home)
         tiles_src = (REPO / "src/GoogleEarthViewer/Assets/Scripts/WorldTiles.cs").read_text()
         home_visible = tiles_src[tiles_src.index("internal void SetHomeVisible"):tiles_src.index("private IEnumerator ReleasePlace")]
         self.assertNotIn("suspendUpdate", home_visible)   # pause/failure logic owns it; restoring a stale copy left tiles stuck
@@ -3071,19 +3330,15 @@ class SourceChecks(unittest.TestCase):
         for capture in ("08b_race_manager.png", "08c_race_builder.png",
                         "09_flight_clouds_perf.png", "10_flight_clouds_sky.png"):
             self.assertIn(f'Capture("{capture}")', runner)
-        self.assertRegex(runner, r'yield return CheckCloudFrames\(\);\s+yield return Capture\("10_flight_clouds_sky\.png"\);')
+        self.assertIn('"08b_pause_graphics_debug.png"', runner)
+        for filename in ("09_flight_clouds_perf.png", "10_flight_clouds_sky.png", "10b_overcast_clouds.png"):
+            self.assertRegex(runner, rf'yield return CheckCloudFrames\(\);\s+VerifyMapStillSettled\("{re.escape(filename)}"\);'
+                                     rf'\s+yield return Capture\("{re.escape(filename)}"\);')
         self.assertLess(runner.index("09_flight_clouds_perf.png"), runner.index("10_flight_clouds_sky.png"))
         cloud_setup = runner.split('BeginStep("Flight HUD and clouds", "inspect");', 1)[1].split(
             'Capture("09_flight_clouds_perf.png")', 1)[0]
         self.assertRegex(cloud_setup, r"TourSkyPitchOverride = 10f;\s+yield return WaitForMapFullyLoaded\(90f\);")
         self.assertRegex(runner, r"TourSkyPitchOverride = 27f;\s+yield return WaitForMapFullyLoaded\(15f\);")
-        settle = runner.split("private IEnumerator WaitForMapFullyLoaded(float timeoutSeconds)", 1)[1].split(
-            "private IEnumerator CheckCloudFrames(", 1)[0]
-        for condition in ("world.FirstLocalGroundAt >= world.LoadStartedAt", "active >= 40",
-                          "world.Tileset == null || world.LoadDoneAt >= world.LoadStartedAt || progress >= 99.5f",
-                          "createdLastSecond == 0", "active == previousActive", "now - stableSince >= 1f",
-                          "Require(settled,"):
-            self.assertIn(condition, settle)
         cloud_checks = runner.split("private IEnumerator CheckCloudFrames(", 1)[1].split("private static string ThumbnailFileState", 1)[0]
         self.assertIn("var skybox = RenderSettings.skybox;", cloud_checks)
         self.assertIn('Require(skybox && skybox.HasProperty("_CloudCoverage") && skybox.GetFloat("_CloudCoverage") > 0f,',
@@ -3117,9 +3372,51 @@ class SourceChecks(unittest.TestCase):
         self.assertIn('Capture("10b_overcast_clouds.png")', runner)
         self.assertIn('env.SetSky(EnvironmentController.SkyPreset.Overcast)', runner)
         self.assertRegex(runner, r'SkyPreset\.Overcast\);\s+yield return WaitForMapFullyLoaded\(15f\);\s+'
-                         r'yield return CheckCloudFrames\(\);\s+yield return Capture\("10b_overcast_clouds\.png"\);')
+                         r'yield return CheckCloudFrames\(\);\s+VerifyMapStillSettled\("10b_overcast_clouds\.png"\);')
         self.assertIn('"home.place.0.cache_clear"', runner)
         self.assertNotIn('"home.hotkeys.panel"', runner + home)
+
+    def test_ui_tour_live_map_settlement(self):
+        runner = (self.scripts / "UiTourRunner.cs").read_text()
+        capture = runner.split("IEnumerator Capture(string filename)", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("float deadline = Time.realtimeSinceStartup + 8f;", capture)
+        settle = runner.split("private const float RequiredStableSeconds", 1)[1].split("private IEnumerator CheckCloudFrames(", 1)[0]
+        self.assertIn("RequiredStableSeconds = 2f;", runner)
+        self.assertIn("state = new SettlementState(world, camera, _tileHashes.Count, sig);", settle)
+        self.assertNotRegex(settle, r"99\.5f|LoadDoneAt")
+        geometry, rest = settle.split("private string CheckSettlement(", 1)
+        check, rest = rest.split("private IEnumerator WaitForMapFullyLoaded(", 1)
+        wait, verify = rest.split("private void VerifyMapStillSettled(", 1)
+        for token in ("ulong FnvOffset = 14695981039346656037UL", "(hash ^ (value & 255UL)) * 1099511628211UL",
+                      "value >>= 8", "if (!tile.IsMain || !tile.Active) continue;", "bounds.center", "bounds.size",
+                      "mesh.vertexCount", "mesh.GetIndexCount(0)", "Sig == other.Sig", "link.PortalTeleportPending",
+                      "PortalPending => _portal.pending"):
+            self.assertIn(token, geometry)
+        self.assertRegex(geometry, r"_tileHashes\.Sort\(\);\s+ulong sig = FnvOffset;\s+"
+                                   r"foreach \(ulong hash in _tileHashes\) sig = HashBytes\(sig, hash, 8\);")
+        for condition in ("world.TilesCreatedLastSecond", "!world.Tileset || !world.Tileset.gameObject.activeInHierarchy ||",
+                          "!world.Tileset.enabled || world.Tileset.suspendUpdate) return",
+                          "progress = world.Tileset.ComputeLoadProgress();", "ulong sig = GeometrySignature(world);",
+                          "if (!(world.LoadStartedAt >= 0f && world.FirstLocalGroundAt >= world.LoadStartedAt)) return",
+                          "if (!world.DynamicLoadingFullRange) return",
+                          "if (world.PlaceLoadPending || world.Releasing || world.SnapshotHoldingGround) return",
+                          "if (state.PortalPending) return", "if (!(progress >= 100f)) return",
+                          "if (createdLastSecond != 0) return", "int minActive = world.IsMoon ? 1 : 40;",
+                          "if (state.MainActive < minActive || state.Active < minActive) return"):
+            self.assertIn(condition, check)
+        for token in ("reason = CheckSettlement(", "if (reason != null || !state.Matches(previous)) stableSince = -1f;",
+                      "now - stableSince >= RequiredStableSeconds", "_lastSettledState = state;", "Require(settled,"):
+            self.assertIn(token, wait)
+        self.assertIn("reason = CheckSettlement(", verify)
+        self.assertIn("reason == null && _lastSettledState.HasValue && state.Matches(_lastSettledState.Value)", verify)
+        self.assertIn("Require(false,", verify)
+        for stage in (wait, verify):
+            self.assertIn("sig={6:X16}", stage)
+            self.assertIn("state.Sig", stage)
+        logs = re.findall(r"Debug\.Log\w*\((.*?)\);", settle, re.S)
+        self.assertEqual(len(logs), 2)
+        for log in logs:
+            self.assertNotRegex(log, r"(?i)https?://|url|key|\.name\b|tileName")
 
     def test_ui_tour_syncs_mouse_in_the_controls_clip_scope(self):
         runner = (self.scripts / "UiTourRunner.cs").read_text()
@@ -3478,7 +3775,7 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("w.Write(Now());", wire)
         self.assertIn("s.Time = time;", link)
         self.assertIn("to.Time = from.Time;", link)
-        self.assertIn('Debug.LogWarning("Link to Liftoff lost"); GogglesOff();', camera)
+        self.assertRegex(camera, r'if \(!link.Linked\) Debug.LogWarning\("Link to Liftoff lost"\);\s+GogglesOff\(\);')
 
     def test_camera_mount_hysteresis_and_single_render_snapshot(self):
         bridge = (REPO / "src/LiftoffPassthru/LiftoffSide/Bridge.cs").read_text()
@@ -3658,8 +3955,8 @@ class SourceChecks(unittest.TestCase):
         proxy = (REPO / "src/GoogleEarthViewer/Assets/Scripts/DroneProxy.cs").read_text()
         exporter = (REPO / "src/LiftoffPassthru/LiftoffSide/ModelExport.cs").read_text()
         self.assertIn('mat.EnableKeyword("_ALPHATEST_ON")', proxy)
-        self.assertIn('mat.SetOverrideTag("RenderType", "TransparentCutout")', proxy)
-        self.assertIn('mat.renderQueue = (int)RenderQueue.AlphaTest', proxy)
+        self.assertIn('mat.SetOverrideTag("RenderType", transparent ? "Transparent" : cutout ? "TransparentCutout" : "Opaque")', proxy)
+        self.assertIn('cutout ? RenderQueue.AlphaTest : RenderQueue.Geometry', proxy)
         self.assertIn("m.Blend == 1 && tex && color.a < 0.5f", proxy)
         self.assertIn("UnityEngine.Rendering.ShaderPropertyType.Texture", exporter)
         self.assertIn('block.HasTexture("_ColorMask")', exporter)
@@ -3673,7 +3970,12 @@ class SourceChecks(unittest.TestCase):
         blur = exporter.split("if (propBlur)", 1)[1].split("else if (renderType", 1)[0]
         self.assertIn("mat.Blend = 2;", blur)
         self.assertIn("mat.Color.a = 1f;", blur)
-        self.assertIn('Shader.Find("Sprites/Default")', proxy)
+        self.assertIn('Shader.Find("Liftoff/SimpleLit")', proxy)
+        self.assertNotIn("Universal Render Pipeline/Lit", proxy)
+        self.assertNotIn('"Standard"', proxy)
+        for token in ('mat.SetTexture("_BaseMap",', 'mat.SetColor("_BaseColor", color)',
+                      'mat.SetFloat("_AlphaClip", cutout ? 1f : 0f)', 'mat.SetFloat("_Surface", transparent ? 1f : 0f)'):
+            self.assertIn(token, proxy)
         self.assertIn("Mathf.Clamp01((s.Rpm[k] - 2000f) / 14000f) * 0.75f", proxy)
         self.assertIn("new Color(c.r, c.g, c.b, c.a * a)", proxy)
         self.assertIn('m.shader.name == "Amplify/DroneRecolorableNew"', exporter)
@@ -3983,7 +4285,19 @@ class SourceChecks(unittest.TestCase):
             self.assertLessEqual(panel_x + panel_w, right)
         self.assertIn('"pause.drawer"', home)
 
-    def test_milestone1_terrain_shader_postprocess_and_native_sse(self):
+    def test_urp_flight_post_process_feature(self):
+        feature = (self.scripts / "FlightPostProcessFeature.cs").read_text()
+        for token in ("renderPassEvent = RenderPassEvent.BeforeRenderingPostProcessing",
+                      "cameraType != CameraType.Game", "!FlightPostProcess.Instance.TryPrepare(",
+                      "renderer.EnqueuePass(_pass);", "RTHandle _tempHandle;",
+                      "RenderingUtils.ReAllocateIfNeeded(ref _tempHandle",
+                      "Blitter.BlitCameraTexture(cmd, colorTarget, _tempHandle, _material, 0)",
+                      "Blitter.BlitCameraTexture(cmd, _tempHandle, colorTarget)"):
+            self.assertIn(token, feature)
+        self.assertRegex(feature, r"Dispose\(bool disposing\)\s*\{\s*_pass\?\.Dispose\(\);")
+        self.assertRegex(feature, r"void Dispose\(\)\s*\{\s*_tempHandle\?\.Release\(\);")
+
+    def test_terrain_shader_postprocess_and_native_sse(self):
         terrain = (self.assets / "Shaders/CesiumMatteTerrain.shader").read_text()
         post_shader = (self.assets / "Shaders/FlightPostProcess.shader").read_text()
         post_meta = (self.assets / "Shaders/FlightPostProcess.shader.meta").read_text()
@@ -4009,12 +4323,16 @@ class SourceChecks(unittest.TestCase):
         for token in ("_Sharpness", "_AaStrength", "_PostExposure", "_Contrast", "_Saturation", "_TonemapAmount",
                       "exp2(_PostExposure)", "mappedLuma", "rcpWeight"):
             self.assertIn(token, post_shader)
+            if token.startswith("_"):
+                self.assertIn(f'{token[1:]}Id = Shader.PropertyToID("{token}")', post_cs)
+                self.assertIn(f"_material.SetFloat({token[1:]}Id,", post_cs)
         self.assertIn('"Liftoff/FlightPostProcess"', build)
         guid = re.search(r"^guid: ([0-9a-f]{32})$", post_meta, re.M).group(1)
         self.assertIn(f"guid: {guid}", graphics)
         self.assertIn("AddComponent<FlightPostProcess>()", camera)
-        self.assertIn("OnRenderImage(RenderTexture src, RenderTexture dst)", post_cs)
-        self.assertIn("if (!Enabled || GraphicsQuality <= 0.001f || HomeMenu.Open || !_material || ViewerBoot.IsQuitting)", post_cs)
+        self.assertNotIn("OnRenderImage", post_cs)
+        self.assertIn("bool TryPrepare(Camera cam, out Material mat)", post_cs)
+        self.assertIn("if (!Enabled || GraphicsQuality <= 0.001f || HomeMenu.Open || ViewerBoot.IsQuitting || cam != _cam || !_material)", post_cs)
         self.assertIn("DestroyImmediate(_material);", post_cs)
 
         # Native SSE + persisted color/exposure configuration and Pause UI controls.

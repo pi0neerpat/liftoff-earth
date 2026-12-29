@@ -11,7 +11,8 @@ namespace LiftoffPassthru
     {
         private static readonly float[] StageRadii = { 220f, 650f, 1600f, 3500f };
         private static readonly float[] StageMaxSeconds = { 12f, 5f, 6f };
-        private static readonly Bounds OriginBounds = new Bounds(Vector3.zero, new Vector3(3000f, 40000f, 3000f));
+        private static readonly Bounds OriginBounds = new Bounds(Vector3.zero,
+            new Vector3(MapBoundary.HalfExtent * 2f, 40000f, MapBoundary.HalfExtent * 2f));
 
         private int _stage;
         private bool _keepOrigin;
@@ -43,7 +44,8 @@ namespace LiftoffPassthru
             _focusY = focusY;
             _focusZ = focusZ;
             float r = CurrentRadius;
-            _keepOrigin = IsFullRange && focusX * focusX + focusZ * focusZ <= 1500f * 1500f;
+            _keepOrigin = IsFullRange && Mathf.Abs(focusX) <= MapBoundary.HalfExtent &&
+                          Mathf.Abs(focusZ) <= MapBoundary.HalfExtent;
             if (!float.IsInfinity(r))
                 _allowedBounds = new Bounds(new Vector3(focusX, _focusY, focusZ), new Vector3(r * 2f, 40000f, r * 2f));
         }

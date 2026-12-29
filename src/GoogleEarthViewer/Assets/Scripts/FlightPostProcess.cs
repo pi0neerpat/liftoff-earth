@@ -3,8 +3,7 @@ using UnityEngine;
 namespace LiftoffPassthru
 {
     /// <summary>
-    /// Built-in RP post-processing pass attached to the main flight camera:
-    /// edge-directed FXAA, FidelityFX CAS sharpening, exposure EV, hue-preserving filmic rolloff, and color polish.
+    /// Prepares the flight camera's material for the URP FlightPostProcessFeature.
     /// </summary>
     [DisallowMultipleComponent]
     [RequireComponent(typeof(Camera))]
@@ -24,6 +23,7 @@ namespace LiftoffPassthru
         internal const float DefaultSaturation = 1.04f;
         internal const float DefaultSharpness = 0.22f;
 
+        private Camera _cam;
         private Material _material;
         private bool _configDirty;
         private float _saveConfigAt;
@@ -49,6 +49,7 @@ namespace LiftoffPassthru
             }
 
             Instance = this;
+            _cam = GetComponent<Camera>();
             var shader = Shader.Find("Liftoff/FlightPostProcess");
             if (shader && shader.isSupported)
                 _material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
@@ -160,13 +161,11 @@ namespace LiftoffPassthru
             if (_configDirty && Time.unscaledTime >= _saveConfigAt) FlushConfigSave();
         }
 
-        private void OnRenderImage(RenderTexture src, RenderTexture dst)
+        public bool TryPrepare(Camera cam, out Material mat)
         {
-            if (!Enabled || GraphicsQuality <= 0.001f || HomeMenu.Open || !_material || ViewerBoot.IsQuitting)
-            {
-                Graphics.Blit(src, dst);
-                return;
-            }
+            mat = null;
+            if (!Enabled || GraphicsQuality <= 0.001f || HomeMenu.Open || ViewerBoot.IsQuitting || cam != _cam || !_material)
+                return false;
 
             bool isMoon = WorldTiles.Instance && WorldTiles.Instance.IsMoon;
             float q = GraphicsQuality;
@@ -176,7 +175,8 @@ namespace LiftoffPassthru
             _material.SetFloat(ContrastId, (!isMoon && FilmicEnabled) ? Mathf.Lerp(1f, Contrast, q) : 1f);
             _material.SetFloat(SaturationId, (!isMoon && FilmicEnabled) ? Mathf.Lerp(1f, Saturation, q) : 1f);
             _material.SetFloat(TonemapAmountId, FilmicEnabled ? (isMoon ? 0.5f : TonemapAmount) * q : 0f);
-            Graphics.Blit(src, dst, _material);
+            mat = _material;
+            return true;
         }
 
         private void OnDestroy()

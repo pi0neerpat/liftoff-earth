@@ -592,40 +592,164 @@ namespace LiftoffPassthru
                 "The drone contrail palette must contain at least seven distinct colors.");
         }
 
+        private const float RequiredStableSeconds = 2f;
+        private const ulong FnvOffset = 14695981039346656037UL;
+        private readonly List<ulong> _tileHashes = new List<ulong>();
+        private SettlementState? _lastSettledState;
+
+        private static Vector3Int Millimeters(Vector3 value) => Vector3Int.RoundToInt(value * 1000f);
+
+        private static ulong HashBytes(ulong hash, ulong value, int bytes)
+        {
+            for (int index = 0; index < bytes; index++)
+            {
+                hash = unchecked((hash ^ (value & 255UL)) * 1099511628211UL);
+                value >>= 8;
+            }
+            return hash;
+        }
+
+        private static ulong HashVector(ulong hash, Vector3 value)
+        {
+            Vector3Int mm = Millimeters(value);
+            hash = HashBytes(hash, unchecked((uint)mm.x), 4);
+            hash = HashBytes(hash, unchecked((uint)mm.y), 4);
+            return HashBytes(hash, unchecked((uint)mm.z), 4);
+        }
+
+        private ulong GeometrySignature(WorldTiles world)
+        {
+            _tileHashes.Clear();
+            var tiles = world.TrackedTiles;
+            for (int index = 0; index < tiles.Count; index++)
+            {
+                var tile = tiles[index];
+                if (!tile.IsMain || !tile.Active) continue;
+                Bounds bounds = tile.Renderer.bounds;
+                ulong hash = HashVector(HashVector(FnvOffset, bounds.center), bounds.size);
+                var mesh = tile.MeshFilter.sharedMesh;
+                hash = HashBytes(hash, mesh ? (uint)mesh.vertexCount : 0u, 4);
+                _tileHashes.Add(HashBytes(hash, mesh && mesh.subMeshCount > 0 ? mesh.GetIndexCount(0) : 0u, 4));
+            }
+            _tileHashes.Sort();
+            ulong sig = FnvOffset;
+            foreach (ulong hash in _tileHashes) sig = HashBytes(sig, hash, 8);
+            return sig;
+        }
+
+        private readonly struct SettlementState
+        {
+            private readonly int _cameraId, _fov;
+            private readonly Vector3Int _position;
+            private readonly (int, int, int, int) _rotation;
+            private readonly float? _pitch;
+            private readonly (bool, double, double, double, float) _origin;
+            private readonly (bool pending, Vector3 target) _portal;
+            private readonly (double, double, double, double, bool) _detail;
+            private readonly (int, int) _screen;
+            public readonly int Active, MainActive;
+            public readonly ulong Sig;
+
+            public SettlementState(WorldTiles world, Camera camera, int mainActive, ulong sig)
+            {
+                var rotation = camera.transform.rotation;
+                _cameraId = camera.GetInstanceID();
+                _position = Millimeters(camera.transform.position);
+                _rotation = (Mathf.RoundToInt(rotation.x * 100000f), Mathf.RoundToInt(rotation.y * 100000f),
+                    Mathf.RoundToInt(rotation.z * 100000f), Mathf.RoundToInt(rotation.w * 100000f));
+                _fov = Mathf.RoundToInt(camera.fieldOfView * 1000f);
+                var flight = FlightCamera.Instance;
+                _pitch = flight ? flight.TourSkyPitchOverride : null;
+                var geo = world.Georeference;
+                _origin = (world.IsMoon, geo.latitude, geo.longitude, geo.height, world.LoadStartedAt);
+                var link = Link.Instance;
+                _portal = (link && link.PortalTeleportPending, link ? link.PortalTeleportTarget : Vector3.zero);
+                var config = ViewerKey.Config;
+                _detail = (world.Tileset.maximumScreenSpaceError, world.Tileset.culledScreenSpaceError,
+                    config.maximumScreenSpaceError, config.culledScreenSpaceError, config.nativeSse);
+                _screen = (Screen.width, Screen.height);
+                Active = world.ActiveTileCount;
+                MainActive = mainActive;
+                Sig = sig;
+            }
+
+            public bool PortalPending => _portal.pending;
+
+            public bool Matches(in SettlementState other) =>
+                Active == other.Active && MainActive == other.MainActive && Sig == other.Sig &&
+                _cameraId == other._cameraId && _position == other._position && _rotation.Equals(other._rotation) &&
+                _fov == other._fov && _pitch == other._pitch && _origin.Equals(other._origin) &&
+                _portal.Equals(other._portal) && _detail.Equals(other._detail) && _screen.Equals(other._screen);
+        }
+
+        private string CheckSettlement(out SettlementState state, out float progress, out int createdLastSecond)
+        {
+            state = default;
+            progress = 0f;
+            var world = WorldTiles.Instance;
+            createdLastSecond = world ? world.TilesCreatedLastSecond : 0;
+            if (!world || !world.Tileset || !world.Tileset.gameObject.activeInHierarchy ||
+                !world.Tileset.enabled || world.Tileset.suspendUpdate) return "tileset_unavailable";
+            progress = world.Tileset.ComputeLoadProgress();
+            var camera = Camera.main;
+            if (!camera || !world.Georeference) return "view_unavailable";
+            ulong sig = GeometrySignature(world);
+            state = new SettlementState(world, camera, _tileHashes.Count, sig);
+            if (!(world.LoadStartedAt >= 0f && world.FirstLocalGroundAt >= world.LoadStartedAt)) return "ground";
+            if (!world.DynamicLoadingFullRange) return "range";
+            if (world.PlaceLoadPending || world.Releasing || world.SnapshotHoldingGround) return "world_transition";
+            if (state.PortalPending) return "teleport";
+            if (!(progress >= 100f)) return "progress";
+            if (createdLastSecond != 0) return "tile_creation";
+            int minActive = world.IsMoon ? 1 : 40;
+            if (state.MainActive < minActive || state.Active < minActive) return "tile_count";
+            return null;
+        }
+
         private IEnumerator WaitForMapFullyLoaded(float timeoutSeconds)
         {
-            var world = WorldTiles.Instance;
+            _lastSettledState = null;
             float startedAt = Time.realtimeSinceStartup;
             float stableSince = -1f, progress = 0f;
-            int previousActive = -1, active = 0, createdLastSecond = 0;
-            bool settled = false;
-            while (world && Time.realtimeSinceStartup - startedAt < timeoutSeconds)
+            int createdLastSecond = 0;
+            SettlementState state = default, previous = default;
+            string reason = "timeout";
+            while (Time.realtimeSinceStartup - startedAt < timeoutSeconds)
             {
                 float now = Time.realtimeSinceStartup;
-                active = world.ActiveTileCount;
-                createdLastSecond = world.TilesCreatedLastSecond;
-                progress = world.Tileset ? world.Tileset.ComputeLoadProgress() : 0f;
-                if (world.FirstLocalGroundAt >= world.LoadStartedAt && active >= 40 &&
-                    (world.Tileset == null || world.LoadDoneAt >= world.LoadStartedAt || progress >= 99.5f) &&
-                    createdLastSecond == 0 && active == previousActive)
+                reason = CheckSettlement(out state, out progress, out createdLastSecond);
+                if (reason != null || !state.Matches(previous)) stableSince = -1f;
+                else
                 {
                     if (stableSince < 0f) stableSince = now;
-                    if (now - stableSince >= 1f)
+                    if (now - stableSince >= RequiredStableSeconds)
                     {
-                        settled = true;
+                        _lastSettledState = state;
                         break;
                     }
                 }
-                else stableSince = -1f;
-
-                previousActive = active;
+                reason ??= "stabilizing";
+                previous = state;
                 yield return null;
             }
 
+            bool settled = _lastSettledState.HasValue;
             Debug.Log(string.Format(CultureInfo.InvariantCulture,
-                "UI tour map settled: settled={0} elapsed={1:0.0}s progress={2:0.##}% active={3} created_last_sec={4}",
-                settled, Time.realtimeSinceStartup - startedAt, progress, active, createdLastSecond));
+                "UI tour map settled: settled={0} elapsed={1:0.0}s progress={2:0.##}% active={3} main_active={4} created_last_sec={5} sig={6:X16} reason={7}",
+                settled ? "true" : "false", Time.realtimeSinceStartup - startedAt, progress, state.Active,
+                state.MainActive, createdLastSecond, state.Sig, reason ?? "ok"));
             Require(settled, "Map did not settle before the screenshot.");
+        }
+
+        private void VerifyMapStillSettled(string context)
+        {
+            string reason = CheckSettlement(out var state, out float progress, out int createdLastSecond);
+            if (reason == null && _lastSettledState.HasValue && state.Matches(_lastSettledState.Value)) return;
+            Debug.Log(string.Format(CultureInfo.InvariantCulture,
+                "UI tour map settled: settled=false stage=pre_capture target={0} reason={1} progress={2:0.##}% active={3} main_active={4} created_last_sec={5} sig={6:X16} expected_sig={7:X16}",
+                context, reason ?? "state_changed", progress, state.Active, state.MainActive, createdLastSecond,
+                state.Sig, _lastSettledState?.Sig ?? 0UL));
+            Require(false, "Map no longer settled before " + context);
         }
 
         private IEnumerator CheckCloudFrames()
@@ -829,11 +953,19 @@ namespace LiftoffPassthru
             yield return Change("Restore map layer", satellite ? "picker.satellite" : "picker.map", () => home.PickerIsSatelliteForTour, satellite);
             yield return Change("Cancel map picker", "picker.cancel", () => home.PickerOpenForTour, false);
 
+            int targetRecentIndex = -1;
             if (places && places.RecentCount > 0)
             {
-                home.ScrollTopForTour();
+                var sortedPlaces = places.GetSortedRecentIndices(places.SortMode);
+                int preferredRow = sortedPlaces.FindIndex(recentIndex =>
+                    places.RecentLabel(recentIndex)?.IndexOf("Positano", StringComparison.OrdinalIgnoreCase) >= 0);
+                int targetRow = Mathf.Max(0, preferredRow);
+                targetRecentIndex = preferredRow >= 0 ? sortedPlaces[targetRow] : home.FirstVisiblePlaceRecentIndexForTour;
+                Debug.Log($"UI tour launch place: row={targetRow} preferred=Positano matched={preferredRow >= 0}");
+                if (targetRow == 0) home.ScrollTopForTour();
+                else home.ScrollTrackedPlaceIntoViewForTour(targetRecentIndex);
                 yield return Frames(2);
-                yield return Change("Open preview for Fly Now", "home.place.0.row", () => home.PreviewOpenForTour, true);
+                yield return Change("Open preview for Fly Now", "home.place." + targetRow + ".row", () => home.PreviewOpenForTour, true);
                 yield return ScrollPreviewControlIntoView(home, "preview.fly_now");
                 yield return Change("Fly now from preview", "preview.fly_now", () => HomeMenu.Open, false, "05_flight_from_place.png");
                 Require(!RaceController.Instance || !RaceController.Instance.IsRacing,
@@ -979,6 +1111,7 @@ namespace LiftoffPassthru
                     yield return WaitForMapFullyLoaded(90f);
                     CheckFlightHud();
                     yield return CheckCloudFrames();
+                    VerifyMapStillSettled("09_flight_clouds_perf.png");
                     yield return Capture("09_flight_clouds_perf.png");
                     _step.passed = true;
 
@@ -986,6 +1119,7 @@ namespace LiftoffPassthru
                     camera.TourSkyPitchOverride = 27f;
                     yield return WaitForMapFullyLoaded(15f);
                     yield return CheckCloudFrames();
+                    VerifyMapStillSettled("10_flight_clouds_sky.png");
                     yield return Capture("10_flight_clouds_sky.png");
                     _step.passed = true;
 
@@ -993,6 +1127,7 @@ namespace LiftoffPassthru
                     env.SetSky(EnvironmentController.SkyPreset.Overcast);
                     yield return WaitForMapFullyLoaded(15f);
                     yield return CheckCloudFrames();
+                    VerifyMapStillSettled("10b_overcast_clouds.png");
                     yield return Capture("10b_overcast_clouds.png");
                     _step.passed = true;
                 }
@@ -1007,9 +1142,11 @@ namespace LiftoffPassthru
                     HomeMenu.SetPaused(true);
                     yield return Frames(4);
                     yield return Change("Return Home after cloud tour", "pause.btn.home", () => HomeMenu.Open, true);
-                    home.ScrollTopForTour();
+                    int row = Mathf.Max(0, places.GetSortedRecentIndices(places.SortMode).IndexOf(targetRecentIndex));
+                    if (row == 0) home.ScrollTopForTour();
+                    else home.ScrollTrackedPlaceIntoViewForTour(targetRecentIndex);
                     yield return Frames(3);
-                    yield return Change("Open saved race preview", "home.place.0.row", () => home.PreviewOpenForTour, true);
+                    yield return Change("Open saved race preview", "home.place." + row + ".row", () => home.PreviewOpenForTour, true);
                     Require(home.PreviewRaceCountForTour > 0, "The saved race was missing from the place preview.");
                     yield return ScrollPreviewControlIntoView(home, "preview.race.0.start");
                     BeginStep("Start race from place preview", "click", "preview.race.0.start");

@@ -842,7 +842,8 @@ class ResearchTileCacheFixtures(unittest.TestCase):
         self.assertIn("new Vector3(r * 2f, 40000f, r * 2f)", excluder)
         self.assertIn("!b.Intersects(_allowedBounds)", excluder)
         self.assertIn("!b.Intersects(OriginBounds)", excluder)
-        self.assertIn("IsFullRange && focusX * focusX + focusZ * focusZ <= 1500f * 1500f", excluder)
+        self.assertIn("IsFullRange && Mathf.Abs(focusX) <= MapBoundary.HalfExtent && "
+                      "Mathf.Abs(focusZ) <= MapBoundary.HalfExtent", " ".join(excluder.split()))
         self.assertIn("IsMoon ? float.PositiveInfinity", tiles)
         self.assertIn("RenderSettings.fog ? Mathf.Clamp(fogEnd + 700f, 2400f, 3500f) : 3500f", tiles)
         self.assertIn("_distanceExcluder.SetFocus(focus.x, focus.z, focus.y)", tiles)
@@ -872,7 +873,7 @@ class ResearchTileCacheFixtures(unittest.TestCase):
         self.assertIn("_EnvFogParams", terrain)
         for prop in re.findall(r'Shader\.PropertyToID\("([^"]+)"\)', environment):
             self.assertTrue(prop in terrain or prop in sky, prop)
-        self.assertIn('Tags { "Queue"="Geometry" "RenderType"="Opaque" }', terrain)
+        self.assertIn('Tags { "Queue"="Geometry" "RenderType"="Opaque" "RenderPipeline"="UniversalPipeline" }', terrain)
         self.assertIn("Cull Back", terrain)
         self.assertNotIn("clip(albedo.a", terrain)
         for symbol in ("multi_compile_fog", "UNITY_FOG_COORDS", "UNITY_TRANSFER_FOG", "UNITY_APPLY_FOG"):
