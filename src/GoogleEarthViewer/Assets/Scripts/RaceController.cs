@@ -1205,9 +1205,10 @@ namespace LiftoffPassthru
             float crossingSign, out Vector3 destination, out Quaternion rotation)
         {
             Quaternion inverse = Quaternion.Inverse(entry.Rotation);
-            Vector3 offset = inverse * (point - entry.position);
+            Vector3 offset = Vector3.zero;
             if (crossing)
             {
+                offset = inverse * (point - entry.position);
                 float sx = entry.width > 1e-3f ? exit.width / entry.width : 1f;
                 float sy = entry.height > 1e-3f ? exit.height / entry.height : 1f;
                 offset.x = Mathf.Clamp(offset.x * sx, -exit.width * 0.42f, exit.width * 0.42f);
@@ -1893,6 +1894,7 @@ namespace LiftoffPassthru
                 };
             }
             WorldTiles.Instance?.RegisterExtraCamera(_portalCameras[slot]);
+            // The eye is on the exit plane. Keep the viewer's positive near clip and matching screen-space rays.
             portal.CopyFrom(viewer);
             portal.enabled = false;
             portal.targetTexture = _portalViews[slot];
@@ -1956,8 +1958,8 @@ namespace LiftoffPassthru
                 if (IsRacing)
                 {
                     bool active = !RaceFinished && (i == NextGateIndex || next == NextGateIndex);
-                    color = active ? new Color(0.2f, 1f, 0.94f, 0.32f) : new Color(0.36f, 0.8f, 1f, 0.14f);
-                    width = active ? 0.055f : 0.03f;
+                    color = active ? new Color(0.2f, 1f, 0.94f, 0.416f) : new Color(0.36f, 0.8f, 1f, 0.182f);
+                    width = active ? 0.0715f : 0.039f;
                 }
                 else
                 {
@@ -2050,10 +2052,15 @@ namespace LiftoffPassthru
             Vector3 expectedScaled = narrowExit.position + narrowExit.Rotation * new Vector3(2f, -1f, 1.5f);
             Debug.Assert(Vector3.Distance(scaledDest, expectedScaled) < 0.001f,
                 "Portal crossing scales lateral offset proportionally between different-sized gates");
-            PortalTransform(wideEntry, narrowExit, scaledPoint, false, 1f, out var viewDest, out _);
-            Vector3 expectedUnscaled = narrowExit.position + narrowExit.Rotation * new Vector3(4f, -2f, 0f);
-            Debug.Assert(Vector3.Distance(viewDest, expectedUnscaled) < 0.001f,
-                "Portal camera view remains unscaled");
+            foreach (var (source, target) in new[] { (wideEntry, narrowExit), (narrowExit, wideEntry) })
+            foreach (float sign in new[] { 1f, -1f })
+            {
+                Vector3 ray = new Vector3(0.4f, -0.2f, sign);
+                Vector3 look = source.Rotation * ray;
+                PortalTransform(source, target, source.position - look * 10f, false, sign, out var eye, out var delta);
+                Debug.Assert(eye == target.position && Vector3.Distance(delta * look, target.Rotation * ray) < 0.001f,
+                    "Portal view starts at the exit center and preserves the entry-local ray from either side");
+            }
             Vector3 corner = wideEntry.position + wideEntry.Rotation * new Vector3(6f, -4f, 0f);
             PortalTransform(wideEntry, narrowExit, corner, true, -1f, out var reverseDest, out _);
             Debug.Assert(Vector3.Distance(reverseDest, narrowExit.position + narrowExit.Rotation * new Vector3(2.52f, -1.68f, -1.5f)) < 0.001f,
@@ -2081,10 +2088,10 @@ namespace LiftoffPassthru
             Debug.Assert(track.vertexCount == 2 * segmentVertices, "Flight track uses a single ribbon and omits arrows");
             var vertices = track.vertices;
             var colors = track.colors;
-            Debug.Assert(Mathf.Abs(Vector3.Distance(vertices[0], vertices[1]) - 2f * 0.03f) < 0.001f &&
-                Mathf.Approximately(colors[0].a, 0.14f), "Subtle inactive flight track");
-            Debug.Assert(Mathf.Abs(Vector3.Distance(vertices[segmentVertices], vertices[segmentVertices + 1]) - 2f * 0.055f) < 0.001f &&
-                Mathf.Approximately(colors[segmentVertices].a, 0.32f), "Subtle active flight track");
+            Debug.Assert(Mathf.Abs(Vector3.Distance(vertices[0], vertices[1]) - 2f * 0.039f) < 0.001f &&
+                Mathf.Approximately(colors[0].a, 0.182f), "Subtle inactive flight track");
+            Debug.Assert(Mathf.Abs(Vector3.Distance(vertices[segmentVertices], vertices[segmentVertices + 1]) - 2f * 0.0715f) < 0.001f &&
+                Mathf.Approximately(colors[segmentVertices].a, 0.416f), "Subtle active flight track");
             Destroy(track);
             entry.isStart = true;
             exit.isFinish = true;

@@ -1259,8 +1259,8 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("index != finish && (IsBuilderActive || !GateAt(index).isPortal)", race)
         track = race.split("private void BuildTrackMesh(", 1)[1].split("\n        }", 1)[0]
         flight, builder = track.split("if (IsRacing)", 1)[1].split("else", 1)
-        self.assertIn("width = active ? 0.055f : 0.03f;", flight)
-        self.assertIn("0.32f) : new Color(0.36f, 0.8f, 1f, 0.14f)", flight)
+        self.assertIn("width = active ? 0.0715f : 0.039f;", flight)
+        self.assertIn("0.416f) : new Color(0.36f, 0.8f, 1f, 0.182f)", flight)
         self.assertIn("width = portal ? 0.08f : selected ? 0.22f : 0.13f;", builder)
         self.assertRegex(track, r"if \(IsBuilderActive && !portal && step % 6 == 3\)\s+\{\s+Vector3 tail")
         self.assertEqual(track.count("AddTrackRibbon(vertices, indices, colors, previous, current,"), 2)
@@ -1527,6 +1527,9 @@ class SourceChecks(unittest.TestCase):
         bridge = (REPO / "src/LiftoffPassthru/LiftoffSide/Bridge.cs").read_text()
         self.assertRegex(camera, r"if \(now >= _cursorHideAt\)\s+\{\s+Cursor\.visible = false;")
         self.assertIn("RaceHud.PointerInRaceHud(mousePos)", camera)
+        self.assertIn('AddTeleportMesh("Arrow",', camera)
+        self.assertIn('AddTeleportMesh("Ground ring",', camera)
+        self.assertNotIn('new guicontent("teleport")', camera.lower())
         self.assertIn("SetCustomStartSpot(targetPad, yaw);", camera)
         late = camera.split("private void LateUpdate()", 1)[1].split("\n        }", 1)[0]
         self.assertLess(late.rindex("_cam.transform.SetPositionAndRotation"), late.index("UpdateFlightPointer(IsInFlightMode(race));"))
@@ -1545,6 +1548,77 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("ApplySetPad();", bridge)
         self.assertIn('_settings.Str("SetPad", "")', bridge)
         self.assertRegex(bridge, r"_padV = padV;\s+_padYaw = yaw;\s+SpawnOnPad\(\);")
+
+    def test_launch_spot_relink_only_renders_spawned_poses(self):
+        camera = (self.scripts / "FlightCamera.cs").read_text()
+        link = (self.scripts / "Link.cs").read_text()
+        receive = link.split("private void ReadPose(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("_linkRequestedAt = Wire.Now();", link)
+        self.assertLess(receive.index("time < _linkRequestedAt"), receive.index("Latest = s;"))
+        request = link.split("internal void DoLink(", 1)[1].split("\n        }", 1)[0]
+        unlink = link.split("internal void DoUnlink(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("_awaitingRelinkSpawn = LinkRequested;", request.split("LinkRequested = true;")[0])
+        self.assertLess(request.index("_requirePadMatch = LinkRequested && !Spawned;"), request.index("Latest = null;"))
+        self.assertIn("_awaitingRelinkSpawn = _requirePadMatch = false;", unlink)
+        gate = receive.index("if (_awaitingRelinkSpawn && (s.Flags & Wire.FlagLinked) != 0)")
+        self.assertLess(receive.index("time < _linkRequestedAt"), gate)
+        self.assertLess(gate, receive.index("_snaps[index] = s;"))
+        self.assertIn("bool nearPad = (s.Pos - PadV).sqrMagnitude <= 2f * 2f;", receive)
+        self.assertIn("if (spawned && !nearPad) return;", receive)
+        self.assertIn("if (spawned || !_requirePadMatch) _awaitingRelinkSpawn = false;", receive)
+        self.assertIn("(s.Flags ^ Latest.Flags) & (Wire.FlagPortalPhase | Wire.FlagSpawned)", receive)
+        self.assertIn("link && link.Spawned && link.SampleRenderPose(out pose)", camera)
+        self.assertIn("if (GogglesOn && sampled && ViewerSettings.ShowOsd", camera)
+        self.assertRegex(camera, r"if \(!link.Spawned\)\s+\{\s+if \(_lostSince < 0f\)[^\n]+\s+"
+                                 r"if \(Time.unscaledTime - _lostSince > 1f\)\s+\{[^}]*GogglesOff\(\);")
+
+        update = camera.split("private void Update()", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("if (HomeMenu.Paused) { _lostSince = -1f; return; }", update)
+        self.assertLess(update.index("if (HomeMenu.Open || !UseFpvCamera) return;"), update.index("if (!link.Spawned)"))
+        timeout = update.split("Time.unscaledTime - _lostSince > 1f", 1)[1].split("return;", 1)[0]
+        self.assertIn("_pausedWithGoggles = false;", timeout)
+        self.assertNotIn("AutoGogglesPending = false;", timeout)
+        self.assertLess(update.index("if (!GogglesOn) return;"), update.index("link.SendGoggles(true)"))
+        self.assertIn("if (link.Spawned) AutoGogglesPending = false;", update)
+
+        # A linked, unspawned Pose acknowledges a single relink. During overlapping
+        # requests it could belong to the earlier launch spot.
+        def accepted(requested, previously_spawned, poses):
+            waiting = requested
+            strict = requested and not previously_spawned
+            for linked, distance in poses:
+                if waiting and linked:
+                    if distance is not None and not distance <= 2:
+                        continue
+                    if distance is not None or not strict:
+                        waiting = False
+                if linked and distance is not None:
+                    yield distance
+
+        far, ready, waiting = (True, 80), (True, 1.5), (True, None)
+        self.assertEqual([80], list(accepted(False, False, [far])))
+        self.assertEqual([1.5, 80], list(accepted(True, True, [far, (False, None), far, ready, far])))
+        self.assertEqual([80], list(accepted(True, True, [waiting, far])))
+        self.assertEqual([.55], list(accepted(True, False, [far, waiting, far, (True, .55)])))
+
+        def frames(events):
+            goggles, retained, pending, lost = True, False, True, None
+            for now, paused, spawned in events:
+                if paused:
+                    retained, goggles, lost = goggles or retained, False, None
+                elif spawned and pending:
+                    goggles, retained, pending, lost = True, False, False, None
+                elif not spawned and (goggles or retained):
+                    if lost is None:
+                        lost = now
+                    if now - lost > 1:
+                        goggles = retained = False
+                yield goggles or retained, pending
+
+        events = [(0, False, False), (.8, True, False), (9, False, False),
+                  (9.9, False, False), (10.1, False, False), (11, False, True)]
+        self.assertEqual([(True, True)] * 4 + [(False, True), (True, False)], list(frames(events)))
+        self.assertEqual([(True, False)], list(frames([(0, False, True)])))
 
     def test_wave2_clicking_a_home_globe_pin_opens_its_place(self):
         home = (self.scripts / "HomeMenu.cs").read_text()
@@ -3607,7 +3681,7 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("w.Write(Now());", wire)
         self.assertIn("s.Time = time;", link)
         self.assertIn("to.Time = from.Time;", link)
-        self.assertIn('Debug.LogWarning("Link to Liftoff lost"); GogglesOff();', camera)
+        self.assertRegex(camera, r'if \(!link.Linked\) Debug.LogWarning\("Link to Liftoff lost"\);\s+GogglesOff\(\);')
 
     def test_camera_mount_hysteresis_and_single_render_snapshot(self):
         bridge = (REPO / "src/LiftoffPassthru/LiftoffSide/Bridge.cs").read_text()

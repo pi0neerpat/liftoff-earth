@@ -285,7 +285,7 @@ Pairs of string keys and values, culture-invariant. The last value for a key sta
 A sequenced Settings command that changes the Viewer-space launch pad and yaw and asks Liftoff to respawn there immediately with the existing streamed colliders. Future resets use the updated pad. The Liftoff plugin still accepts `SetPad`. When `LinkRequested` is true, the Viewer's `SetPadAndReset` relinks via `Wire.Link` for compatibility with older plugins and to keep the ground gate active at the new pad.
 
 **PortalTeleport**
-A sequenced Settings command that asks Liftoff to move the linked, unpaused drone to a Viewer-space portal exit. The Viewer scales the crossing point to the exit opening, clamps each lateral offset to 42% of the corresponding exit dimension and places the target 1.5 m beyond the plane in the crossing direction. The portal camera keeps its unscaled offset. Liftoff rotates the drone and both velocities without changing the launch pad. The Viewer waits for a change in `PortalPhase` before crediting an in-order crossing and its exit.
+A sequenced Settings command that asks Liftoff to move the linked, unpaused drone to a Viewer-space portal exit. The Viewer scales the crossing point to the exit opening, clamps each lateral offset to 42% of the corresponding exit dimension and places the target 1.5 m beyond the plane in the crossing direction. The portal camera stays at the center of the exit plane and preserves the viewing direction relative to the entry gate. Liftoff rotates the drone and both velocities without changing the launch pad. The Viewer waits for a change in `PortalPhase` before crediting an in-order crossing and its exit.
 
 **Object / object entry**
 One collider as the wire describes it: an `id`, a `shape`, a `category`, `flags`, a transform, and a `meshKey`. The Viewer sends only `shape = mesh` objects. See *mesh key* below.
@@ -510,7 +510,9 @@ The pitch adjustment applied to Liftoff's camera in the goggles. In Flight, ↑ 
 Each move logs `ViewerDiagnostics overview_camera_move reason=initial|settle|resample|timeout`.
 
 **Goggles lost**
-If the link drops while goggles are on for more than 1 s, the Viewer turns them off by itself.
+A Pose stays fresh for 1 s. Once the drone stops counting as *Spawned*, the Viewer holds the last goggles view for a separate 1 s before falling back to the pilot spot while a link is requested. Pause holds the view and resets this grace period. A launch spot relink still requests automatic goggles on spawn, even after fallback.
+
+On relink, the Viewer waits for a fresh linked Pose that is unspawned or shows the drone within 2 m of the requested launch spot. If the previous link was still awaiting spawn, only a spawn within 2 m confirms the new spot. Poses carry no link request ID, so nearby spots can be indistinguishable. The Viewer never interpolates across a change in `Spawned`.
 
 ## 20. Places and the launch spot
 
@@ -647,6 +649,9 @@ Copies only the plugin DLL to `GAME_ROOT/BepInEx/plugins/LiftoffPassthru/`. Need
 
 **Build logs**
 `Build/logs/` holds `liftoff-plugin-build.log`, `viewer-build.log` and `unity-player-build.log`, plus any investigation notes written alongside them. `Build/` is git-ignored.
+
+**Signed macOS release**
+The manually dispatched **Signed macOS release** workflow packages an Apple Silicon Viewer from a published release archive. It signs the Viewer and DMG with Developer ID, obtains and staples Apple notarization tickets, and stages the DMG, Liftoff plugin ZIP and checksums in a GitHub release draft.
 
 ## 25. Windows build vocabulary
 

@@ -16,7 +16,7 @@ crash into, using Liftoff's own crash physics.
    - **Windows:** extract `BepInEx_win_x64_5.4.23.5.zip` into your Liftoff folder (the one that contains `Liftoff.exe`; for Steam: `...\steamapps\common\Liftoff`). Start Liftoff once and quit so it creates `BepInEx\plugins`.
    - **macOS:** extract `BepInEx_macos_universal_5.4.23.5.zip` into your Liftoff folder (the one that contains `Liftoff.app`; for Steam: `~/Library/Application Support/Steam/steamapps/common/Liftoff`), set `executable_name="Liftoff.app"` in `run_bepinex.sh`, and run `chmod +x run_bepinex.sh`.
 2. **The Liftoff plugin.** Extract `LiftoffPassthru.Liftoff.dll` into `<your Liftoff folder>/BepInEx/plugins/LiftoffEarth/`.
-3. **The viewer.** Put the standalone Viewer anywhere you like — `Liftoff Earth.app` on macOS, or the `Viewer` folder containing `LiftoffViewer.exe` on Windows.
+3. **The Viewer.** On Apple Silicon, open the signed Viewer DMG and drag `Liftoff Earth.app` to Applications. For a local macOS build, move the app to your preferred folder. On Windows, extract the `Viewer` folder containing `LiftoffViewer.exe`.
 4. **Your key.** See the next section. The first time the viewer runs it asks you to paste it.
 
 ## Get a Google Maps API key
@@ -66,11 +66,14 @@ The Viewer uses Unity’s Universal Render Pipeline (URP) 14.0.12. On Earth, ope
 
 Open **Race Builder** from the **Flight** tab to manage the saved races for the current place. The manager lists the most recently edited race first and shows each race's gate count and Lap or Point-to-Point mode. Create a race or open an existing one to edit its gates. The builder has separate panels for the gate list and selected gate. Use **Place Gate** to build the course, **Save** to keep it and **Start Race** to fly it. Click a race name to rename it and press **Enter** to save the name. Use the row controls to start, duplicate, clear, or delete a race. During a race, **Restart** starts the run over at Gate 1.
 
+Turn on **Portal Gate** to see out from the center of the next gate. From either side, your viewing angle through the entrance carries over to the exit. Moving closer widens the opening on screen while the viewpoint stays at the exit.
+
 | Key | What it does |
 |---|---|
 | Esc | Open the pause menu or resume |
 | L / Insert | Link manually at the current place |
 | G / Home key | Toggle goggles manually |
+| Left click at the cyan arrow | Set a new launch spot and relink. The goggles hold their last view for up to 1 second, then switch to the pilot spot if the drone is still waiting to spawn. |
 | R / PageUp | Drone back to the launch spot |
 | U / End | Unlink manually |
 | ↑ / ↓ | Raise or lower the goggles' camera angle offset by 5°, from −45° to +60° |

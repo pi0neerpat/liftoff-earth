@@ -62,6 +62,8 @@ namespace LiftoffPassthru
         private string _modelDir;
 
         internal bool LinkRequested;
+        private double _linkRequestedAt;
+        private bool _awaitingRelinkSpawn, _requirePadMatch;
         /// <summary>Set by the world provider: send the ground-gate byte with Link and Ground messages (contract, ground gate).</summary>
         internal bool GroundGate;
         internal Vector3 PadV;
@@ -221,6 +223,9 @@ namespace LiftoffPassthru
             HomeMenu.ClearPause();
             _portalHoldActive = false;
             _lastPoseSent = double.NegativeInfinity;
+            _linkRequestedAt = Wire.Now();
+            _awaitingRelinkSpawn = LinkRequested;
+            _requirePadMatch = LinkRequested && !Spawned;
             LinkRequested = true; _relinkWanted = false;
             PadV = pad; PadYaw = yaw;
             _snapStart = _snapCount = 0; Latest = null;
@@ -242,6 +247,7 @@ namespace LiftoffPassthru
         {
             if (ViewerBoot.IsQuitting) return;
             _relinkWanted = _portalHoldActive = false;
+            _awaitingRelinkSpawn = _requirePadMatch = false;
             bool wasPaused = LiftoffPaused;
             HomeMenu.ClearPause();
             FlightCamera.AutoGogglesPending = false;
@@ -487,13 +493,24 @@ namespace LiftoffPassthru
             // Drain queued entrance poses before Update expires the hold, even after a long frame.
             if (_portalHoldActive && ((s.Flags ^ _portalStartFlags) & Wire.FlagPortalPhase) == 0) return;
             double time = ToLocal(sent);
+            if (LinkRequested && time < _linkRequestedAt) return;
             s.Time = time;
             if (Latest != null && s.Time <= Latest.Time) return;
+            if (_awaitingRelinkSpawn && (s.Flags & Wire.FlagLinked) != 0)
+            {
+                // A Pose can be sent before Liftoff receives Link. Gated spawns start 1.5 m above the pad.
+                bool spawned = (s.Flags & Wire.FlagSpawned) != 0;
+                bool nearPad = (s.Pos - PadV).sqrMagnitude <= 2f * 2f;
+                if (spawned && !nearPad) return;
+                // With overlapping requests even an unspawned Pose can belong to the previous pad.
+                if (spawned || !_requirePadMatch) _awaitingRelinkSpawn = false;
+            }
             _portalHoldActive = false;
             if (LiftoffState == Wire.StateMenu)
                 LiftoffState = (s.Flags & Wire.FlagLinked) != 0 ? Wire.StateLinked : Wire.StateFlight;
             // A teleport (respawn, reset) must not be interpolated across.
-            if (Latest != null && (s.Hash != Latest.Hash || ((s.Flags ^ Latest.Flags) & Wire.FlagPortalPhase) != 0 ||
+            if (Latest != null && (s.Hash != Latest.Hash ||
+                ((s.Flags ^ Latest.Flags) & (Wire.FlagPortalPhase | Wire.FlagSpawned)) != 0 ||
                 (s.Pos - Latest.Pos).sqrMagnitude > 25f * 25f))
             { _snapStart = _snapCount = 0; ClearTrail(); }
             int index = (_snapStart + _snapCount) % _snaps.Length;

@@ -61,13 +61,12 @@ namespace LiftoffPassthru
         private bool _cursorInitialized, _hasTeleportTarget;
         private float _cursorHideAt, _teleportHitDistance;
         private float _lastHitAt = -100f;
-        private Vector3 _lastMousePos, _teleportHitPoint, _teleportLabelWorldPos;
+        private Vector3 _lastMousePos, _teleportHitPoint;
         private GameObject _teleportArrowGo;
         private Transform _teleportArrow, _teleportRing;
         private Mesh _teleportArrowMesh, _teleportRingMesh;
         private Material _teleportMaterial;
         private const float TeleportArrowTop = 1.65f;
-        private static readonly GUIContent TeleportLabel = new GUIContent("teleport");
 
         internal static void ConfigureBaseCamera(Camera camera)
         {
@@ -142,14 +141,23 @@ namespace LiftoffPassthru
                     if (Input.GetKeyDown(KeyCode.DownArrow)) AdjustCameraAngle(-5f);
                 }
             }
-            if (!GogglesOn) return;
+            if (HomeMenu.Paused) { _lostSince = -1f; return; }
+            if (HomeMenu.Open || !UseFpvCamera) return;
 
-            if (!link.Linked)
+            if (!link.Spawned)
             {
                 if (_lostSince < 0f) _lostSince = Time.unscaledTime;
-                if (Time.unscaledTime - _lostSince > 1f) { Debug.LogWarning("Link to Liftoff lost"); GogglesOff(); return; }
+                if (Time.unscaledTime - _lostSince > 1f)
+                {
+                    _pausedWithGoggles = false;
+                    if (!link.Linked) Debug.LogWarning("Link to Liftoff lost");
+                    GogglesOff();
+                    return;
+                }
             }
             else _lostSince = -1f;
+            if (!GogglesOn) return;
+            if (link.Spawned) AutoGogglesPending = false;
 
             // Liftoff reads the radio in the background only while this heartbeat is fresh.
             if (Time.unscaledTime >= _nextBeat) { _nextBeat = Time.unscaledTime + 0.1f; link.SendGoggles(true); }
@@ -276,7 +284,6 @@ namespace LiftoffPassthru
             _teleportArrowGo.transform.localScale = Vector3.one * scale;
             _teleportArrow.localPosition = Vector3.up * bob;
             _teleportRing.localPosition = Vector3.up * (0.08f / scale);
-            _teleportLabelWorldPos = _teleportHitPoint + Vector3.up * ((TeleportArrowTop + bob + 0.12f) * scale);
             _teleportArrowGo.SetActive(true);
         }
 
@@ -378,7 +385,7 @@ namespace LiftoffPassthru
             var race = RaceController.Instance;
             var link = Link.Instance;
             Link.Snapshot pose = null;
-            bool sampled = link && link.SampleRenderPose(out pose);
+            bool sampled = link && link.Spawned && link.SampleRenderPose(out pose);
             bool waitForGoggles = UseFpvCamera && (!GogglesOn || (WaitingForFpvPose &&
                 (!sampled || pose.Time < _gogglesRequestedAt || (pose.Flags & Wire.FlagGoggles) == 0)));
             if (link && race)
@@ -419,12 +426,11 @@ namespace LiftoffPassthru
             }
             else _cam.clearFlags = CameraClearFlags.Skybox;
 
-            var s = link.Latest;
-            if (GogglesOn && s != null && ViewerSettings.ShowOsd && !KeyPrompt.Active)
-                UpdateTelemetry(s, link.PadV);
+            if (GogglesOn && sampled && ViewerSettings.ShowOsd && !KeyPrompt.Active)
+                UpdateTelemetry(link.Latest, link.PadV);
             if (UseFpvCamera)
             {
-                // Keep the last rendered view until Liftoff acknowledges the resumed goggles.
+                // Keep the last view through a relink or until Liftoff acknowledges resumed goggles.
                 if (sampled && !waitForGoggles)
                 {
                     IsExternalLiftoffCamera = pose.ExternalCamera;
@@ -597,15 +603,6 @@ namespace LiftoffPassthru
                     _telemetryValueStyle = new GUIStyle { fontSize = 30, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleRight };
                     _telemetryValueStyle.normal.textColor = Color.white;
                     _telemetryUnitStyle = new GUIStyle(_telemetryValueStyle) { fontSize = 11 };
-                }
-                if (_hasTeleportTarget && _teleportArrowGo && IsInFlightMode(race) && !UiTourRunner.Active && _cam)
-                {
-                    var vp = _cam.WorldToViewportPoint(_teleportLabelWorldPos);
-                    if (vp.z > 0f)
-                    {
-                        float x = vp.x * w, y = (1f - vp.y) * h;
-                        Shadowed(new Rect(x - 44f, y - 20f, 88f, 20f), TeleportLabel, _statusStyle);
-                    }
                 }
                 var link = Link.Instance;
                 if (!link) return;
