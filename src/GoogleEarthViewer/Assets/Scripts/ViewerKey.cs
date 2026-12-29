@@ -57,6 +57,14 @@ namespace LiftoffPassthru
             maximumCachedMegabytes = p.cacheMb; maximumSimultaneousTileLoads = p.loads; preloadSiblings = p.siblings;
         }
 
+        internal static int GraphicsQualityToTier(float quality)
+        {
+            if (float.IsNaN(quality) || float.IsInfinity(quality)) return 3;
+            return Mathf.Clamp(Mathf.FloorToInt(Mathf.Clamp01(quality) * 3f + 0.5f), 0, 3);
+        }
+
+        internal static float TierToGraphicsQuality(int tier) => Mathf.Clamp(tier, 0, 3) / 3f;
+
         /// <summary>Clamps hand-edited settings to supported ranges.</summary>
         internal void Sanitize()
         {
@@ -72,7 +80,7 @@ namespace LiftoffPassthru
             contrast = float.IsNaN(contrast) || float.IsInfinity(contrast) ? d.contrast : Math.Max(0.8f, Math.Min(1.35f, contrast));
             saturation = float.IsNaN(saturation) || float.IsInfinity(saturation) ? d.saturation : Math.Max(0.5f, Math.Min(1.5f, saturation));
             graphicsQuality = float.IsNaN(graphicsQuality) || float.IsInfinity(graphicsQuality)
-                ? d.graphicsQuality : Math.Max(0f, Math.Min(1f, graphicsQuality));
+                ? d.graphicsQuality : TierToGraphicsQuality(GraphicsQualityToTier(graphicsQuality));
             sharpness = float.IsNaN(sharpness) || float.IsInfinity(sharpness) ? d.sharpness : Math.Max(0f, Math.Min(1f, sharpness));
         }
 

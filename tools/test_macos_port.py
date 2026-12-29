@@ -1809,8 +1809,12 @@ class SourceChecks(unittest.TestCase):
                     for mode in ("UniversalForward", "DepthOnly"):
                         self.assertRegex(shader, rf'"LightMode"\s*=\s*"{mode}"')
                     self.assertIn("_EnvTerrainEnhance", shader)
-                if name == "SimpleLit":
+                if name in ("SimpleLit", "FlightPostProcess"):
                     self.assertNotRegex(shader, r"(?m)^\s*#\s*pragma\s+(?:shader_feature|multi_compile)")
+                    if name == "FlightPostProcess":
+                        self.assertEqual(["Composite", "AOGenerate", "AOBlurHorizontal", "AOBlurVertical",
+                                          "BloomPrefilter", "BloomDown", "BloomUp"], re.findall(r'\bName\s+"(\w+)"', shader))
+                if name == "SimpleLit":
                     self.assertRegex(shader, r'"LightMode"\s*=\s*"UniversalForward"')
                     self.assertIn("Blend [_SrcBlend] [_DstBlend]", shader)
                 # Include shared declarations and struct fields, excluding strings, comments and stage pragmas.
@@ -3337,7 +3341,7 @@ class SourceChecks(unittest.TestCase):
         self.assertLess(runner.index("09_flight_clouds_perf.png"), runner.index("10_flight_clouds_sky.png"))
         cloud_setup = runner.split('BeginStep("Flight HUD and clouds", "inspect");', 1)[1].split(
             'Capture("09_flight_clouds_perf.png")', 1)[0]
-        self.assertRegex(cloud_setup, r"TourSkyPitchOverride = 10f;\s+yield return WaitForMapFullyLoaded\(90f\);")
+        self.assertRegex(cloud_setup, r"TourSkyPitchOverride = 10f;\s+yield return WaitForMapFullyLoaded\(120f\);")
         self.assertRegex(runner, r"TourSkyPitchOverride = 27f;\s+yield return WaitForMapFullyLoaded\(15f\);")
         cloud_checks = runner.split("private IEnumerator CheckCloudFrames(", 1)[1].split("private static string ThumbnailFileState", 1)[0]
         self.assertIn("var skybox = RenderSettings.skybox;", cloud_checks)
@@ -3519,7 +3523,8 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("GUI.skin = HomeSkin.Skin;", drawing)
         flight = drawing[:drawing.index("GUI.skin = HomeSkin.Skin;")]
         self.assertNotIn('"Home  H"', home)
-        self.assertRegex(flight, r"if \(!Open\)\s*\{\s*DrawPause\(w, h\);\s*return;")
+        self.assertRegex(flight, r"if \(!Open\)\s*\{\s*if \(Paused\) DrawPause\(w, h\);"
+                                 r"\s*else DrawFlightGraphicsDebug\(w, h\);\s*return;")
 
     def test_ui_controls_use_cached_procedural_assets(self):
         controls = (self.scripts / "UiControls.cs").read_text()
@@ -3536,7 +3541,8 @@ class SourceChecks(unittest.TestCase):
         for token in ("EventType.MouseDown", "EventType.MouseDrag", "EventType.MouseUp",
                       "GUIUtility.hotControl = id;", "GUIUtility.hotControl = 0;"):
             self.assertIn(token, controls)
-        self.assertEqual(1, controls.count("new GUIContent("))
+        self.assertIn("static readonly GUIContent[] Notches", controls)
+        self.assertEqual(["Off", "Low", "Medium", "High"], re.findall(r'new GUIContent\("(\w+)"\)', controls))
         draw = controls[controls.index("internal static bool ToggleRow("):]
         if "private static GUIStyle Label(" in draw:
             draw = draw.split("private static GUIStyle Label(", 1)[0]
@@ -4297,6 +4303,117 @@ class SourceChecks(unittest.TestCase):
         self.assertRegex(feature, r"Dispose\(bool disposing\)\s*\{\s*_pass\?\.Dispose\(\);")
         self.assertRegex(feature, r"void Dispose\(\)\s*\{\s*_tempHandle\?\.Release\(\);")
 
+    def test_graphics_quality_snaps_to_four_tiers(self):
+        key = (self.scripts / "ViewerKey.cs").read_text()
+        snap = key.split("int GraphicsQualityToTier(float quality)", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("if (float.IsNaN(quality) || float.IsInfinity(quality)) return 3;", snap)
+        self.assertIn("Mathf.Clamp(Mathf.FloorToInt(Mathf.Clamp01(quality) * 3f + 0.5f), 0, 3)", snap)
+        # Clamping the integer before division gives 0, 1/3, 2/3 and 1.
+        self.assertIn("TierToGraphicsQuality(int tier) => Mathf.Clamp(tier, 0, 3) / 3f;", key)
+        sanitize = key.split("void Sanitize()", 1)[1].split("\n        }", 1)[0]
+        self.assertRegex(sanitize, r"graphicsQuality = float.IsNaN\(graphicsQuality\) \|\| float.IsInfinity\(graphicsQuality\)"
+                                   r"\s*\? d.graphicsQuality : TierToGraphicsQuality\(GraphicsQualityToTier\(graphicsQuality\)\);")
+
+    def test_flight_graphics_tier_defaults_and_frame(self):
+        post = (self.scripts / "FlightPostProcess.cs").read_text()
+        for token in ("enum GraphicsTier { Off = 0, Low = 1, Medium = 2, High = 3 }", "readonly struct FlightGraphicsFrame",
+                      "UseDepth = aoEnabled;", "bool high = tier == GraphicsTier.High;",
+                      "AoEnabled = BloomEnabled = high || tier == GraphicsTier.Medium;",
+                      "GraphicsTier.Low => (0.60f, 0.50f, 0.40f, 6, 2)", "GraphicsTier.Medium => (0.85f, 0.80f, 0.75f, 6, 2)",
+                      "GraphicsTier.High => (1.00f, 1.00f, 1.00f, 8, 3)", "frame = new FlightGraphicsFrame(CurrentTier,",
+                      "bool aoOn = !isMoon && AoEnabled && AoIntensity", "bool bloomOn = !isMoon && BloomEnabled && BloomIntensity"):
+            self.assertIn(token, post)
+        for field, defaults, limits in (("AoIntensity", "0.30f : 0.20f", "0f, 0.55f"),
+                                        ("AoRadius", "1.20f : 0.85f", "0.25f, 3.0f"),
+                                        ("BloomIntensity", "0.20f : 0.14f", "0f, 0.50f"),
+                                        ("BloomThreshold", "0.65f : 0.76f", "0.40f, 1.0f")):
+            self.assertIn(f"{field} = high ? {defaults};", post)
+            self.assertRegex(post, rf"public float {field} .*Mathf.Clamp\(value, {re.escape(limits)}\)")
+        setter = post.split("void SetGraphicsTier(", 1)[1].split("\n        }", 1)[0]
+        for token in ("ApplyTierDefaults(tier)", "ViewerKey.Config.graphicsQuality = GraphicsQuality",
+                      "Enabled = tier != GraphicsTier.Off", "SetFeatureToggles(tier != GraphicsTier.Off)", "if (save) FlushConfigSave()"):
+            self.assertIn(token, setter)
+        reset = post.split("void ResetAdjustments()", 1)[1].split("\n        }", 1)[0]
+        for field in ("ExposureEv", "Contrast", "Saturation", "Sharpness"):
+            self.assertIn(f"{field} = Default{field};", reset)
+        self.assertIn("if (CurrentTier != GraphicsTier.Off) SetFeatureToggles(true);", reset)
+        self.assertIn("ApplyTierDefaults(CurrentTier);", reset)
+        self.assertNotIn("ApplyEnhancedAll()", reset)
+
+    def test_flight_graphics_depth_targets_and_fallbacks(self):
+        feature = (self.scripts / "FlightPostProcessFeature.cs").read_text()
+        reset = feature.index("_pass.ConfigureInput(ScriptableRenderPassInput.None);")
+        prepare = feature.index("TryPrepare(renderingData.cameraData.camera, out Material mat, out FlightGraphicsFrame frame)")
+        depth = feature.index("_pass.ConfigureInput(frame.UseDepth ? ScriptableRenderPassInput.Depth : ScriptableRenderPassInput.None);")
+        self.assertLess(reset, prepare)
+        self.assertLess(prepare, depth)
+        self.assertLess(depth, feature.index("renderer.EnqueuePass(_pass)"))
+        self.assertEqual(1, feature.count("ScriptableRenderPassInput.Depth"))
+        handles = re.findall(r"private RTHandle (\w+);", feature)
+        self.assertEqual(8, len(set(handles)))
+        self.assertCountEqual(handles, re.findall(r"ReAllocateIfNeeded\(ref (\w+),", feature))
+        dispose = feature.split("public void Dispose()", 1)[1].split("\n            }", 1)[0]
+        self.assertCountEqual(handles, re.findall(r"(\w+)\?\.Release\(\);", dispose))
+        for prop in ("_FlightAO", "_FlightBloom", "_FlightDepthAvailable"):
+            self.assertIn(f'Shader.PropertyToID("{prop}")', feature)
+        self.assertIn("SetGlobalFloat(FlightDepthAvailableId, _frame.UseDepth ? 1f : 0f)", feature)
+        self.assertIn("SetGlobalTexture(FlightAoId, Texture2D.whiteTexture)", feature)
+        self.assertIn("SetGlobalTexture(FlightBloomId, Texture2D.blackTexture)", feature)
+
+    def test_flight_graphics_debug_dock(self):
+        home = (self.scripts / "HomeMenu.cs").read_text()
+        controls = (self.scripts / "UiControls.cs").read_text()
+        debug = home.split("void DrawGraphicsDebug(", 1)[1].split("\n        }", 1)[0]
+        slider = controls.split("int NotchedSlider(", 1)[1].split("\n        }", 1)[0]
+        for draw in (debug, slider):
+            self.assertNotRegex(draw, r'new (?!Rect\()|\$"|ToString\(|string\.Format|[+]\s*"')
+        self.assertIn("RecordControl(NotchIds[i], label)", slider)
+        self.assertIn('DrawSlider(rail, rect, selected, 0f, 3f, "pause.env.graphics_quality")', slider)
+        self.assertIn("!Open && !Paused && !GraphicsDebugVisible", home)
+        self.assertIn("GraphicsDebugVisible => _graphicsDebugOpen && !Open", home)
+        self.assertIn("if (value) CloseGraphicsDebug();", home)
+        self.assertIn("CloseGraphicsDebug();", debug)
+        self.assertNotIn("CloseGraphicsDebug", home.split("void SetPaused(", 1)[1].split("\n        }", 1)[0])
+        camera = (self.scripts / "FlightCamera.cs").read_text().split("void UpdateFlightPointer(", 1)[1]
+        guard = camera.split("if (HomeMenu.GraphicsDebugVisible &&", 1)[1].split("}", 1)[0]
+        self.assertIn("HomeMenu.GraphicsDebugOwnsPointer || HomeMenu.PointerInGraphicsDebug(mousePos)", guard)
+        self.assertRegex(guard, r"HideTeleportPointer\(\);\s*return;")
+        race = (self.scripts / "RaceController.cs").read_text()
+        self.assertIn("if (moon) HomeMenu.CloseGraphicsDebug();", race.split("void NotifyPlaceChanged(", 1)[1].split("\n        }", 1)[0])
+        self.assertIn("HomeMenu.CloseGraphicsDebug();", race.split("void EnterBuilder(", 1)[1].split("\n        }", 1)[0])
+        stats = (self.scripts / "StatsOverlay.cs").read_text().split("else if (HomeMenu.GraphicsDebugVisible)", 1)[1]
+        self.assertIn("left = margin + 240f + margin;", stats.split("}", 1)[0])
+
+    def test_graphics_tour_comparisons(self):
+        runner = (self.scripts / "UiTourRunner.cs").read_text()
+        controls = (self.scripts / "UiControls.cs").read_text()
+        home = (self.scripts / "HomeMenu.cs").read_text()
+        for tier in ("Off", "Low", "Medium", "High"):
+            control = f'"pause.env.graphics.{tier.lower()}"'
+            self.assertIn(control, controls)
+            self.assertIn(f"UiTourRunner.Targeting({control})", home)
+            self.assertIn(f"{control}, () => post.CurrentTier, GraphicsTier.{tier}", runner)
+        for effect in ("Ao", "Bloom"):
+            self.assertIn(f'"debug.gfx.{effect.lower()}", () => post.{effect}Enabled', runner)
+        dock = runner.split('"08b_pause_graphics_debug.png"', 1)[1].split('"08b_race_manager.png"', 1)[0]
+        self.assertRegex(dock, r'(?s)"pause.btn.resume".*Require\(HomeMenu.GraphicsDebugVisible.*Capture\("08d_flight_graphics_debug.png"\)'
+                               r'.*"debug.gfx.close", \(\) => HomeMenu.GraphicsDebugVisible, false.*HomeMenu.SetPaused\(true\);')
+        high = "post.SetGraphicsTier(GraphicsTier.High, save: false);"
+        comparison = runner.split('BeginStep("Flight HUD and clouds"', 1)[1].split('BeginStep("3D clouds sky view"', 1)[0]
+        self.assertLess(comparison.index(high), comparison.index("WaitForMapFullyLoaded(120f)"))
+        locked = comparison.split('Capture("09_flight_clouds_perf.png")', 1)[1]
+        self.assertNotRegex(locked, r"WaitForMapFullyLoaded|camera\.|SetSky|SetTimeOfDay|Detail|FOV")
+        steps = locked.split("BeginStep(")[1:]
+        self.assertEqual(3, len(steps))
+        for step, name, changes in zip(steps, ("09b_flight_classic_off", "09c_flight_ao_only", "09d_flight_bloom_only"),
+                                       (["post.ApplyClassicOff();"], [high, "post.SetBloomEnabled(false);"],
+                                        ["post.SetAoEnabled(false);", "post.SetBloomEnabled(true);"])):
+            expected = changes + ["yield return Frames(2);", f'VerifyMapStillSettled("{name}.png");',
+                                  f'yield return Capture("{name}.png");', "_step.passed = true;"]
+            self.assertEqual(expected, [line.strip() for line in step.splitlines()[1:1 + len(expected)]])
+        self.assertTrue(locked.rstrip().endswith("yield return Frames(2);"))
+        self.assertIn(high, locked.split('Capture("09d_flight_bloom_only.png")', 1)[1])
+
     def test_terrain_shader_postprocess_and_native_sse(self):
         terrain = (self.assets / "Shaders/CesiumMatteTerrain.shader").read_text()
         post_shader = (self.assets / "Shaders/FlightPostProcess.shader").read_text()
@@ -4331,8 +4448,8 @@ class SourceChecks(unittest.TestCase):
         self.assertIn(f"guid: {guid}", graphics)
         self.assertIn("AddComponent<FlightPostProcess>()", camera)
         self.assertNotIn("OnRenderImage", post_cs)
-        self.assertIn("bool TryPrepare(Camera cam, out Material mat)", post_cs)
-        self.assertIn("if (!Enabled || GraphicsQuality <= 0.001f || HomeMenu.Open || ViewerBoot.IsQuitting || cam != _cam || !_material)", post_cs)
+        self.assertIn("bool TryPrepare(Camera cam, out Material mat, out FlightGraphicsFrame frame)", post_cs)
+        self.assertIn("if (!Enabled || CurrentTier == GraphicsTier.Off || HomeMenu.Open || ViewerBoot.IsQuitting || cam != _cam || !_material)", post_cs)
         self.assertIn("DestroyImmediate(_material);", post_cs)
 
         # Native SSE + persisted color/exposure configuration and Pause UI controls.
@@ -4353,39 +4470,38 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("saturate(_EnvTerrainEnhance.w)", terrain)
         for axis, toggle in zip("xyzw", ("TerrainClarity", "TriplanarDetail", "WaterReflections", "HeightFog")):
             self.assertIn("_EnvTerrainEnhance." + axis, terrain)
-            self.assertIn(toggle + "Enabled ? q : 0f", env)
+            self.assertIn(f"{toggle}Enabled ? weights.{axis} : 0f", env)
             self.assertIn("env." + toggle + "Enabled", post_cs)
         for token in ("SetGraphicsQuality(float quality)", "EnvironmentController.Instance?.ApplyTerrainEnhancements()",
-                      "CasEnabled ? Sharpness * q : 0f", "FxaaEnabled ? AaStrength * q : 0f",
-                      "FilmicEnabled ? ExposureEv * q : 0f", "Mathf.Lerp(1f, Contrast, q)",
-                      "Mathf.Lerp(1f, Saturation, q)", "(isMoon ? 0.5f : TonemapAmount) * q"):
+                      "CasEnabled ? Sharpness * casWeight : 0f", "FxaaEnabled ? AaStrength * fxaaWeight : 0f",
+                      "FilmicEnabled ? ExposureEv * filmicWeight : 0f", "Mathf.Lerp(1f, Contrast, filmicWeight)",
+                      "Mathf.Lerp(1f, Saturation, filmicWeight)", "(isMoon ? 0.5f : TonemapAmount) * filmicWeight"):
             self.assertIn(token, post_cs)
-        for action, value in (("ApplyClassicOff", "0f"), ("ApplyEnhancedAll", "1f")):
+        for action, tier in (("ApplyClassicOff", "Off"), ("ApplyEnhancedAll", "High")):
             body = post_cs.split("void " + action + "()", 1)[1].split("\n        }", 1)[0]
-            self.assertIn("SetGraphicsQuality(" + value + ")", body)
-            self.assertIn("FlushConfigSave()", body)
-        enhanced = post_cs.split("void ApplyEnhancedAll()", 1)[1].split("\n        }", 1)[0]
-        for toggle in ("Enabled", "FxaaEnabled", "CasEnabled", "FilmicEnabled", "env.TerrainClarityEnabled",
+            self.assertIn(f"SetGraphicsTier(GraphicsTier.{tier}, save: true)", body)
+        toggles = post_cs.split("void SetFeatureToggles(bool enabled)", 1)[1].split("\n        }", 1)[0]
+        for toggle in ("FxaaEnabled", "CasEnabled", "FilmicEnabled", "env.TerrainClarityEnabled",
                        "env.TriplanarDetailEnabled", "env.WaterReflectionsEnabled", "env.HeightFogEnabled"):
-            self.assertRegex(enhanced, rf"\b{re.escape(toggle)} = [^;]*true;")
-        self.assertIn("ApplyEnhancedAll();", post_cs.split("void ResetAdjustments()", 1)[1].split("\n        }", 1)[0])
+            self.assertRegex(toggles, rf"\b{re.escape(toggle)} = (?:[\w.]+ = )*enabled;")
         tabs = home.split("private static void DrawPauseFlight(", 1)[1]
         flight, environment = tabs.split("private static void DrawPauseEnvironment(", 1)
-        environment, debug = environment.split("private static bool DrawGraphicsDebug(", 1)
+        debug = environment.split("private static void DrawGraphicsDebug(", 1)[1]
+        environment = environment.split("\n        }", 1)[0]
         for control in ("pause.detail", "pause.toggle.native_sse"):
             self.assertIn(control, flight)
             self.assertNotIn(control, environment)
-        for control in ("pause.env.graphics_quality", "pause.toggle.graphics_debug"):
+        for control in ("UiControls.NotchedSlider(", "pause.toggle.graphics_debug"):
             self.assertIn(control, environment)
             self.assertNotIn(control, flight)
         debug = debug.split("\n        }", 1)[0]
         card = environment.split('"Graphics"', 1)[1].split("\n        }", 1)[0]
-        self.assertEqual(1, card.count("GraphicsSlider("))
+        self.assertEqual(1, card.count("UiControls.NotchedSlider("))
         self.assertNotIn("UiControls.Slider(", card)
         self.assertNotIn("debug.gfx.", environment)
         self.assertNotIn("pause.env.exposure", environment)
         self.assertIn("UiTourRunner.BeginScrollView", debug)
-        for control in ("clarity", "triplanar", "water", "height_fog", "postprocess", "fxaa", "cas", "filmic",
+        for control in ("clarity", "triplanar", "water", "height_fog", "postprocess", "ao", "bloom", "fxaa", "cas", "filmic",
                         "exposure", "sharpness", "contrast", "saturation", "classic", "enhanced", "reset"):
             self.assertIn(f'"debug.gfx.{control}"', debug)
 

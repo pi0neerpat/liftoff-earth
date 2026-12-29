@@ -38,6 +38,8 @@ namespace LiftoffPassthru
     {
         private GUIStyle _style;
 
+        internal const float PausedBadgeSpace = 24f;
+
         private void OnGUI()
         {
             if (Event.current.type != EventType.Repaint) return;
@@ -58,7 +60,7 @@ namespace LiftoffPassthru
                 {
                     var hotkeys = HomeMenu.ArrangePause(ViewerUi.Width, ViewerUi.Height).Hotkeys;
                     x = hotkeys.xMax - w;
-                    y = hotkeys.yMin - h - 4f;
+                    y = hotkeys.yMin - PausedBadgeSpace;
                 }
 
                 var rect = new Rect(x, y, w, h);

@@ -167,6 +167,12 @@ namespace LiftoffPassthru
                 bottom = viewH - 128f;
                 if (viewW < 440f) return Rect.zero;
             }
+            else if (HomeMenu.GraphicsDebugVisible)
+            {
+                // Reserve the compact dock and a gutter before fitting the stats column.
+                left = margin + 240f + margin;
+                right = hud.Speed.xMin - margin;
+            }
             else if (viewW < 440f)
             {
                 left = margin;

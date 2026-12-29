@@ -111,9 +111,9 @@ Shader "Liftoff/CesiumMatteTerrain"
                 float3 viewDir = (_WorldSpaceCameraPos - i.worldPos) / max(dist, 0.001);
 
                 // Sign-invariant geometric axis weights only (never flips sign or shades vertical tile skirts).
-                float3 geoN = cross(ddx(i.worldPos), ddy(i.worldPos));
+                float3 geoN = abs(cross(ddx(i.worldPos), ddy(i.worldPos)));
                 float geoLenSq = dot(geoN, geoN);
-                float3 absN = geoLenSq > 1e-10 ? abs(geoN) * rsqrt(geoLenSq) : float3(0.0, 1.0, 0.0);
+                float3 absN = geoLenSq > 1e-10 ? geoN * rsqrt(geoLenSq) : float3(0.0, 1.0, 0.0);
 
                 // Heuristic mask for flat, dark/cool water bodies (horizontal surfaces only).
                 half albedoLum = dot(albedo.rgb, half3(0.299h, 0.587h, 0.114h));
@@ -185,14 +185,23 @@ Shader "Liftoff/CesiumMatteTerrain"
                     float heightAboveFloor = max(0.0, i.worldPos.y - (_WorldSpaceCameraPos.y - 55.0));
                     float heightFactor = lerp(0.68, 1.0, exp(-heightAboveFloor * 0.0022));
                     float farCutoff = smoothstep(_EnvFogParams.y * 0.72, _EnvFogParams.y, dist);
-                    float fogAmount = saturate(max(expFog * heightFactor, farCutoff));
+                    float aerialDist = saturate(smoothstep(_EnvFogParams.x * 0.25, _EnvFogParams.y * 0.92, dist));
+                    float fogAmount = saturate(max(expFog * heightFactor * lerp(0.55, 1.0, aerialDist), farCutoff));
                     half sunAlign = saturate((half)dot(-viewDir, sunDir));
                     half mie = pow(sunAlign, 5.0h) * daylight * (0.22h + 0.32h * (half)haze);
-                    half3 fogRgb = _EnvFogColor.rgb + _EnvSunColor.rgb * half3(0.38h, 0.24h, 0.11h) * (mie * (half)fogAmount);
+                    half aerial = (half)aerialDist * daylight;
+                    half3 coolHaze = lerp(_EnvFogColor.rgb, _EnvZenithColor.rgb, 0.22h);
+                    half3 fogRgb = lerp(_EnvFogColor.rgb, coolHaze, aerial);
+                    fogRgb += _EnvSunColor.rgb * half3(0.38h, 0.24h, 0.11h) * (mie * (half)fogAmount);
                     float legacyFogStart = lerp(_EnvFogParams.x, _EnvFogParams.x * 0.45, haze);
                     float legacyFog = smoothstep(legacyFogStart, _EnvFogParams.y, dist);
                     half3 legacyColor = lerp(color.rgb, _EnvFogColor.rgb, legacyFog * _EnvFogParams.z);
-                    half3 heightColor = lerp(color.rgb, fogRgb, fogAmount * _EnvFogParams.z);
+                    half lum = dot(color.rgb, half3(0.299h, 0.587h, 0.114h));
+                    half3 distant = lerp(color.rgb, lum.xxx, 0.16h * aerial);
+                    half valley = saturate(((half)heightFactor - 0.68h) / 0.32h);
+                    half lift = valley * aerial * (1.0h - (half)aerialDist) * saturate(1.0h - 2.0h * lum);
+                    distant += half3(0.05h, 0.08h, 0.12h) * lift;
+                    half3 heightColor = lerp(distant, fogRgb, fogAmount * _EnvFogParams.z);
                     color.rgb = lerp(legacyColor, heightColor, saturate(_EnvTerrainEnhance.w));
                 }
                 return color;

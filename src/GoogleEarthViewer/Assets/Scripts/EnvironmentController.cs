@@ -171,6 +171,7 @@ namespace LiftoffPassthru
 
         public void ToggleHeadlight() => SetHeadlight(!IsHeadlightActive);
 
+        public bool IsMoon => OnMoon;
         private static bool OnMoon => WorldTiles.Instance && WorldTiles.Instance.IsMoon;
 
         private void Update()
@@ -190,10 +191,17 @@ namespace LiftoffPassthru
 
         public void ApplyTerrainEnhancements()
         {
-            float q = Mathf.Clamp01(ViewerKey.Config.graphicsQuality);
+            var tier = (GraphicsTier)ViewerConfig.GraphicsQualityToTier(ViewerKey.Config.graphicsQuality);
+            Vector4 weights = tier switch
+            {
+                GraphicsTier.Low => new Vector4(0.40f, 0f, 0f, 0.40f),
+                GraphicsTier.Medium => new Vector4(0.75f, 0.65f, 0.60f, 0.75f),
+                GraphicsTier.High => Vector4.one,
+                _ => Vector4.zero
+            };
             Shader.SetGlobalVector(EnvTerrainEnhance, OnMoon ? Vector4.zero : new Vector4(
-                TerrainClarityEnabled ? q : 0f, TriplanarDetailEnabled ? q : 0f,
-                WaterReflectionsEnabled ? q : 0f, HeightFogEnabled ? q : 0f));
+                TerrainClarityEnabled ? weights.x : 0f, TriplanarDetailEnabled ? weights.y : 0f,
+                WaterReflectionsEnabled ? weights.z : 0f, HeightFogEnabled ? weights.w : 0f));
         }
 
         public void ApplyAll()

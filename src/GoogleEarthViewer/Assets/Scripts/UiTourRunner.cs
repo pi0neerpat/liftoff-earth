@@ -1019,15 +1019,30 @@ namespace LiftoffPassthru
                 yield return Change("Partly cloudy sky", "pause.env.sky.1", () => (int)env.Sky, (int)EnvironmentController.SkyPreset.PartlyCloudy);
                 yield return Change("Daylight", "pause.env.time.1", () => env.CurrentTimePresetName, "Day");
 
-                yield return Change("Open Graphics Debug", "pause.toggle.graphics_debug",
-                    () => _controls.ContainsKey("debug.gfx.close"), true, "08b_pause_graphics_debug.png");
                 var post = FlightPostProcess.Instance;
+                Require(post, "Flight post-processing is unavailable.");
+                yield return Change("Quality Off", "pause.env.graphics.off", () => post.CurrentTier, GraphicsTier.Off);
+                yield return Change("Quality Low", "pause.env.graphics.low", () => post.CurrentTier, GraphicsTier.Low);
+                yield return Change("Quality Medium", "pause.env.graphics.medium", () => post.CurrentTier, GraphicsTier.Medium);
+                yield return Change("Quality High", "pause.env.graphics.high", () => post.CurrentTier, GraphicsTier.High);
+                yield return Change("Open Graphics Debug", "pause.toggle.graphics_debug",
+                    () => HomeMenu.GraphicsDebugVisible && _controls.ContainsKey("debug.gfx.close"), true, "08b_pause_graphics_debug.png");
+                yield return Flip("Ambient Occlusion", "debug.gfx.ao", () => post.AoEnabled);
+                yield return Flip("Bloom", "debug.gfx.bloom", () => post.BloomEnabled);
                 Vector4 Terrain() => Shader.GetGlobalVector("_EnvTerrainEnhance");
                 yield return Change("Disable Terrain Clarity", "debug.gfx.clarity", () => (env.TerrainClarityEnabled, Terrain().x), (false, 0f));
                 yield return Change("Restore Terrain Clarity", "debug.gfx.clarity", () => (env.TerrainClarityEnabled, Terrain().x), (true, post.GraphicsQuality));
-                yield return Change("Classic", "debug.gfx.classic", () => (post.GraphicsQuality, Terrain()), (0f, Vector4.zero));
-                yield return Change("Enhanced", "debug.gfx.enhanced", () => (post.GraphicsQuality, Terrain(), post.Enabled), (1f, Vector4.one, true));
-                yield return Change("Close Graphics Debug", "debug.gfx.close", () => _controls.ContainsKey("debug.gfx.close"), false);
+                yield return Change("Classic", "debug.gfx.classic", () => (post.CurrentTier, Terrain(), post.Enabled), (GraphicsTier.Off, Vector4.zero, false));
+                yield return Change("Enhanced", "debug.gfx.enhanced", () => (post.CurrentTier, Terrain(), post.Enabled), (GraphicsTier.High, Vector4.one, true));
+                yield return Change("Resume with Graphics Debug", "pause.btn.resume", () => HomeMenu.Paused, false);
+                BeginStep("Graphics Debug in Flight", "inspect");
+                yield return Frames(2);
+                Require(HomeMenu.GraphicsDebugVisible && _controls.ContainsKey("debug.gfx.close"), "Graphics Debug did not stay open in Flight.");
+                yield return Capture("08d_flight_graphics_debug.png");
+                _step.passed = true;
+                yield return Change("Close Graphics Debug", "debug.gfx.close", () => HomeMenu.GraphicsDebugVisible, false);
+                HomeMenu.SetPaused(true);
+                yield return Frames(4);
             }
             else
             {
@@ -1107,14 +1122,41 @@ namespace LiftoffPassthru
                     BeginStep("Flight HUD and clouds", "inspect");
                     env.SetSky(EnvironmentController.SkyPreset.PartlyCloudy);
                     env.SetTimeOfDay(14f);
+                    var post = FlightPostProcess.Instance;
+                    post.SetGraphicsTier(GraphicsTier.High, save: false);
                     camera.TourSkyPitchOverride = 10f;
-                    yield return WaitForMapFullyLoaded(90f);
+                    yield return WaitForMapFullyLoaded(120f);
                     CheckFlightHud();
                     yield return CheckCloudFrames();
                     VerifyMapStillSettled("09_flight_clouds_perf.png");
                     yield return Capture("09_flight_clouds_perf.png");
                     _step.passed = true;
 
+                    BeginStep("Classic Off", "inspect");
+                    post.ApplyClassicOff();
+                    yield return Frames(2);
+                    VerifyMapStillSettled("09b_flight_classic_off.png");
+                    yield return Capture("09b_flight_classic_off.png");
+                    _step.passed = true;
+
+                    BeginStep("High with AO only", "inspect");
+                    post.SetGraphicsTier(GraphicsTier.High, save: false);
+                    post.SetBloomEnabled(false);
+                    yield return Frames(2);
+                    VerifyMapStillSettled("09c_flight_ao_only.png");
+                    yield return Capture("09c_flight_ao_only.png");
+                    _step.passed = true;
+
+                    BeginStep("High with Bloom only", "inspect");
+                    post.SetAoEnabled(false);
+                    post.SetBloomEnabled(true);
+                    yield return Frames(2);
+                    VerifyMapStillSettled("09d_flight_bloom_only.png");
+                    yield return Capture("09d_flight_bloom_only.png");
+                    _step.passed = true;
+
+                    post.SetGraphicsTier(GraphicsTier.High, save: false);
+                    yield return Frames(2);
                     BeginStep("3D clouds sky view", "inspect");
                     camera.TourSkyPitchOverride = 27f;
                     yield return WaitForMapFullyLoaded(15f);
@@ -1209,6 +1251,10 @@ namespace LiftoffPassthru
 
             bool cache = cfg.researchTileCache, fps = FpsCounter.Visible, stats = StatsOverlay.Visible, props = DroneProxy.HidePropellers;
             var env = EnvironmentController.Instance;
+            var post = FlightPostProcess.Instance;
+            var tier = post ? post.CurrentTier : default;
+            bool ao = post && post.AoEnabled, bloom = post && post.BloomEnabled, enabled = post && post.Enabled;
+            bool postProcessing = cfg.postProcessing;
             var sky = env ? env.Sky : default;
             float hours = env ? env.TimeOfDayHours : 0f;
             bool fog = env && env.FogEnabled, headlight = env && env.HeadlightEnabled, headlightAuto = env && env.HeadlightAuto;
@@ -1263,6 +1309,15 @@ namespace LiftoffPassthru
                 while (stack.Count != 0) (stack.Pop() as IDisposable)?.Dispose();
                 _input.Clear();
                 if (HomeMenu.Paused) HomeMenu.SetPaused(false);
+                HomeMenu.CloseGraphicsDebug();
+                if (post)
+                {
+                    post.SetGraphicsTier(tier, save: false);
+                    post.SetAoEnabled(ao);
+                    post.SetBloomEnabled(bloom);
+                    post.Enabled = enabled;
+                    cfg.postProcessing = postProcessing;
+                }
                 RestoreDetail();
                 cfg.researchTileCache = cache;
                 FpsCounter.Visible = fps;

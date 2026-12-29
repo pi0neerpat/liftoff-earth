@@ -206,6 +206,16 @@ namespace LiftoffPassthru
 
             Vector3 mousePos = Input.mousePosition;
             float now = Time.unscaledTime;
+            if (HomeMenu.GraphicsDebugVisible &&
+                (HomeMenu.GraphicsDebugOwnsPointer || HomeMenu.PointerInGraphicsDebug(mousePos)))
+            {
+                _cursorInitialized = true;
+                _lastMousePos = mousePos;
+                _cursorHideAt = now + 3f;
+                Cursor.visible = true;
+                HideTeleportPointer();
+                return;
+            }
             if (!_cursorInitialized)
             {
                 _cursorInitialized = true;

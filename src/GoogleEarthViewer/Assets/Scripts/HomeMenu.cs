@@ -21,6 +21,7 @@ namespace LiftoffPassthru
             get => Mode == AppMode.Home;
             set
             {
+                if (value) CloseGraphicsDebug();
                 if (value && !Open) PlaceThumbnailStore.Instance?.CancelPending();
                 Mode = value ? AppMode.Home : AppMode.Flight;
             }
@@ -60,7 +61,7 @@ namespace LiftoffPassthru
         }
         internal void ScrollTopForTour() { _scroll = Vector2.zero; }
         private static bool _resumeGoggles;
-        internal static void ClearPause() { Paused = false; _resumeGoggles = false; _graphicsDebugOpen = false; }
+        internal static void ClearPause() { Paused = false; _resumeGoggles = false; }
         /// <summary>True while a Home text field has the keyboard.</summary>
         internal static bool Typing;
 
@@ -71,6 +72,41 @@ namespace LiftoffPassthru
         private int _pauseTab;
         private static bool _graphicsDebugOpen;
         private static Vector2 _graphicsDebugScroll;
+        private static Rect _graphicsDebugRect;
+        private static bool _graphicsDebugCaptured;
+        private static int _graphicsDebugHotControl;
+
+        internal static bool GraphicsDebugVisible => _graphicsDebugOpen && !Open &&
+            !(WorldTiles.Instance && WorldTiles.Instance.IsMoon) &&
+            !(RaceController.Instance && RaceController.Instance.IsBuilderActive) &&
+            !ViewerBoot.IsQuitting && !KeyPrompt.Active;
+
+        internal static bool GraphicsDebugOwnsPointer => _graphicsDebugCaptured ||
+            (_graphicsDebugHotControl != 0 && GUIUtility.hotControl == _graphicsDebugHotControl);
+
+        internal static bool PointerInGraphicsDebug(Vector2 screenPos) => GraphicsDebugVisible &&
+            _graphicsDebugRect.Contains(new Vector2(screenPos.x, Screen.height - screenPos.y) / ViewerUi.Scale);
+
+        internal static void CloseGraphicsDebug()
+        {
+            _graphicsDebugOpen = false;
+            ClearGraphicsPointer();
+        }
+
+        private static void ClearGraphicsPointer()
+        {
+            ReleaseGraphicsPointer();
+            _graphicsDebugRect = Rect.zero;
+        }
+
+        private static void ReleaseGraphicsPointer()
+        {
+            if (_graphicsDebugHotControl != 0 && GUIUtility.hotControl == _graphicsDebugHotControl)
+                GUIUtility.hotControl = 0;
+            _graphicsDebugHotControl = 0;
+            _graphicsDebugCaptured = false;
+        }
+
         private string _pausePlaceLabel, _pausePlaceName = "";
         private bool _picker, _keyWasRequired, _wasOpen, _scrollToSelected, _settingsOpen;
         private bool _moonPanel, _changeMoonToken;
@@ -119,10 +155,21 @@ namespace LiftoffPassthru
         private static readonly string[] TimeLabels = { "Dawn", "Day", "Golden", "Dusk", "Night" };
         private static int _shownMinute = -1;
         private static string _clockText;
-        private static int _shownQuality = -1, _shownContrast = -1;
-        private static string _graphicsQualityText = "100%", _contrastText = "103%";
-        private static float _shownExposure = float.NaN, _shownSharpness = float.NaN, _shownSaturation = float.NaN;
-        private static string _exposureText = "+0.0", _sharpnessText = "22%", _saturationText = "104%";
+        private struct GraphicsValue
+        {
+            private int _shown;
+            public string Text;
+            public void Refresh(float value, int scale = 100, string format = "0.00")
+            {
+                int next = Mathf.RoundToInt(value * scale);
+                if (Text != null && next == _shown) return;
+                _shown = next;
+                Text = (next / (float)scale).ToString(format, CultureInfo.InvariantCulture);
+            }
+        }
+
+        private static GraphicsValue _aoIntensity, _aoRadius, _bloomIntensity, _bloomThreshold;
+        private static GraphicsValue _exposure, _sharpness, _contrast, _saturation;
 
         // ---------- cards (strings rebuilt only when the list or the stats change) ----------
 
@@ -173,6 +220,8 @@ namespace LiftoffPassthru
 
         private void Update()
         {
+            if (_graphicsDebugOpen && WorldTiles.Instance && WorldTiles.Instance.IsMoon) CloseGraphicsDebug();
+            if (_graphicsDebugRect.width > 0f && !GraphicsDebugVisible) ClearGraphicsPointer();
             if (ViewerBoot.IsQuitting) return;
             if (KeyPrompt.Active) { _keyWasRequired = true; Open = false; }
             else if (_keyWasRequired) { _keyWasRequired = false; Open = true; }
@@ -205,6 +254,7 @@ namespace LiftoffPassthru
                 EndShiftedFlight();
             if (!Open)
             {
+                if (Paused || GraphicsDebugVisible) RefreshGraphicsText();
                 if (Paused) RefreshPauseText();
                 else if (_raceAfterAnchorReturn != RaceMode.Off && world && !world.PlaceLoadPending)
                 {
@@ -552,36 +602,20 @@ namespace LiftoffPassthru
             }
             var env = EnvironmentController.Instance;
             if (env) ClockText(env.TimeOfDayHours);
+        }
+
+        private static void RefreshGraphicsText()
+        {
             var post = FlightPostProcess.Instance;
             if (!post) return;
-            int quality = Mathf.RoundToInt(post.GraphicsQuality * 100f);
-            if (quality != _shownQuality)
-            {
-                _shownQuality = quality;
-                _graphicsQualityText = quality == 0 ? "Off" : quality + "%";
-            }
-            int contrast = Mathf.RoundToInt(post.Contrast * 100f);
-            if (contrast != _shownContrast)
-            {
-                _shownContrast = contrast;
-                _contrastText = contrast + "%";
-            }
-            float exposureEv = post.ExposureEv, sharpness = post.Sharpness, saturation = post.Saturation;
-            if (!Mathf.Approximately(exposureEv, _shownExposure))
-            {
-                _shownExposure = exposureEv;
-                _exposureText = string.Format(CultureInfo.InvariantCulture, "{0:+0.0;-0.0;+0.0}", exposureEv);
-            }
-            if (!Mathf.Approximately(sharpness, _shownSharpness))
-            {
-                _shownSharpness = sharpness;
-                _sharpnessText = string.Format(CultureInfo.InvariantCulture, "{0:0}%", sharpness * 100f);
-            }
-            if (!Mathf.Approximately(saturation, _shownSaturation))
-            {
-                _shownSaturation = saturation;
-                _saturationText = string.Format(CultureInfo.InvariantCulture, "{0:0}%", saturation * 100f);
-            }
+            _aoIntensity.Refresh(post.AoIntensity);
+            _aoRadius.Refresh(post.AoRadius);
+            _bloomIntensity.Refresh(post.BloomIntensity);
+            _bloomThreshold.Refresh(post.BloomThreshold);
+            _exposure.Refresh(post.ExposureEv, 10, "+0.0;-0.0;+0.0");
+            _sharpness.Refresh(post.Sharpness, 100, "0%");
+            _contrast.Refresh(post.Contrast, 100, "0%");
+            _saturation.Refresh(post.Saturation, 100, "0%");
         }
 
         private static void ClockText(float hours)
@@ -969,7 +1003,7 @@ namespace LiftoffPassthru
 
         private void OnGUI()
         {
-            if (ViewerBoot.IsQuitting || KeyPrompt.Active || (!Open && !Paused)) return;
+            if (ViewerBoot.IsQuitting || KeyPrompt.Active || (!Open && !Paused && !GraphicsDebugVisible)) return;
             GUI.depth = Open ? 1 : -1;
             using (ViewerUi.Begin())
             using (UiTourRunner.BeginGuiPass())
@@ -978,7 +1012,8 @@ namespace LiftoffPassthru
                 float w = ViewerUi.Width, h = ViewerUi.Height;
                 if (!Open)
                 {
-                    DrawPause(w, h);
+                    if (Paused) DrawPause(w, h);
+                    else DrawFlightGraphicsDebug(w, h);
                     return;
                 }
                 GUI.skin = HomeSkin.Skin;   // the map picker's buttons and search field pick this up too
@@ -1149,8 +1184,6 @@ namespace LiftoffPassthru
             var layout = ArrangePause(w, h);
             UiTourRunner.RecordControl("pause.hotkeys", layout.Hotkeys);
             DrawHotkeys(layout.Hotkeys);
-            if (Paused && _graphicsDebugOpen && !(WorldTiles.Instance && WorldTiles.Instance.IsMoon)
-                && DrawGraphicsDebug(layout, w, h)) return;
             Rect card = layout.Drawer;
             UiTourRunner.RecordControl("pause.drawer", card);
             UiControls.SectionCard(card);
@@ -1193,13 +1226,29 @@ namespace LiftoffPassthru
             if (tab != _pauseTab) { _pauseTab = tab; _pauseScroll = Vector2.zero; }
             y += 42f;
             var view = new Rect(x, y, width, card.yMax - 12f - y);
+            if (GraphicsDebugVisible)
+            {
+                float left = w - 12f - 340f, top = card.y;
+                float bottom = layout.Hotkeys.yMin - VersionOverlay.PausedBadgeSpace - 12f;
+                Rect stats = StatsOverlay.ComputePanelRect(w, h, StatsOverlay.PanelHeight);
+                if (stats.height > 0f && stats.xMax + 12f > left) top = Mathf.Max(top, stats.yMax + 12f);
+                if (left < card.xMax + 12f || bottom - top < 120f)
+                {
+                    DrawGraphicsDebug(view);
+                    return;
+                }
+                DrawGraphicsDebug(new Rect(left, top, 340f, bottom - top));
+            }
             float contentHeight = _pauseTab == 0 ? (RaceController.Instance ? 382f : 258f)
-                : WorldTiles.Instance && WorldTiles.Instance.IsMoon ? 54f : 415f;
+                : WorldTiles.Instance && WorldTiles.Instance.IsMoon ? 54f : 463f;
             bool scroll = contentHeight > view.height;
             float contentWidth = width - (scroll ? 12f : 0f);
             var skin = GUI.skin;
             GUI.skin = HomeSkin.Skin;
-            if (scroll && UiTourRunner.Targeting("pause.toggle.graphics_debug")) _pauseScroll.y = contentHeight - view.height;
+            if (scroll && (UiTourRunner.Targeting("pause.toggle.graphics_debug") ||
+                UiTourRunner.Targeting("pause.env.graphics_quality") || UiTourRunner.Targeting("pause.env.graphics.off") ||
+                UiTourRunner.Targeting("pause.env.graphics.low") || UiTourRunner.Targeting("pause.env.graphics.medium") ||
+                UiTourRunner.Targeting("pause.env.graphics.high"))) _pauseScroll.y = contentHeight - view.height;
             _pauseScroll = UiTourRunner.BeginScrollView(view, _pauseScroll, new Rect(0f, 0f, contentWidth, contentHeight), false, scroll);
             if (_pauseTab == 0) DrawPauseFlight(0f, 0f, contentWidth);
             else DrawPauseEnvironment(0f, 0f, contentWidth);
@@ -1322,13 +1371,16 @@ namespace LiftoffPassthru
             var post = FlightPostProcess.Instance;
             if (!post) return;
             y += 52f;
-            UiControls.InsetCard(new Rect(x - 10f, y, width + 20f, 106f));
+            UiControls.InsetCard(new Rect(x - 10f, y, width + 20f, 154f));
             GUI.Label(new Rect(x, y + 7f, width, 22f), "Graphics", HomeSkin.Heading);
-            float quality = GraphicsSlider(x, y + 30f, width, "Visual Quality", _graphicsQualityText,
-                post.GraphicsQuality, 0f, 1f, "pause.env.graphics_quality");
-            if (quality != post.GraphicsQuality) post.SetGraphicsQuality(quality);
-            if (GraphicsButton(new Rect(x, y + 64f, width, 32f), "Graphics Debug", "pause.toggle.graphics_debug"))
-                _graphicsDebugOpen = !_graphicsDebugOpen;
+            GUI.Label(new Rect(x, y + 31f, width, 22f), "Visual Quality", HomeSkin.Note);
+            int tier = UiControls.NotchedSlider(new Rect(x, y + 54f, width, 48f), (int)post.CurrentTier);
+            if (tier != (int)post.CurrentTier) post.SetGraphicsTier((GraphicsTier)tier, save: true);
+            if (GraphicsButton(new Rect(x, y + 112f, width, 32f), "Graphics Debug", "pause.toggle.graphics_debug"))
+            {
+                if (_graphicsDebugOpen) CloseGraphicsDebug();
+                else _graphicsDebugOpen = true;
+            }
         }
 
         private static bool GraphicsButton(Rect rect, string label, string id)
@@ -1337,51 +1389,99 @@ namespace LiftoffPassthru
             return UiControls.Secondary(rect, label);
         }
 
-        private static float GraphicsSlider(float x, float y, float width, string label, string text,
-            float value, float min, float max, string id)
+        private static readonly string[] TierIds =
+            { "debug.gfx.tier.off", "debug.gfx.tier.low", "debug.gfx.tier.medium", "debug.gfx.tier.high" };
+
+        private static void DrawFlightGraphicsDebug(float w, float h)
         {
-            GUI.Label(new Rect(x, y, 98f, 24f), label, HomeSkin.Note);
-            GUI.Label(new Rect(x + width - 46f, y, 46f, 24f), text, HomeSkin.Mono);
-            return UiControls.Slider(new Rect(x + 100f, y, width - 160f, 24f), value, min, max, id);
+            var hud = FlightCamera.ComputeHudLayout(w, h);
+            float right = Mathf.Min(w - 12f, hud.Speed.xMin - 12f);
+            Rect stats = StatsOverlay.ComputePanelRect(w, h, StatsOverlay.PanelHeight);
+            if (StatsOverlay.Visible && stats.width > 0f) right = Mathf.Min(right, stats.xMin - 12f);
+            float width = Mathf.Min(340f, right - 12f);
+            float height = Mathf.Max(0f, hud.LinkLost.yMin - 12f - 92f);
+            DrawGraphicsDebug(new Rect(12f, 92f, width, height));
         }
 
-        // On very small screens Close returns to the drawer instead of squeezing two panels side by side.
-        private static bool DrawGraphicsDebug(PauseLayout layout, float w, float h)
+        private static void DrawGraphicsDebug(Rect panel)
         {
             var env = EnvironmentController.Instance;
             var post = FlightPostProcess.Instance;
-            if (!env || !post) return false;
-
-            const float gap = 12f, contentHeight = 424f;
-            float width = Mathf.Min(340f, w - layout.Drawer.xMax - 2f * gap);
-            float top = layout.Drawer.y;
-            float bottom = Mathf.Min(h - gap, layout.Hotkeys.yMin - gap);
-            if (StatsOverlay.Visible)
+            if (!env || !post || panel.width <= 0f || panel.height <= 0f)
             {
-                Rect perf = StatsOverlay.ComputePanelRect(w, h, StatsOverlay.PanelHeight);
-                if (perf.xMax + gap > w - gap - width) top = Mathf.Max(top, perf.yMax + gap);
+                ClearGraphicsPointer();
+                return;
             }
-            bool replaceDrawer = width < 292f || bottom - top < 132f;
-            Rect panel = replaceDrawer ? layout.Drawer :
-                new Rect(w - gap - width, top, width, Mathf.Min(contentHeight + 62f, bottom - top));
-            UiControls.SectionCard(panel);
-            GUI.Label(new Rect(panel.x + gap, panel.y + 10f, panel.width - 106f, 30f), "Graphics Debug", HomeSkin.Heading);
-            if (GraphicsButton(new Rect(panel.xMax - 84f, panel.y + 10f, 72f, 30f), "Close", "debug.gfx.close"))
-                _graphicsDebugOpen = false;
 
-            var view = new Rect(panel.x + gap, panel.y + 50f, panel.width - 2f * gap, panel.height - 62f);
-            bool scroll = view.height < contentHeight;
-            width = view.width - (scroll ? 12f : 0f);
+            _graphicsDebugRect = panel;
+            UiTourRunner.RecordControl("debug.gfx.panel", panel);
+            Event e = Event.current;
+            if (e.type == EventType.MouseDown && panel.Contains(e.mousePosition) && GUIUtility.hotControl == 0)
+                _graphicsDebugCaptured = true;
+            bool release = e.type == EventType.MouseUp || e.type == EventType.Ignore;
+
+            bool compact = panel.width < 256f;
+            const float pad = 8f;
+            float x = panel.x + pad, y = panel.y + 5f, inner = panel.width - 2f * pad;
+            UiControls.SectionCard(panel);
+            GUI.Label(new Rect(x, y, inner - 66f, 26f), "Graphics Debug", HomeSkin.Heading);
+            if (GraphicsButton(new Rect(x + inner - 62f, y, 62f, 26f), "Close", "debug.gfx.close"))
+            {
+                CloseGraphicsDebug();
+                return;
+            }
+
+            int columns = compact ? 2 : 4;
+            float step = (inner + 4f) / columns;
+            y += 30f;
+            for (int i = 0; i < TierIds.Length; i++)
+            {
+                var button = new Rect(x + i % columns * step, y + i / columns * 27f, step - 4f, 24f);
+                UiTourRunner.RecordControl(TierIds[i], button);
+                if (i == 0) UiTourRunner.RecordControl("debug.gfx.classic", button);
+                if (i == 3) UiTourRunner.RecordControl("debug.gfx.enhanced", button);
+                if (UiControls.TierButton(button, i, i == (int)post.CurrentTier))
+                    post.SetGraphicsTier((GraphicsTier)i, save: true);
+            }
+            y += compact ? 54f : 27f;
+            var view = new Rect(x, y, inner, Mathf.Max(1f, panel.yMax - pad - y));
+            const float row = 34f;
+            float sliderHeight = compact ? 48f : 30f;
+            float contentHeight = 11f * row + 8f * sliderHeight; // Ten toggles and Reset share a row height.
+            bool scroll = contentHeight > view.height;
+            float width = inner - (scroll ? 12f : 0f);
             var skin = GUI.skin;
             GUI.skin = HomeSkin.Skin;
-            if (scroll && UiTourRunner.Targeting("debug.gfx.classic")) _graphicsDebugScroll.y = contentHeight - view.height;
             _graphicsDebugScroll = UiTourRunner.BeginScrollView(view, _graphicsDebugScroll,
                 new Rect(0f, 0f, width, contentHeight), false, scroll);
+            y = 0f;
 
-            bool clarity = UiControls.ToggleRow(new Rect(0f, 0f, width, 30f), "Terrain Clarity", null, env.TerrainClarityEnabled, "debug.gfx.clarity");
-            bool detail = UiControls.ToggleRow(new Rect(0f, 34f, width, 30f), "Triplanar Detail", null, env.TriplanarDetailEnabled, "debug.gfx.triplanar");
-            bool water = UiControls.ToggleRow(new Rect(0f, 68f, width, 30f), "Water Reflections", null, env.WaterReflectionsEnabled, "debug.gfx.water");
-            bool fog = UiControls.ToggleRow(new Rect(0f, 102f, width, 30f), "Height Fog + Mie", null, env.HeightFogEnabled, "debug.gfx.height_fog");
+            Rect NextRow(string id, float height)
+            {
+                var rect = new Rect(0f, y, width, height - 4f);
+                y += height;
+                if (scroll && UiTourRunner.Targeting(id))
+                    _graphicsDebugScroll.y = Mathf.Clamp(rect.center.y - view.height * 0.5f, 0f, contentHeight - view.height);
+                return rect;
+            }
+
+            bool Toggle(string id, string label, bool value) =>
+                UiControls.ToggleRow(NextRow(id, row), label, null, value, id);
+
+            float Slider(string id, string label, string text, float value, float min, float max)
+            {
+                Rect r = NextRow(id, sliderHeight);
+                GUI.Label(new Rect(0f, r.y, compact ? width - 46f : 110f, 22f), label, HomeSkin.Note);
+                GUI.Label(new Rect(width - 40f, r.y, 40f, 22f), text, HomeSkin.Mono);
+                var rail = compact ? new Rect(8f, r.y + 21f, width - 16f, 23f)
+                    : new Rect(120f, r.y, width - 174f, 24f);
+                return UiControls.Slider(rail, value, min, max, id);
+            }
+
+            bool clarity = Toggle("debug.gfx.clarity", "Clarity", env.TerrainClarityEnabled);
+            bool detail = Toggle("debug.gfx.triplanar", "Triplanar Detail", env.TriplanarDetailEnabled);
+            bool water = Toggle("debug.gfx.water", "Water Reflections", env.WaterReflectionsEnabled);
+            bool fog = Toggle("debug.gfx.height_fog", "Height Fog / Aerial", env.HeightFogEnabled);
             if (clarity != env.TerrainClarityEnabled || detail != env.TriplanarDetailEnabled ||
                 water != env.WaterReflectionsEnabled || fog != env.HeightFogEnabled)
             {
@@ -1392,28 +1492,38 @@ namespace LiftoffPassthru
                 env.ApplyTerrainEnhancements();
             }
 
-            bool master = UiControls.ToggleRow(new Rect(0f, 140f, width, 30f), "Post-Processing", null, post.Enabled, "debug.gfx.postprocess");
+            bool master = Toggle("debug.gfx.postprocess", "Post-Processing", post.Enabled);
             if (master != post.Enabled) post.SetEnabled(master);
-            post.FxaaEnabled = UiControls.ToggleRow(new Rect(0f, 174f, width, 30f), "FXAA", null, post.FxaaEnabled, "debug.gfx.fxaa");
-            post.CasEnabled = UiControls.ToggleRow(new Rect(0f, 208f, width, 30f), "CAS Sharpening", null, post.CasEnabled, "debug.gfx.cas");
-            post.FilmicEnabled = UiControls.ToggleRow(new Rect(0f, 242f, width, 30f), "Filmic Tone & Color", null, post.FilmicEnabled, "debug.gfx.filmic");
+            bool ao = Toggle("debug.gfx.ao", "Ambient Occlusion", post.AoEnabled);
+            if (ao != post.AoEnabled) post.SetAoEnabled(ao);
+            float intensity = Slider("debug.gfx.ao_intensity", "AO Intensity", _aoIntensity.Text, post.AoIntensity, 0f, 0.55f);
+            if (intensity != post.AoIntensity) post.SetAoIntensity(intensity);
+            float radius = Slider("debug.gfx.ao_radius", "AO Radius", _aoRadius.Text, post.AoRadius, 0.25f, 3f);
+            if (radius != post.AoRadius) post.SetAoRadius(radius);
+            bool bloom = Toggle("debug.gfx.bloom", "Bloom", post.BloomEnabled);
+            if (bloom != post.BloomEnabled) post.SetBloomEnabled(bloom);
+            float glow = Slider("debug.gfx.bloom_intensity", "Bloom Intensity", _bloomIntensity.Text, post.BloomIntensity, 0f, 0.50f);
+            if (glow != post.BloomIntensity) post.SetBloomIntensity(glow);
+            float threshold = Slider("debug.gfx.bloom_threshold", "Bloom Threshold", _bloomThreshold.Text, post.BloomThreshold, 0.40f, 1f);
+            if (threshold != post.BloomThreshold) post.SetBloomThreshold(threshold);
+            post.FxaaEnabled = Toggle("debug.gfx.fxaa", "FXAA", post.FxaaEnabled);
+            post.CasEnabled = Toggle("debug.gfx.cas", "CAS", post.CasEnabled);
+            post.FilmicEnabled = Toggle("debug.gfx.filmic", "Filmic", post.FilmicEnabled);
 
-            float exposure = GraphicsSlider(0f, 278f, width, "Exposure", _exposureText, post.ExposureEv, -1.5f, 1.5f, "debug.gfx.exposure");
+            float exposure = Slider("debug.gfx.exposure", "Exposure", _exposure.Text, post.ExposureEv, -1.5f, 1.5f);
             if (exposure != post.ExposureEv) post.SetExposureEv(exposure);
-            float sharpness = GraphicsSlider(0f, 306f, width, "Sharpness", _sharpnessText, post.Sharpness, 0f, 1f, "debug.gfx.sharpness");
+            float sharpness = Slider("debug.gfx.sharpness", "Sharpness", _sharpness.Text, post.Sharpness, 0f, 1f);
             if (sharpness != post.Sharpness) post.SetSharpness(sharpness);
-            float contrast = GraphicsSlider(0f, 334f, width, "Contrast", _contrastText, post.Contrast, 0.8f, 1.35f, "debug.gfx.contrast");
+            float contrast = Slider("debug.gfx.contrast", "Contrast", _contrast.Text, post.Contrast, 0.8f, 1.35f);
             if (contrast != post.Contrast) post.SetContrast(contrast);
-            float saturation = GraphicsSlider(0f, 362f, width, "Saturation", _saturationText, post.Saturation, 0.5f, 1.5f, "debug.gfx.saturation");
+            float saturation = Slider("debug.gfx.saturation", "Saturation", _saturation.Text, post.Saturation, 0.5f, 1.5f);
             if (saturation != post.Saturation) post.SetSaturation(saturation);
-
-            float bw = (width - 12f) / 3f;
-            if (GraphicsButton(new Rect(0f, 392f, bw, 32f), "Classic", "debug.gfx.classic")) post.ApplyClassicOff();
-            if (GraphicsButton(new Rect(bw + 6f, 392f, bw, 32f), "Enhanced", "debug.gfx.enhanced")) post.ApplyEnhancedAll();
-            if (GraphicsButton(new Rect(2f * (bw + 6f), 392f, bw, 32f), "Reset", "debug.gfx.reset")) post.ResetAdjustments();
+            if (GraphicsButton(NextRow("debug.gfx.reset", row), "Reset", "debug.gfx.reset")) post.ResetAdjustments();
             UiTourRunner.EndScrollView();
             GUI.skin = skin;
-            return replaceDrawer;
+
+            if (release) ReleaseGraphicsPointer();
+            else if (_graphicsDebugCaptured) _graphicsDebugHotControl = GUIUtility.hotControl;
         }
 
         private static void DrawHotkeys(Rect hud)
@@ -1572,6 +1682,7 @@ namespace LiftoffPassthru
             UiTourRunner.EndScrollView();
             if (landingSite >= 0)
             {
+                CloseGraphicsDebug();
                 place.GoToMoon(landingSite);
                 CloseMoonPanel();
             }

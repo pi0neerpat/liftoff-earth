@@ -187,6 +187,7 @@ namespace LiftoffPassthru
         {
             var place = PlaceController.Instance;
             bool moon = WorldTiles.Instance && WorldTiles.Instance.IsMoon;
+            if (moon) HomeMenu.CloseGraphicsDebug();
             if (moon && place)
             {
                 lat = place.CurrentLat;
@@ -303,6 +304,7 @@ namespace LiftoffPassthru
         public void EnterBuilder(bool openManager = true)
         {
             if (IsBuilderActive || KeyPrompt.Active) return;
+            HomeMenu.CloseGraphicsDebug();
             if (HomeMenu.ReturnToAnchorForRace(RaceMode.Builder)) return;
             EnsureCourse();
             if (_racePlace == null) return;

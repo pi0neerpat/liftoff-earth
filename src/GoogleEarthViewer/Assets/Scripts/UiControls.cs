@@ -11,6 +11,11 @@ namespace LiftoffPassthru
         private static GUIStyle SliderTrack, SliderFill;
         private static GUIStyle SegmentStyle, SegmentSelected, SegmentSmall, SegmentSmallSelected;
 
+        private static readonly string[] NotchIds =
+            { "pause.env.graphics.off", "pause.env.graphics.low", "pause.env.graphics.medium", "pause.env.graphics.high" };
+        private static readonly GUIContent[] Notches =
+            { new GUIContent("Off"), new GUIContent("Low"), new GUIContent("Medium"), new GUIContent("High") };
+
         internal static void Initialize()
         {
             ToggleLabel = Label(HomeSkin.Text, 14, FontStyle.Bold);
@@ -56,7 +61,7 @@ namespace LiftoffPassthru
             float textY = sublabel == null ? rect.y : rect.center.y - 19f;
             Rect text = new Rect(rect.x + 12f, textY, sw.x - rect.x - 20f, sublabel == null ? rect.height : 20f);
             Content.text = label;
-            GUI.Label(text, Content, ToggleLabel);
+            GUI.Label(text, Content, rect.width < 220f ? ToggleNote : ToggleLabel);
             if (sublabel != null)
             {
                 Content.text = sublabel;
@@ -109,15 +114,36 @@ namespace LiftoffPassthru
             return selected;
         }
 
+        internal static bool TierButton(Rect rect, int index, bool selected) =>
+            GUI.Button(rect, Notches[index], selected ? SegmentSelected : SegmentStyle);
+
+        internal static int NotchedSlider(Rect rect, int selected)
+        {
+            float step = rect.width / 4f;
+            var rail = new Rect(rect.x + step * 0.5f, rect.y, step * 3f, 24f);
+            for (int i = 0; i < Notches.Length; i++)
+            {
+                var label = new Rect(rect.x + i * step, rail.yMax, step, rect.height - rail.height);
+                UiTourRunner.RecordControl(NotchIds[i], label);
+                if (Event.current.type != EventType.Repaint) continue;
+                GUI.Label(label, Notches[i], KbdText);
+                HomeSkin.Fill(new Rect(label.center.x - 1f, rail.center.y - 7f, 2f, 14f), HomeSkin.Pixel, HomeSkin.SecondaryText);
+            }
+            return Mathf.RoundToInt(DrawSlider(rail, rect, selected, 0f, 3f, "pause.env.graphics_quality"));
+        }
+
         internal static float Slider(Rect rect, float value, float min, float max, string tourId = null)
+            => DrawSlider(rect, rect, value, min, max, tourId);
+
+        private static float DrawSlider(Rect rect, Rect hit, float value, float min, float max, string tourId)
         {
             Rect rail = new Rect(rect.x, rect.center.y - 3f, rect.width, 6f);
             float span = Mathf.Max(0.0001f, max - min);
-            float t = Mathf.Clamp01((value - min) / span);
+
             int id = GUIUtility.GetControlID(FocusType.Passive, rect);
             Event e = Event.current;
             if (tourId != null) UiTourRunner.RecordControl(tourId, rect);
-            if (GUI.enabled && GUIUtility.hotControl == 0 && e.type == EventType.MouseDown && e.button == 0 && rect.Contains(e.mousePosition))
+            if (GUI.enabled && GUIUtility.hotControl == 0 && e.type == EventType.MouseDown && e.button == 0 && hit.Contains(e.mousePosition))
             {
                 GUIUtility.hotControl = id;
                 value = ValueAt(e.mousePosition.x, rect, min, max);
@@ -128,19 +154,19 @@ namespace LiftoffPassthru
                 value = ValueAt(e.mousePosition.x, rect, min, max);
                 e.Use();
             }
-            else if (e.type == EventType.MouseUp && e.button == 0 && GUIUtility.hotControl == id)
+            else if (GUIUtility.hotControl == id && (e.type == EventType.Ignore || (e.type == EventType.MouseUp && e.button == 0)))
             {
                 GUIUtility.hotControl = 0;
                 e.Use();
             }
             if (e.type != EventType.Repaint) return Mathf.Clamp(value, min, max);
-            t = Mathf.Clamp01((value - min) / span);
+            float t = Mathf.Clamp01((value - min) / span);
             GUI.Box(rail, GUIContent.none, SliderTrack);
             var active = new Rect(rail.x, rail.y, rail.width * t, rail.height);
             if (active.width > 0f) GUI.Box(active, GUIContent.none, SliderFill);
             float cx = rail.x + rail.width * t;
             var thumb = new Rect(cx - 9f, rect.center.y - 9f, 18f, 18f);
-            bool hot = GUIUtility.hotControl == id || rect.Contains(e.mousePosition);
+            bool hot = GUIUtility.hotControl == id || hit.Contains(e.mousePosition);
             Color oldColor = GUI.color;
             GUI.color = GUI.enabled ? oldColor : new Color(oldColor.r, oldColor.g, oldColor.b, oldColor.a * 0.45f);
             GUI.DrawTexture(thumb, HomeSkin.Circle);
