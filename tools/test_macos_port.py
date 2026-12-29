@@ -160,6 +160,20 @@ class MacPortScripts(unittest.TestCase):
         self.assertIn("AfterPlaceChange(lat, lon)", go_to)
         self.assertIn("WorldStream.Instance?.ClearCachedTiles()", go_to)
 
+    def test_tile_detail_scales_with_display_height_and_bounds_ground_camera(self):
+        tiles = (REPO / "src/GoogleEarthViewer/Assets/Scripts/WorldTiles.cs").read_text()
+        for token in ("_lastSseHeight = Screen.height;", "Mathf.Max(1f, _lastSseHeight / 1080f)",
+                      "float effectiveSse = c.maximumScreenSpaceError * scale;",
+                      "ts.maximumScreenSpaceError = effectiveSse;",
+                      "_snapshot.maximumScreenSpaceError = 256;",
+                      "_groundCameraTarget = new RenderTexture(320, 320, 0);",
+                      "_groundCamera.targetTexture = _groundCameraTarget;",
+                      "_groundCamera.targetTexture = null;", "_groundCameraTarget.Release();",
+                      "Destroy(_groundCameraTarget);"):
+            self.assertIn(token, tiles)
+        self.assertRegex(tiles, r"Screen\.height != _lastSseHeight &&\s+"
+                                r"ApplyDetail\(Tileset, true\) && !HomeMenu\.Open\) MarkLoadStarted\(\);")
+
     def test_viewer_diagnostics_default_and_load_milestones_are_bounded(self):
         scripts = REPO / "src/GoogleEarthViewer/Assets/Scripts"
         sources = {f.name: f.read_text() for f in scripts.glob("*.cs")}
@@ -195,11 +209,11 @@ class MacPortScripts(unittest.TestCase):
             self.assertNotRegex(text, r"\bViewerDiagnostics\s*=[^=]" if name != "FlightCamera.cs" else r"\bViewerDiagnostics\s*=\s*(true|false)")
             if name != "FlightCamera.cs":
                 self.assertNotIn("viewer-diagnostics", text)
-        # Every load start (startup, preset, retry, place change) goes through MarkLoadStarted, which re-arms the milestones.
+        # Every load start, including viewport-driven SSE changes, re-arms the milestones.
         mark = re.search(r"internal void MarkLoadStarted\(\)\s*\{(.*?)\n        \}", tiles, re.S).group(1)
         self.assertIn("_loggedFirstTile = _loggedFirstGround = _loggedDone = false", mark)
         self.assertIn('"ViewerDiagnostics load_start', mark)
-        self.assertEqual(6, tiles.count("MarkLoadStarted();"))  # deferred startup, place release, preset, detail, shared retry
+        self.assertEqual(8, tiles.count("MarkLoadStarted();"))
         self.assertIn("wt.AfterPlaceChange(lat, lon);", sources["PlaceController.cs"])
         self.assertIn("if (placeChange) { PlaceLoadPending = false; MarkLoadStarted(); }", tiles)
         self.assertIn('"ViewerDiagnostics memory place_change before_mb=', tiles)
@@ -250,7 +264,7 @@ class MacPortScripts(unittest.TestCase):
         build = (project / "Assets/Editor/BuildViewer.cs").read_text()
         settings = (project / "ProjectSettings/ProjectSettings.asset").read_text()
         self.assertIn("Application.runInBackground = true", boot)
-        for setting in ("QualitySettings.vSyncCount = 0", "Application.targetFrameRate = 60",
+        for setting in ("QualitySettings.vSyncCount = refreshHz >= 110.0 ? 2 : 1;", "Application.targetFrameRate = 60",
                         "QualitySettings.antiAliasing = 0", "QualitySettings.shadows = ShadowQuality.Disable",
                         "QualitySettings.pixelLightCount = 1", "QualitySettings.realtimeReflectionProbes = false",
                         "sun.shadows = LightShadows.None"):
@@ -490,9 +504,12 @@ exec /bin/mv "$@"
         pathlib.Path(env["HOME"]).mkdir(exist_ok=True)
         return harness, app, env
 
+    # The system Python and Viewer snapshot can take several seconds to start on the VM.
+    harness_startup_seconds = 20
+
     def run_host_harness(self, env, *args, script=None, timeout=10):
         return subprocess.run(["sh", str(script or self.root / "tools/host_harness.sh"), *args],
-                              text=True, capture_output=True, env=env, timeout=timeout)
+                              text=True, capture_output=True, env=env, timeout=self.harness_startup_seconds + timeout)
 
     def test_host_harness_runs_only_pinned_viewer_and_preserves_shared_inodes(self):
         harness, app, env = self.host_harness_fixture(b"tour\n1280x720\n")
@@ -734,7 +751,8 @@ exec /bin/mv "$@"
                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         try:
             pinned_root = pathlib.Path(env["HOME"]) / "Library/Caches/liftoff-ui-harness"
-            for _ in range(250):
+            deadline = time.monotonic() + self.harness_startup_seconds
+            while time.monotonic() < deadline:
                 if (harness / "status").exists():
                     break
                 time.sleep(0.02)
@@ -785,7 +803,8 @@ exec /bin/mv "$@"
                 watcher = subprocess.Popen(["sh", str(self.root / "tools/host_harness.sh")], text=True,
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
                 try:
-                    for _ in range(250):
+                    deadline = time.monotonic() + self.harness_startup_seconds
+                    while time.monotonic() < deadline:
                         if pid_file.exists():
                             break
                         time.sleep(0.02)
@@ -1189,6 +1208,351 @@ class SourceChecks(unittest.TestCase):
     assets = REPO / "src/GoogleEarthViewer/Assets"
     scripts = assets / "Scripts"
 
+    def test_wave2_version_badge_matches_viewer_and_plugin_versions(self):
+        ui = (self.scripts / "ViewerUi.cs").read_text()
+        boot = (self.scripts / "ViewerBoot.cs").read_text()
+        settings = (self.assets.parent / "ProjectSettings/ProjectSettings.asset").read_text()
+        plugin = (REPO / "src/LiftoffPassthru/LiftoffSide/LPlugin.cs").read_text()
+        version = re.search(r'public const string Current = "v(\d+\.\d+\.\d+)";', ui)
+        self.assertIsNotNone(version)
+        self.assertEqual(version[1], "0.2.3")
+        for doc in ("GLOSSARY.md", "DRONE_CONTRACT.md"):
+            self.assertIn(f"`v{version[1]}`", (REPO / "docs" / doc).read_text())
+        self.assertIn(f"bundleVersion: {version[1]}\n", settings)
+        self.assertIn(f'public const string Version = "{version[1]}";', plugin)
+        self.assertIn("AddComponent<VersionOverlay>()", boot)
+        overlay = ui.split("class VersionOverlay", 1)[1].split("class FpsCounter", 1)[0]
+        self.assertIn("GUI.Label(rect, ViewerVersion.Current", overlay)
+        self.assertIn("HomeMenu.ArrangePause(ViewerUi.Width, ViewerUi.Height).Hotkeys", overlay)
+
+    def test_wave2_builder_pause_follows_the_current_link(self):
+        race = (self.scripts / "RaceController.cs").read_text()
+        home = (self.scripts / "HomeMenu.cs").read_text()
+        link = (self.scripts / "Link.cs").read_text()
+        enter = race.split("public void EnterBuilder(bool openManager = true)", 1)[1].split("public void ExitBuilder", 1)[0]
+        self.assertIn('SendSettings(("Paused", "1"))', enter)
+        self.assertIn("HomeMenu.ConsumeResumeGoggles()", enter)
+        self.assertRegex(home, r"ExitPauseForBuilder\(\);\s+race\.EnterBuilder\(\);")
+        relink = link.split("internal void DoLink(", 1)[1].split("private static bool LiftoffPaused", 1)[0]
+        self.assertRegex(relink, r'_ep\.Send\(_ms\);\s+if \(LiftoffPaused\) SendSettings\(\("Paused", "1"\)\);')
+        exit_builder = race.split("public void ExitBuilder(bool keepDronePaused = false)", 1)[1].split("public void ToggleBuilder", 1)[0]
+        self.assertIn('!keepDronePaused && !HomeMenu.Paused && Link.Instance && Link.Instance.LinkRequested', exit_builder)
+        self.assertRegex(exit_builder, r"ExitBuilder\(keepDronePaused: true\);\s+HomeMenu\.SetPaused\(true\);")
+
+    def test_wave2_flight_track_toggle_drives_race_rendering(self):
+        config = (self.scripts / "ViewerKey.cs").read_text()
+        race = (self.scripts / "RaceController.cs").read_text()
+        home = (self.scripts / "HomeMenu.cs").read_text()
+        self.assertIn("public bool showRaceFlightTrack = true;", config)
+        self.assertIn("ViewerKey.Config.showRaceFlightTrack = value;", race)
+        self.assertIn("bool visible = ShowFlightTrack &&", race)
+        self.assertIn('race.ShowFlightTrack, "pause.toggle.race_track"', home)
+        self.assertIn("race.ShowFlightTrack = showTrack;", home)
+
+    def test_wave2_only_builder_draws_gate_and_track_arrows(self):
+        race = (self.scripts / "RaceController.cs").read_text()
+        self.assertIn('CreateVisual("Race gate", IsRacing ? _flightGateMesh : _gateMesh)', race)
+        assets = race.split("private bool EnsureVisualAssets()", 1)[1]
+        frame, arrows = assets.split("_flightGateMesh = GateMesh(", 1)
+        self.assertEqual(frame.count("AddBar("), 4)
+        self.assertEqual(arrows.split("_gateMesh = GateMesh(", 1)[0].count("AddBar("), 2)
+        self.assertIn("index != finish && (IsBuilderActive || !GateAt(index).isPortal)", race)
+        track = race.split("private void BuildTrackMesh(", 1)[1].split("\n        }", 1)[0]
+        flight, builder = track.split("if (IsRacing)", 1)[1].split("else", 1)
+        self.assertIn("width = active ? 0.055f : 0.03f;", flight)
+        self.assertIn("0.32f) : new Color(0.36f, 0.8f, 1f, 0.14f)", flight)
+        self.assertIn("width = portal ? 0.08f : selected ? 0.22f : 0.13f;", builder)
+        self.assertRegex(track, r"if \(IsBuilderActive && !portal && step % 6 == 3\)\s+\{\s+Vector3 tail")
+        self.assertEqual(track.count("AddTrackRibbon(vertices, indices, colors, previous, current,"), 2)
+        self.assertRegex(track, r"AddTrackRibbon\(vertices, indices, colors, previous, current, side \* width, color\);\s+if \(IsBuilderActive\)\s+AddTrackRibbon\(vertices, indices, colors, previous, current, up \* width, color\);")
+        self.assertIn("const int segmentVertices = 8 * 4;", race)
+
+    def test_wave2_quick_edit_and_test_start_controls(self):
+        race = (self.scripts / "RaceController.cs").read_text()
+        hud = (self.scripts / "RaceHud.cs").read_text()
+        self.assertIn("PrepareRace(TestStartGateIndex);", race)
+        self.assertIn("EnterBuilder(openManager: false);", race)
+        self.assertIn("MarkerPosition(TestStartGateIndex)", race)
+        for label in ('"Last 5"', '"Last 10"', '"Test Here"'):
+            self.assertIn(label, hud)
+        self.assertIn("race.StartTestFlightLastGates(lastFive ? 5 : 10);", hud)
+        self.assertIn("race.EditCurrentRace();", hud)
+
+    def test_wave2_portal_gate_render_and_settings_command(self):
+        race = (self.scripts / "RaceController.cs").read_text()
+        course = (self.scripts / "RaceCourse.cs").read_text()
+        link = (self.scripts / "Link.cs").read_text()
+        liftoff = REPO / "src/LiftoffPassthru/LiftoffSide"
+        bridge = (liftoff / "Bridge.cs").read_text()
+        shader = (self.assets / "Shaders/PortalWindow.shader").read_text()
+        build = (self.assets / "Editor/BuildViewer.cs").read_text()
+        self.assertIn("public bool isPortal;", course)
+        self.assertIn('Shader "Liftoff/PortalWindow"', shader)
+        self.assertIn('"Liftoff/PortalWindow"', build)
+        self.assertIn('material.SetTexture("_MainTex", _portalViews[slot]);', race)
+        self.assertIn("SendPortalTeleport(destination, rotation);", race)
+        send = link.split("public void SendPortalTeleport(", 1)[1].split("\n        }", 1)[0]
+        command = send.index('SendSettings(("PortalTeleport",')
+        self.assertLess(send.index("if (!Linked) return;"), command)
+        for action in ("ClearTrail();", "_snapStart = _snapCount = 0;", "Latest = null;"):
+            self.assertLess(command, send.index(action))
+        self.assertIn("_portalHoldUntil = Wire.Now() + 0.30;", send)
+        self.assertIn('string value = _settings.Str("PortalTeleport", "");', bridge)
+        self.assertIn("ApplyPortalTeleport();", bridge)
+        self.assertIn("public const ushort Version = 2;", (liftoff.parent / "Shared/Wire.cs").read_text())
+
+    def test_wave2_portal_views_resize_and_register_with_cesium(self):
+        race = (self.scripts / "RaceController.cs").read_text()
+        tiles = (self.scripts / "WorldTiles.cs").read_text()
+        render = race.split("private void RenderPortalView(", 1)[1].split("\n        }", 1)[0]
+        for token in ("viewer.pixelWidth", "viewer.pixelHeight", "1920f / Mathf.Max(srcW, srcH)",
+                      "srcW * rtScale", "srcH * rtScale", ".width != rtW", ".height != rtH",
+                      "new RenderTexture(rtW, rtH, 24)", "portal.targetTexture = _portalViews[slot]"):
+            self.assertIn(token, render)
+        self.assertIn("WorldTiles.Instance?.RegisterExtraCamera(_portalCameras[slot]);", render)
+        for slot in ("0", "1", "i"):
+            self.assertIn(f"WorldTiles.Instance?.UnregisterExtraCamera(_portalCameras[{slot}]);", race)
+        register = tiles.split("void RegisterExtraCamera(Camera camera)", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("_groundCameraManager.additionalCameras", register)
+        self.assertIn("if (!cameras.Contains(camera)) cameras.Add(camera);", register)
+        unregister = tiles.split("void UnregisterExtraCamera(Camera camera)", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("_groundCameraManager.additionalCameras.Remove(camera);", unregister)
+
+    def test_wave2_portals_preserve_crossing_direction_and_race_order(self):
+        race = (self.scripts / "RaceController.cs").read_text()
+        self.assertIn("crossingSign = start.z < 0f && end.z >= 0f ? 1f : -1f;", race)
+        self.assertIn("crossingSign, afterCrossing, advanceRace: true", race)
+        self.assertIn("i == NextGateIndex || !GateAt(i).isPortal", race)
+        self.assertIn("pSign, 0f, advanceRace: false", race)
+        update, traverse = race.split("private void UpdateRace()", 1)[1].split("private bool TryTraversePortal(", 1)
+        traverse = traverse.split("\n        }", 1)[0]
+        self.assertIn("((pose.Flags ^ _previousPoseFlags) & Wire.FlagPortalPhase) != 0", update)
+        self.assertRegex(update, r"if \(phaseChanged\)\s+\{\s+if \(advanceRace\) AdvanceThroughPortal\(afterCrossing\);")
+        self.assertIn("if (_hasPreviousPose && !phaseChanged &&", update)
+        self.assertNotIn("AdvanceThroughPortal(", traverse)
+        self.assertIn("_pendingPortal = (advanceRace, afterCrossing);", traverse)
+        self.assertIn("_lastPortal = index;", traverse)
+        self.assertIn("Time.unscaledTime < _portalCooldownUntil && "
+                      "(index == _lastPortal || index == (_lastPortal + 1) % GateCount)", " ".join(traverse.split()))
+        self.assertIn("_portalCooldownUntil = Time.unscaledTime + 0.5f;", traverse)
+        self.assertIn("PortalTransform(entry, exit, crossing, true, crossingSign,", race)
+        crossing = race.split("if (crossing)", 1)[1].split("}", 1)[0]
+        self.assertIn("offset.x = Mathf.Clamp(offset.x * sx, -exit.width * 0.42f, exit.width * 0.42f);", crossing)
+        self.assertIn("offset.y = Mathf.Clamp(offset.y * sy, -exit.height * 0.42f, exit.height * 0.42f);", crossing)
+        self.assertIn("offset.z = (crossingSign >= 0f ? 1f : -1f) * 1.5f;", crossing)
+        self.assertIn("destination = exit.position + exit.Rotation * offset;", race)
+        self.assertIn("float sx = entry.width > 1e-3f ? exit.width / entry.width : 1f;", crossing)
+        self.assertIn("float sy = entry.height > 1e-3f ? exit.height / entry.height : 1f;", crossing)
+        self.assertIn("rotation = exit.Rotation * inverse;", race)
+        self.assertIn('Notice("Portal requires updated Liftoff plugin', race)
+
+    def test_portal_rejects_delayed_commands_and_entrance_poses(self):
+        bridge = (REPO / "src/LiftoffPassthru/LiftoffSide/Bridge.cs").read_text()
+        link = (self.scripts / "Link.cs").read_text()
+        self.assertIn("_portalTeleportSeen.HasValue && unchecked(sequence - _portalTeleportSeen.Value) <= 0", bridge)
+        self.assertIn("_portalTeleportSeen = sequence;", bridge)
+        self.assertIn("case Wire.Settings: ReadSettings(r, time);", bridge)
+        stale, newer = bridge.split("if (sent < _movementSent)", 1)[1].split("else if", 1)
+        for key, saved in (("FloorY", "floor"), ("SetPad", "pad"), ("PortalTeleport", "portal")):
+            self.assertIn(f'_settings.Set("{key}", {saved});', stale)
+        self.assertTrue(" ".join(newer.split()).startswith(
+            '(_settings.Str("PortalTeleport", "") != portal || _settings.Str("SetPad", "") != pad) _movementSent = sent;'))
+        self.assertRegex(bridge, r"if \(type == Wire.Reset && _linked\)\s+\{\s+"
+                                 r"if \(time < _movementSent\) continue;\s+_movementSent = time;")
+        pose = link.split("private void ReadPose(", 1)[1].split("\n        }", 1)[0]
+        self.assertLess(pose.index("sent <= _lastPoseSent"), pose.index("_lastPoseSent = sent;"))
+        self.assertLess(pose.index("_lastPoseSent = sent;"), pose.index("if (_portalHoldActive &&"))
+        self.assertLess(pose.index("if (_portalHoldActive &&"), pose.index("ToLocal(sent)"))
+        self.assertRegex(link, r"Receive\(\);\s+if \(_portalHoldActive && Wire.Now\(\) >= _portalHoldUntil\)")
+
+    def test_wave3_portal_teleport_sync_and_floor_guard(self):
+        bridge = (REPO / "src/LiftoffPassthru/LiftoffSide/Bridge.cs").read_text()
+        link = (self.scripts / "Link.cs").read_text()
+        stream = (self.scripts / "WorldStream.cs").read_text()
+        fake = (REPO / "tools/fakepeer_drone.py").read_text()
+        self.assertIn("private void FixedUpdate()", bridge)
+        fixed = bridge.split("private void FixedUpdate()", 1)[1].split("private void ClearMovementCommands()", 1)[0]
+        for token in (
+            "_body.detectCollisions = false;",
+            "_body.collisionDetectionMode = CollisionDetectionMode.Discrete;",
+            "_body.interpolation = RigidbodyInterpolation.None;",
+            "_body.isKinematic = true;",
+            "Physics.SyncTransforms();",
+            "_body.isKinematic = wasKinematic;",
+            "_body.interpolation = prevInterp;",
+            "_body.collisionDetectionMode = prevCcd;",
+            "_body.detectCollisions = prevDetect;",
+            "Portal teleport applied:",
+        ):
+            self.assertIn(token, fixed)
+        self.assertIn("Wire.Now() >= _ignoreFloorUntil", bridge)
+        self.assertIn("_ignoreFloorUntil = Wire.Now() + 0.4;", fixed)
+        rescue = bridge.split("private void RescueBelowFloor()", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("if (_portalPending || Wire.Now() < _ignoreFloorUntil) return;", rescue)
+        spawn = bridge.split("private void SpawnOnPad()", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("_hasFloor = false;", spawn)
+        self.assertIn('_settings.Set("FloorY", "");', spawn)
+        self.assertIn("_portalPhase ^= Wire.FlagPortalPhase;", fixed)
+        self.assertLess(fixed.index("_body.WakeUp();"), fixed.index("_portalPhase ^="))
+        self.assertIn("flags |= _portalPhase;", bridge)
+        self.assertIn("var targetPos = _portalExitPosViewer + _world.Offset;", fixed)
+        self.assertIn("w.WriteD(bodyPosition - offset);", bridge)
+        for field in ("rotation", "velocity", "angularVelocity"):
+            self.assertRegex(fixed, rf"_portalDeltaRot \* (_body\.{field}|prev{field[:3].title()}\w*);")
+        self.assertIn('text += $" [v{LPlugin.Version}]";', bridge)
+        self.assertIn("_portalHoldActive = true;", link)
+        self.assertIn("internal bool PortalTeleportPending =>", link)
+        self.assertIn("((s.Flags ^ _portalStartFlags) & Wire.FlagPortalPhase) == 0", link)
+        self.assertNotIn("s.Pos - _portalHoldTarget", link)
+        self.assertIn("WorldStream.Instance?.Recenter(exitPosViewer);", link)
+        self.assertIn("if (link && link.PortalTeleportPending) focus = link.PortalTeleportTarget;",
+                      (self.scripts / "WorldTiles.cs").read_text())
+        self.assertIn("if (link.PortalTeleportPending) p = link.PortalTeleportTarget;", stream)
+        self.assertIn("if (link.PortalTeleportPending)", stream)
+        recenter = stream.split("internal void Recenter(", 1)[1].split("\n        }", 1)[0]
+        self.assertLess(recenter.index("ResetObjectFrame();"), recenter.index("_center = target;"))
+        reset = stream.split("internal void ResetObjectFrame()", 1)[1].split("\n        }", 1)[0]
+        for token in ("_sendingPayload = null;", "_serializing = false;", "GroundReady = MainGroundReady = BelowTerrain = false;"):
+            self.assertIn(token, reset)
+        self.assertIn("bool spawned = !ResetFocus && link.Spawned;", stream)
+        self.assertRegex(stream, r"if \(!mainOnly && spawned && !link\.PortalTeleportPending && [^\n]+\)\s+link\.SendFloorY\(groundY\);")
+        self.assertIn("MAGIC, VERSION = 0x3154504C, 2", fake)
+        self.assertIn('def t_portal(res):', (REPO / "tools/wire_tests.py").read_text())
+
+    def test_portal_crossing_settings_to_returned_pose(self):
+        import importlib.util
+        import math
+        spec = importlib.util.spec_from_file_location("fakepeer_drone", REPO / "tools/fakepeer_drone.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        rotate, mul = mod.qmul, mod.qq
+
+        def f32(x):
+            return struct.unpack("<f", struct.pack("<f", x))[0]
+
+        def add(a, b):
+            return tuple(x + y for x, y in zip(a, b))
+
+        def sub(a, b):
+            return tuple(x - y for x, y in zip(a, b))
+
+        def gate(yaw, pitch):
+            y, p = math.radians(yaw) / 2, math.radians(pitch) / 2
+            return mul((0, math.sin(y), 0, math.cos(y)), (math.sin(p), 0, 0, math.cos(p)))
+
+        def parse(value):
+            # Bridge.TryCommandPosition / TryFiniteFloat, then normalize the xyzw delta.
+            parts = value.split("|")
+            if (len(parts) != 8 or not re.fullmatch(r"[+-]?[0-9]+", parts[0].strip())
+                    or not -(2**31) <= int(parts[0]) < 2**31):
+                raise ValueError(value)
+            numbers = []
+            for part in parts[1:]:
+                if not re.fullmatch(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", part.strip()):
+                    raise ValueError(part)
+                number = f32(float(part))
+                if not math.isfinite(number):
+                    raise ValueError(part)
+                numbers.append(number)
+            q = numbers[3:]
+            norm = math.sqrt(sum(x*x for x in q))
+            return tuple(numbers[:3]), (0, 0, 0, 1) if norm < 1e-6 else tuple(f32(x/norm) for x in q)
+
+        for bad in ("1|0|0", "2147483648|0|0|0|0|0|0|1", "1|NaN|0|0|0|0|0|1", "1|0|0|0|0|0|0|Infinity"):
+            with self.assertRaises(ValueError):
+                parse(bad)
+        self.assertEqual(parse("1|2|3|4|0|1e-8|0|0")[1], (0, 0, 0, 1))
+        packet = mod.portal_settings(2**31, (0, 0, 0), (0, 0, 0, 1))
+        self.assertEqual(struct.unpack_from("<IHBI", packet.b), (0x3154504C, 2, mod.SETTINGS, 2**31))
+        _, _, r = mod.open_packet(packet.b)
+        self.assertEqual((r.take("i"), r.s(), r.s()), (1, "PortalTeleport", "-2147483648|0|0|0|0|0|0|1"))
+
+        anchor, world = (13, -7, 21), (-325.25, 1500.5, 91.75)
+        entry = add((4, 20, -8), anchor)
+        # Entry yaw/pitch, exit yaw/pitch, distance, exit size, crossing xy, expected exit xy.
+        cases = [
+            ((0, 0), (0, 0), 8, (12, 8), (2, -1), (2, -1)),
+            ((0, 0), (90, 0), 18, (6, 4), (4, -2), (2, -1)),
+            ((90, 0), (180, 0), 175, (12, 8), (2, -1), (2, -1)),
+            ((0, 0), (180, 0), 250, (24, 16), (2, -1), (4, -2)),
+            ((30, 25), (120, -40), 160, (6, 4), (6, -4), (2.52, -1.68)),
+        ]
+        for angles, out_angles, distance, size, xy, expected in cases:
+            for sign in (-1, 1):
+                with self.subTest(entry=angles, exit=out_angles, direction=sign):
+                    a, b = gate(*angles), gate(*out_angles)
+                    inv = (-a[0], -a[1], -a[2], a[3])
+                    exit_pos = add((4 + distance, 17, -8), anchor)
+                    # Oblique segment, crossing one third of the way through, not at the last pose.
+                    start = add(entry, rotate(a, (xy[0] - .5, xy[1] + .25, -sign)))
+                    end = add(entry, rotate(a, (xy[0] + 1, xy[1] - .5, 2*sign)))
+                    z0, z1 = (rotate(inv, sub(p, entry))[2] for p in (start, end))
+                    self.assertLess(z0*z1, 0)
+                    fraction = z0 / (z0 - z1)
+                    crossing = add(start, tuple(fraction*x for x in sub(end, start)))
+                    x, y, _ = rotate(inv, sub(crossing, entry))
+                    self.assertTrue(abs(x) <= 6.6 and abs(y) <= 4.6)
+                    local = (size[0]*max(-.42, min(.42, x/12)), size[1]*max(-.42, min(.42, y/8)),
+                             1.5 if z0 < 0 else -1.5)
+                    target = add(exit_pos, rotate(b, local))
+                    packet = mod.portal_settings(7, target, mul(b, inv))
+                    typ, _, r = mod.open_packet(bytes(packet.b))
+                    self.assertEqual((typ, r.take("i"), r.s()), (mod.SETTINGS, 1, "PortalTeleport"))
+                    value = r.s()
+                    self.assertTrue(value.startswith("7|"))
+                    pos, delta = parse(value)
+                    self.assertEqual(r.left(), 0)
+                    body = tuple(map(f32, add(pos, world)))
+                    attitude, vel, spin = gate(17, -9), (2, -1, sign*12), (.4, -.7, .2)
+                    q = mul(delta, mul(a, attitude))
+                    v, omega = (rotate(delta, rotate(a, u)) for u in (vel, spin))
+                    pose = mod.W(mod.POSE, 8).u32(99).u8(1 | 4 | 8 | 32)
+                    pose.f64(*map(f32, sub(body, world))).f32(*q).f32(*v).f32(*omega)
+                    pose.f32(0, .03, .08, 0, 0, 0, 1, 70, .02).i32(-1).u8(0).u16(0)
+                    typ, _, r = mod.open_packet(bytes(pose.b))
+                    self.assertEqual((typ, r.take("I"), r.take("B")), (mod.POSE, 99, 45))
+                    returned = r.take("3d"), r.take("4f"), r.take("3f"), r.take("3f")
+                    want = (add(exit_pos, rotate(b, (*expected, 1.5*sign))), mul(b, attitude),
+                            rotate(b, vel), rotate(b, spin))
+                    for actual, reference in zip(returned, want):
+                        self.assertLess(math.dist(actual, reference), 1e-4)
+                    if out_angles == (90, 0):
+                        self.assertLess(math.dist(returned[0], add(exit_pos, (1.5*sign, -1, -2))), 1e-4)
+                        self.assertLess(math.dist(returned[2], (12*sign, -1, -2)), 1e-4)
+
+    def test_wave2_flight_pointer_updates_the_liftoff_launch_spot(self):
+        camera = (self.scripts / "FlightCamera.cs").read_text()
+        place = (self.scripts / "PlaceController.cs").read_text()
+        link = (self.scripts / "Link.cs").read_text()
+        bridge = (REPO / "src/LiftoffPassthru/LiftoffSide/Bridge.cs").read_text()
+        self.assertRegex(camera, r"if \(now >= _cursorHideAt\)\s+\{\s+Cursor\.visible = false;")
+        self.assertIn("RaceHud.PointerInRaceHud(mousePos)", camera)
+        self.assertIn("SetCustomStartSpot(targetPad, yaw);", camera)
+        late = camera.split("private void LateUpdate()", 1)[1].split("\n        }", 1)[0]
+        self.assertLess(late.rindex("_cam.transform.SetPositionAndRotation"), late.index("UpdateFlightPointer(IsInFlightMode(race));"))
+        self.assertEqual(camera.count("UpdateFlightPointer("), 2)  # Declaration and one LateUpdate call.
+        self.assertLess(late.index("if (HomeMenu.Paused || HomeMenu.Open) ResetFlightCursor();"), late.index("return;"))
+        self.assertRegex(late, r"race\.IsBuilderActive\) \|\| !link \|\| !_cam\)\s+\{\s+ResetFlightCursor\(\);\s+return;")
+        self.assertIn("_lastHitAt = now;", camera)
+        self.assertIn("_hasTeleportTarget && now - _lastHitAt <= 0.25f", camera)
+        custom = place.split("void SetCustomStartSpot(", 1)[1].split("\n        }", 1)[0]
+        for routine in ("_wait", "_linkRoutine"):
+            self.assertLess(custom.index(f"StopCoroutine({routine});"), custom.index("link.SetPadAndReset(spot, yaw);"))
+        reset = link.split("public void SetPadAndReset(", 1)[1].split("\n        }", 1)[0]
+        self.assertRegex(reset, r"if \(LinkRequested\)\s+\{\s+(?://[^\n]*\s+)?FlightCamera\.RequestAutoGoggles\(\);\s+DoLink\(pad, yaw\);")
+        self.assertTrue(reset.rstrip().endswith("WorldStream.Instance?.NotifyReset(pad);"))
+        self.assertNotIn('SendSettings(("SetPad",', reset)
+        self.assertIn("ApplySetPad();", bridge)
+        self.assertIn('_settings.Str("SetPad", "")', bridge)
+        self.assertRegex(bridge, r"_padV = padV;\s+_padYaw = yaw;\s+SpawnOnPad\(\);")
+
+    def test_wave2_clicking_a_home_globe_pin_opens_its_place(self):
+        home = (self.scripts / "HomeMenu.cs").read_text()
+        self.assertIn("DrawGlobePins(l, w, h)", home)
+        pins = home.split("private bool DrawGlobePins(", 1)[1].split("private static bool GlobePinObstructed", 1)[0]
+        self.assertIn("LatLonToGlobeLocal(places.RecentLat(i), places.RecentLon(i))", pins)
+        self.assertLess(pins.index("GUI.Button(_globePinHits[i]"), pins.index("OpenPreview(i);"))
+
     def test_wave1_liftoff_collision_and_turtle_mode(self):
         liftoff = REPO / "src/LiftoffPassthru/LiftoffSide"
         world = (liftoff / "World.cs").read_text()
@@ -1199,7 +1563,7 @@ class SourceChecks(unittest.TestCase):
                       "now - o.LastSeen >= StaleObjectAge"):
             self.assertIn(token, world)
         bridge = (liftoff / "Bridge.cs").read_text()
-        for token in ('_settings.Float("FloorY"', "&& _hasFloor) RescueBelowFloor();",
+        for token in ('_settings.Float("FloorY"', "if (_flightStarted && !_paused && !_held && _body && _hasFloor) RescueBelowFloor();",
                       "float floor = _floorViewerY + _world.Offset.y;",
                       "if (position.y >= floor - 0.6f) return;", "_body.position = position;",
                       '_settings.Str("TurtleFlip"', "DroneAccess.TurtleFlip(_body);"):
@@ -1210,6 +1574,7 @@ class SourceChecks(unittest.TestCase):
         build = (self.assets / "Editor/BuildViewer.cs").read_text()
         bundled = re.search(r"foreach \(var name in new\[\] \{([^}]+)\}\) EnsureShaderIncluded\(name\);", build)
         self.assertIsNotNone(bundled)
+        self.assertNotIn("CloudPuff", bundled.group(1))
         shaders = []
         for name in ("CesiumMatteTerrain", "FpvSky"):
             shaders.append((self.assets / "Shaders" / (name + ".shader")).read_text())
@@ -1260,6 +1625,8 @@ class SourceChecks(unittest.TestCase):
         proxy = (self.scripts / "DroneProxy.cs").read_text()
         for token in ("ExternalCamera", "if (a.ExternalCamera && b.ExternalCamera)", "sampled.CamPos = Vector3.LerpUnclamped", "sampled.CamRot = Normalize(Quaternion.Slerp"):
             self.assertIn(token, link)
+        self.assertIn("_cam.allowHDR = false;", camera)
+        self.assertIn("_cam.allowMSAA = false;", camera)
         self.assertIn("IsExternalLiftoffCamera = pose.ExternalCamera", camera)
         self.assertIn("_lastFpvCamPos = pose.ExternalCamera ? pose.CamPos : pose.Pos + pose.Rot * pose.CamPos", camera)
         self.assertIn("IsExternalLiftoffCamera", proxy)
@@ -1411,10 +1778,12 @@ class SourceChecks(unittest.TestCase):
             self.assertTrue(0 < start < end < min(old_end, previous_end), preset)
             self.assertLess(start, min(old_start, previous_start), preset)
             previous_start, previous_end = start, end
-        shaders = "\n".join((self.assets / "Shaders" / name).read_text()
-                            for name in ("FpvSky.shader", "CesiumMatteTerrain.shader"))
+        skybox = (self.assets / "Shaders/FpvSky.shader").read_text()
+        shaders = skybox + "\n" + (self.assets / "Shaders/CesiumMatteTerrain.shader").read_text()
         ids = set(re.findall(r'Shader\.PropertyToID\("(\w+)"\)', env))
-        self.assertIn("_HazeAmount", ids)
+        skybox_ids = {"_HazeAmount", "_CloudCoverage", "_CloudSoftness", "_CloudColor", "_CloudShadowColor"}
+        self.assertLessEqual(skybox_ids, ids)
+        self.assertLessEqual(skybox_ids, set(re.findall(r"\b\w+\b", skybox)))
         self.assertLessEqual(ids, set(re.findall(r"\b\w+\b", shaders)))
 
     def test_race_builder_ux_and_white_dot_indicator(self):
@@ -1621,7 +1990,7 @@ class SourceChecks(unittest.TestCase):
         notify = controller.split("public void NotifyPlaceChanged(", 1)[1].split("\n        }", 1)[0]
         self.assertLess(notify.index("var nextPlaceKey = CurrentBuilderPlaceKey(lat, lon);"), notify.index("ExitBuilder();"))
         self.assertLess(notify.index("ExitBuilder();"), notify.index("ResetSavedBuilderPose();"))
-        exit_body = controller.split("public void ExitBuilder()", 1)[1].split("\n        }", 1)[0]
+        exit_body = controller.split("public void ExitBuilder(bool keepDronePaused = false)", 1)[1].split("\n        }", 1)[0]
         self.assertLess(exit_body.index("SaveBuilderPose(_activeBuilderPlaceKey"), exit_body.index("Mode = RaceMode.Off;"))
 
         # State-machine mirror verifying same-place preservation vs place/body/origin-height reset.
@@ -1846,7 +2215,7 @@ class SourceChecks(unittest.TestCase):
 
     def test_locked_performance_guardrails(self):
         boot = (self.scripts / "ViewerBoot.cs").read_text()
-        for token in ("vSyncCount = 0;", "targetFrameRate = 60;", "antiAliasing = 0;",
+        for token in ("QualitySettings.vSyncCount = refreshHz >= 110.0 ? 2 : 1;", "targetFrameRate = 60;", "antiAliasing = 0;",
                       "ShadowQuality.Disable", "LightShadows.None"):
             self.assertIn(token, boot)
         tiles = (self.scripts / "WorldTiles.cs").read_text()
@@ -1884,13 +2253,13 @@ class SourceChecks(unittest.TestCase):
         camera = (REPO / "src/GoogleEarthViewer/Assets/Scripts/FlightCamera.cs").read_text()
         layout = camera.split("internal static HudLayout ComputeHudLayout(", 1)[1].split("\n        }", 1)[0]
         for line in (
-            "const float box = 68f, gap = 14f, bottom = 14f;",
+            "const float box = 68f, gap = 14f, bottom = 8f;",
             "const float colW = 112f, readoutH = 52f;",
             "const float telemetryGap = 20f;",
             "float rightMargin = w >= 480f ? 48f : 24f;",
-            "float sticksX = (w - (box * 2f + gap)) * 0.5f, sticksY = h - bottom - box;",
-            "float statusW = Mathf.Min(460f, Mathf.Max(1f, w - 48f)), statusY = sticksY - 6f - 24f;",
-            "float barW = Mathf.Min(220f, Mathf.Max(1f, w - 48f)), barY = statusY - 6f - 6f;",
+            "float statusW = Mathf.Min(460f, Mathf.Max(1f, w - 48f)), statusY = h - bottom - 24f;",
+            "float sticksX = (w - (box * 2f + gap)) * 0.5f, sticksY = statusY - 6f - box;",
+            "float barW = Mathf.Min(220f, Mathf.Max(1f, w - 48f)), barY = sticksY - 6f - 6f;",
             "float telemetryX = w - rightMargin - colW;",
             "float telemetryY = w >= 760f ? 34f : 92f;",
             "LeftStick = new Rect(sticksX, sticksY, box, box),",
@@ -1904,11 +2273,11 @@ class SourceChecks(unittest.TestCase):
             self.assertIn(line, layout)
 
         def compute_layout(w, h):
-            box, gap, bottom = 68, 14, 14
+            box, gap, bottom = 68, 14, 8
             readout_height, col_width = 52, 112
-            sticks_x, sticks_y = (w - (box * 2 + gap)) * 0.5, h - bottom - box
-            status_w, status_y = min(460, max(1, w - 48)), sticks_y - 30
-            bar_w, bar_y = min(220, max(1, w - 48)), status_y - 12
+            status_w, status_y = min(460, max(1, w - 48)), h - bottom - 24
+            sticks_x, sticks_y = (w - (box * 2 + gap)) * 0.5, status_y - 6 - box
+            bar_w, bar_y = min(220, max(1, w - 48)), sticks_y - 12
             telemetry_x = w - (48 if w >= 480 else 24) - col_width
             telemetry_y = 34 if w >= 760 else 92
             return {
@@ -1930,7 +2299,7 @@ class SourceChecks(unittest.TestCase):
                     for (first, (x, y, width, height)), (second, (a, b, aw, bh)) in combinations(rects.items(), 2):
                         self.assertTrue(x + width <= a or a + aw <= x or y + height <= b or b + bh <= y,
                                         f"{first} overlaps {second}")
-                    for upper, lower in (("LoadBar", "Status"), ("Status", "LeftStick"), ("Status", "RightStick"), ("Speed", "Altitude")):
+                    for upper, lower in (("LoadBar", "LeftStick"), ("LoadBar", "RightStick"), ("LeftStick", "Status"), ("RightStick", "Status"), ("Speed", "Altitude")):
                         self.assertLessEqual(rects[upper][1] + rects[upper][3], rects[lower][1])
 
     def test_map_loader_bar_tracks_staged_progress_and_hides_when_loaded(self):
@@ -2424,9 +2793,20 @@ class SourceChecks(unittest.TestCase):
         self.assertNotIn("CreatePrimitive(PrimitiveType.Sphere)", home)
         self.assertIn("atmosphere.AddComponent<MeshFilter>().sharedMesh = _earthMesh", home)
         # Only the Earth turns: rotating the root would carry the camera, sun and stars with it and freeze the view.
-        self.assertIn("_earth.localRotation = Quaternion.Euler(0f, -t * 3f, 0f)", home)
+        self.assertRegex(home, r"if \(_globeHoveredPlace < 0\)\s+_globeAngle = Mathf\.Repeat\(_globeAngle \+")
+        self.assertIn("_earth.localRotation = Quaternion.Euler(0f, -_globeAngle, 0f)", home)
         self.assertNotIn("_globeRoot.rotation =", home)
-        self.assertIn("float u = 1f - (float)x / longitude", home)
+        sphere = home.split("private static Mesh BuildSphere(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("float u = (float)x / longitude, v = 1f - (float)y / latitude", sphere)
+        self.assertIn("vertices[i] = GlobeUvToLocal(u, v); uv[i] = new Vector2(u, v);", sphere)
+        self.assertEqual(re.findall(r"triangles\[k\+\+\] = ([^;]+);", sphere), [
+            "i", "i + 1", "i + longitude + 1", "i + 1", "i + longitude + 2", "i + longitude + 1",
+        ])
+        self.assertIn("(MapPicker.WrapLon(lon) + 180.0) / 360.0", home)
+        self.assertIn("return GlobeUvToLocal(u, v) * radius;", home)
+        self.assertIn("float lon = (u - 0.5f) * Mathf.PI * 2f;", home)
+        self.assertIn("pin.marker.SetParent(_earth, false);", home)
+        self.assertIn("pin.marker.localPosition = LatLonToGlobeLocal(lat, lon);", home)
         self.assertIn("sun.cullingMask = 1 << GlobeLayer", home)
         tiles_src = (REPO / "src/GoogleEarthViewer/Assets/Scripts/WorldTiles.cs").read_text()
         home_visible = tiles_src[tiles_src.index("internal void SetHomeVisible"):tiles_src.index("private IEnumerator ReleasePlace")]
@@ -2636,7 +3016,18 @@ class SourceChecks(unittest.TestCase):
         for option in ('"-ui-tour"', '"-ui-tour="', '"-ui-tour-size"'):
             self.assertIn(option, runner)
         self.assertIn("CultureInfo.InvariantCulture", runner)
-        self.assertIn("FullScreenMode.Windowed", runner)
+        self.assertRegex(runner, r"if \(_size\.x >= 3840 && _size\.y >= 2160\)\s*\{\s*"
+                                 r"Screen\.SetResolution\(UnityEngine\.Display\.main\.systemWidth, "
+                                 r"UnityEngine\.Display\.main\.systemHeight, FullScreenMode\.FullScreenWindow\);")
+        self.assertIn("while (Screen.fullScreenMode != FullScreenMode.FullScreenWindow && Time.realtimeSinceStartup < deadline)", runner)
+        self.assertIn("Screen.SetResolution(_size.x, _size.y, FullScreenMode.Windowed);", runner)
+        for field, value in (("width", "Screen.width"), ("height", "Screen.height"),
+                             ("fullScreenMode", "Screen.fullScreenMode.ToString()"), ("dpi", "Screen.dpi"),
+                             ("cameraPixelWidth", "camera ? camera.pixelWidth : 0"),
+                             ("cameraPixelHeight", "camera ? camera.pixelHeight : 0"),
+                             ("cameraAllowHDR", "camera && camera.allowHDR")):
+            self.assertIn(f"_report.{field} = {value};", runner)
+        self.assertIn("UI tour display:", runner)
         self.assertLess(boot.index("UiTourRunner.Prepare()"), boot.index("ViewerKey.Load()"))
         self.assertLess(boot.index("host.AddComponent<KeyPrompt>()"), boot.index("UiTourRunner.TryAttach(host)"))
         self.assertIn("using (ViewerUi.Begin())\n            using (UiTourRunner.BeginGuiPass())", home)
@@ -2680,23 +3071,25 @@ class SourceChecks(unittest.TestCase):
         for capture in ("08b_race_manager.png", "08c_race_builder.png",
                         "09_flight_clouds_perf.png", "10_flight_clouds_sky.png"):
             self.assertIn(f'Capture("{capture}")', runner)
+        self.assertRegex(runner, r'yield return CheckCloudFrames\(\);\s+yield return Capture\("10_flight_clouds_sky\.png"\);')
         self.assertLess(runner.index("09_flight_clouds_perf.png"), runner.index("10_flight_clouds_sky.png"))
         cloud_setup = runner.split('BeginStep("Flight HUD and clouds", "inspect");', 1)[1].split(
             'Capture("09_flight_clouds_perf.png")', 1)[0]
-        self.assertRegex(cloud_setup,
-                         r"groundDeadline = Time\.realtimeSinceStartup \+ 10f;\s+"
-                         r"var world = WorldTiles\.Instance;\s+"
-                         r"while \(world && Time\.realtimeSinceStartup < groundDeadline &&\s+"
-                         r"!\(world\.FirstLocalGroundAt >= world\.LoadStartedAt && world\.ActiveTileCount >= 40 &&\s+"
-                         r"\(world\.Tileset == null \|\| world\.Tileset\.ComputeLoadProgress\(\) >= 92f\)\)\)"
-                         r"\s+yield return null;")
+        self.assertRegex(cloud_setup, r"TourSkyPitchOverride = 10f;\s+yield return WaitForMapFullyLoaded\(90f\);")
+        self.assertRegex(runner, r"TourSkyPitchOverride = 27f;\s+yield return WaitForMapFullyLoaded\(15f\);")
+        settle = runner.split("private IEnumerator WaitForMapFullyLoaded(float timeoutSeconds)", 1)[1].split(
+            "private IEnumerator CheckCloudFrames(", 1)[0]
+        for condition in ("world.FirstLocalGroundAt >= world.LoadStartedAt", "active >= 40",
+                          "world.Tileset == null || world.LoadDoneAt >= world.LoadStartedAt || progress >= 99.5f",
+                          "createdLastSecond == 0", "active == previousActive", "now - stableSince >= 1f",
+                          "Require(settled,"):
+            self.assertIn(condition, settle)
         cloud_checks = runner.split("private IEnumerator CheckCloudFrames(", 1)[1].split("private static string ThumbnailFileState", 1)[0]
-        self.assertIn("clouds.ShaderSupported", cloud_checks)
-        self.assertIn("3D cloud shader failed to compile or load.", cloud_checks)
-        self.assertIn("clouds.LastRenderedPuffCount > 0", cloud_checks)
-        self.assertIn("clouds.BaseAltitudeMeters >= 900f", cloud_checks)
+        self.assertIn("var skybox = RenderSettings.skybox;", cloud_checks)
+        self.assertIn('Require(skybox && skybox.HasProperty("_CloudCoverage") && skybox.GetFloat("_CloudCoverage") > 0f,',
+                      cloud_checks)
         self.assertIn("averageMs < 50f", cloud_checks)
-        self.assertIn("yield return CheckCloudFrames(env.CloudLayer);", runner)
+        self.assertIn("yield return CheckCloudFrames();", cloud_setup)
         self.assertIn("camera.TourSkyPitchOverride = 27f;", runner)
         self.assertIn("finally", runner[runner.index("TourSkyPitchOverride"):runner.index("Earth cloud environment unavailable")])
         self.assertIn("TourSkyPitchOverride", (self.scripts / "FlightCamera.cs").read_text())
@@ -2723,7 +3116,8 @@ class SourceChecks(unittest.TestCase):
         self.assertIn('CheckSegments("race.builder.mode_toggle", 2);', runner)
         self.assertIn('Capture("10b_overcast_clouds.png")', runner)
         self.assertIn('env.SetSky(EnvironmentController.SkyPreset.Overcast)', runner)
-        self.assertRegex(runner, r"SkyPreset\.Overcast\);\s+yield return Frames\(5\);\s+yield return CheckCloudFrames\(env\.CloudLayer\);")
+        self.assertRegex(runner, r'SkyPreset\.Overcast\);\s+yield return WaitForMapFullyLoaded\(15f\);\s+'
+                         r'yield return CheckCloudFrames\(\);\s+yield return Capture\("10b_overcast_clouds\.png"\);')
         self.assertIn('"home.place.0.cache_clear"', runner)
         self.assertNotIn('"home.hotkeys.panel"', runner + home)
 
@@ -3530,9 +3924,9 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("ExitBuilderToPause", controller)
         self.assertIn("public void RestartRace() => RestartRace(true);", controller)
         self.assertIn('UiTourRunner.RecordControl("race.hud.restart", restart);', hud)
-        exit_builder = controller.split("public void ExitBuilder()", 1)[1].split("public void ExitBuilderToPause()", 1)[0]
+        exit_builder = controller.split("public void ExitBuilder(bool keepDronePaused = false)", 1)[1].split("public void ExitBuilderToPause()", 1)[0]
         self.assertIn("SaveBuilderPose(_activeBuilderPlaceKey, _builderPosition, _builderYaw, _builderPitch);", exit_builder)
-        self.assertIn("ExitBuilder();\n            HomeMenu.SetPaused(true);", controller)
+        self.assertIn("ExitBuilder(keepDronePaused: true);\n            HomeMenu.SetPaused(true);", controller)
         update_builder = controller.split("private void UpdateBuilder()", 1)[1].split("private static bool Pair", 1)[0]
         self.assertIn("if (!RaceHud.CancelRename()) ExitBuilderToPause();", update_builder)
 
@@ -3588,6 +3982,94 @@ class SourceChecks(unittest.TestCase):
             self.assertGreaterEqual(panel_x, fps[0] + fps[2])
             self.assertLessEqual(panel_x + panel_w, right)
         self.assertIn('"pause.drawer"', home)
+
+    def test_milestone1_terrain_shader_postprocess_and_native_sse(self):
+        terrain = (self.assets / "Shaders/CesiumMatteTerrain.shader").read_text()
+        post_shader = (self.assets / "Shaders/FlightPostProcess.shader").read_text()
+        post_meta = (self.assets / "Shaders/FlightPostProcess.shader.meta").read_text()
+        post_cs = (self.scripts / "FlightPostProcess.cs").read_text()
+        env = (self.scripts / "EnvironmentController.cs").read_text()
+        camera = (self.scripts / "FlightCamera.cs").read_text()
+        tiles = (self.scripts / "WorldTiles.cs").read_text()
+        key = (self.scripts / "ViewerKey.cs").read_text()
+        home = (self.scripts / "HomeMenu.cs").read_text()
+        build = (self.assets / "Editor/BuildViewer.cs").read_text()
+        graphics = (REPO / "src/GoogleEarthViewer/ProjectSettings/GraphicsSettings.asset").read_text()
+
+        # Milestone 1 terrain shader: triplanar micro-detail, sun wrap, water Fresnel glint, height+Mie fog.
+        for token in ("triplanarDetail", "waterMask", "fresnel", "expFog", "heightFactor",
+                      "_EnvSunDir", "_EnvSunColor", "_EnvZenithColor",
+                      "length(i.worldPos - _WorldSpaceCameraPos)", "fogAmount * _EnvFogParams.z"):
+            self.assertIn(token, terrain)
+        for token in ("_EnvSunDir", "_EnvSunColor", "_EnvZenithColor"):
+            self.assertIn(f'Shader.PropertyToID("{token}")', env)
+
+        # Milestone 1 post-processing stack: FXAA + FidelityFX CAS + Gamma-aware filmic rolloff & exposure/color controls.
+        self.assertIn('Shader "Liftoff/FlightPostProcess"', post_shader)
+        for token in ("_Sharpness", "_AaStrength", "_PostExposure", "_Contrast", "_Saturation", "_TonemapAmount",
+                      "exp2(_PostExposure)", "mappedLuma", "rcpWeight"):
+            self.assertIn(token, post_shader)
+        self.assertIn('"Liftoff/FlightPostProcess"', build)
+        guid = re.search(r"^guid: ([0-9a-f]{32})$", post_meta, re.M).group(1)
+        self.assertIn(f"guid: {guid}", graphics)
+        self.assertIn("AddComponent<FlightPostProcess>()", camera)
+        self.assertIn("OnRenderImage(RenderTexture src, RenderTexture dst)", post_cs)
+        self.assertIn("if (!Enabled || GraphicsQuality <= 0.001f || HomeMenu.Open || !_material || ViewerBoot.IsQuitting)", post_cs)
+        self.assertIn("DestroyImmediate(_material);", post_cs)
+
+        # Native SSE + persisted color/exposure configuration and Pause UI controls.
+        for field in ("public bool nativeSse = false;", "public bool postProcessing = true;",
+                      "public float exposureOffset = 0f;", "public float contrast = 1.03f;",
+                      "public float saturation = 1.04f;", "public float sharpness = 0.22f;"):
+            self.assertIn(field, key)
+        self.assertIn("c.nativeSse ? 1f : Mathf.Max(1f, _lastSseHeight / 1080f)", tiles)
+        self.assertIn("internal void SetNativeSse(bool enabled)", tiles)
+        self.assertIn("public float graphicsQuality = 1f;", key)
+        self.assertIn("float.IsNaN(graphicsQuality) || float.IsInfinity(graphicsQuality)", key)
+        self.assertIn('Shader.PropertyToID("_EnvTerrainEnhance")', env)
+        self.assertIn("float4 _EnvTerrainEnhance", terrain)
+        self.assertIn("OnMoon ? Vector4.zero : new Vector4(", env)
+        self.assertIn("Shader.SetGlobalVector(EnvTerrainEnhance, Vector4.zero);", env.split("void Shutdown()", 1)[1])
+        self.assertIn("ApplyTerrainEnhancements();", env.split("void ApplyAll()", 1)[1].split("\n        }", 1)[0])
+        self.assertIn("smoothstep(legacyFogStart, _EnvFogParams.y, dist)", terrain)
+        self.assertIn("saturate(_EnvTerrainEnhance.w)", terrain)
+        for axis, toggle in zip("xyzw", ("TerrainClarity", "TriplanarDetail", "WaterReflections", "HeightFog")):
+            self.assertIn("_EnvTerrainEnhance." + axis, terrain)
+            self.assertIn(toggle + "Enabled ? q : 0f", env)
+            self.assertIn("env." + toggle + "Enabled", post_cs)
+        for token in ("SetGraphicsQuality(float quality)", "EnvironmentController.Instance?.ApplyTerrainEnhancements()",
+                      "CasEnabled ? Sharpness * q : 0f", "FxaaEnabled ? AaStrength * q : 0f",
+                      "FilmicEnabled ? ExposureEv * q : 0f", "Mathf.Lerp(1f, Contrast, q)",
+                      "Mathf.Lerp(1f, Saturation, q)", "(isMoon ? 0.5f : TonemapAmount) * q"):
+            self.assertIn(token, post_cs)
+        for action, value in (("ApplyClassicOff", "0f"), ("ApplyEnhancedAll", "1f")):
+            body = post_cs.split("void " + action + "()", 1)[1].split("\n        }", 1)[0]
+            self.assertIn("SetGraphicsQuality(" + value + ")", body)
+            self.assertIn("FlushConfigSave()", body)
+        enhanced = post_cs.split("void ApplyEnhancedAll()", 1)[1].split("\n        }", 1)[0]
+        for toggle in ("Enabled", "FxaaEnabled", "CasEnabled", "FilmicEnabled", "env.TerrainClarityEnabled",
+                       "env.TriplanarDetailEnabled", "env.WaterReflectionsEnabled", "env.HeightFogEnabled"):
+            self.assertRegex(enhanced, rf"\b{re.escape(toggle)} = [^;]*true;")
+        self.assertIn("ApplyEnhancedAll();", post_cs.split("void ResetAdjustments()", 1)[1].split("\n        }", 1)[0])
+        tabs = home.split("private static void DrawPauseFlight(", 1)[1]
+        flight, environment = tabs.split("private static void DrawPauseEnvironment(", 1)
+        environment, debug = environment.split("private static bool DrawGraphicsDebug(", 1)
+        for control in ("pause.detail", "pause.toggle.native_sse"):
+            self.assertIn(control, flight)
+            self.assertNotIn(control, environment)
+        for control in ("pause.env.graphics_quality", "pause.toggle.graphics_debug"):
+            self.assertIn(control, environment)
+            self.assertNotIn(control, flight)
+        debug = debug.split("\n        }", 1)[0]
+        card = environment.split('"Graphics"', 1)[1].split("\n        }", 1)[0]
+        self.assertEqual(1, card.count("GraphicsSlider("))
+        self.assertNotIn("UiControls.Slider(", card)
+        self.assertNotIn("debug.gfx.", environment)
+        self.assertNotIn("pause.env.exposure", environment)
+        self.assertIn("UiTourRunner.BeginScrollView", debug)
+        for control in ("clarity", "triplanar", "water", "height_fog", "postprocess", "fxaa", "cas", "filmic",
+                        "exposure", "sharpness", "contrast", "saturation", "classic", "enhanced", "reset"):
+            self.assertIn(f'"debug.gfx.{control}"', debug)
 
 
 if __name__ == "__main__":

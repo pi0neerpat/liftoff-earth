@@ -27,6 +27,19 @@ namespace LiftoffPassthru
         public float LapElapsed { get; private set; }
         public float LastLapSeconds { get; private set; }
         public float TotalRaceSeconds { get; private set; }
+        public int TestStartGateIndex { get; private set; } = -1;
+        public bool IsTestFlight { get; private set; }
+        public bool ShowFlightTrack
+        {
+            get => ViewerKey.Config.showRaceFlightTrack;
+            set
+            {
+                if (ShowFlightTrack == value) return;
+                ViewerKey.Config.showRaceFlightTrack = value;
+                ViewerKey.SaveConfig();
+                RebuildTrackVisual();
+            }
+        }
         public bool RaceStarted { get; private set; }
         public bool RaceFinished { get; private set; }
         public int StartGateIndex => FindRole(true);
@@ -59,7 +72,7 @@ namespace LiftoffPassthru
             return GateCount > 0 ? 0 : -1;
         }
 
-        private enum GateColor { Finish, Active, Upcoming, Passed, Start, Selected }
+        private enum GateColor { Finish, Active, Upcoming, Passed, Start, Selected, Portal }
         private const float PlacementDistance = 20f;
         private static readonly Vector3 DefaultGateScale = new Vector3(8f, 6f, 1f);
         private const float CrossingMargin = 0.6f;
@@ -114,6 +127,17 @@ namespace LiftoffPassthru
         private Vector3 _raceStartPadPosition;
         private float _raceStartPadYaw, _raceStartSpawnLift;
         private bool _hasRaceStartPose;
+        private bool _quickEditReturn, _draggingStartMarker;
+        private (bool advanceRace, float afterCrossing)? _pendingPortal;
+        private int _lastPortal = -1;
+        private float _portalCooldownUntil;
+        private byte _previousPoseFlags;
+        private GameObject _trackObject, _startMarker;
+        private Mesh _trackMesh, _startMarkerMesh, _portalMesh;
+        private Material _trackMaterial;
+        private readonly List<MeshRenderer> _portalApertures = new List<MeshRenderer>();
+        private readonly Camera[] _portalCameras = new Camera[2];
+        private readonly RenderTexture[] _portalViews = new RenderTexture[2];
         private bool _restoreGoggles, _hasPreviousPose, _saveBestQueued;
         private double _previousPoseTime;
         private Vector3 _previousPose;
@@ -126,6 +150,7 @@ namespace LiftoffPassthru
         private string _notice;
         private float _noticeUntil;
         private Mesh _gateMesh;
+        private Mesh _flightGateMesh;
         private Material[] _gateMaterials;
         private readonly List<GameObject> _gateVisuals = new List<GameObject>();
         private readonly List<MeshRenderer> _gateRenderers = new List<MeshRenderer>();
@@ -139,6 +164,7 @@ namespace LiftoffPassthru
             AssertRaceProgression();
             AssertRaceStartPose();
             AssertRaceLibrary();
+            AssertPortalAndTrack();
         }
 
         private void OnDestroy()
@@ -149,6 +175,7 @@ namespace LiftoffPassthru
             FlushBest();
             DestroyVisuals();
             if (_gateMesh) Destroy(_gateMesh);
+            if (_flightGateMesh) Destroy(_flightGateMesh);
             if (_ghostMaterial) Destroy(_ghostMaterial);
             if (_gateMaterials != null)
                 foreach (var material in _gateMaterials) Destroy(material);
@@ -173,6 +200,7 @@ namespace LiftoffPassthru
                 ResetSavedBuilderPose();
             _hasRaceStartPose = false;
             _pendingBest = null;
+            ClearTestStart();
             _placeLat = lat;
             _placeLon = lon;
             _placeIsMoon = moon;
@@ -271,7 +299,7 @@ namespace LiftoffPassthru
             if (place) NotifyPlaceChanged(place.CurrentLat, place.CurrentLon, place.CurrentLabel);
         }
 
-        public void EnterBuilder()
+        public void EnterBuilder(bool openManager = true)
         {
             if (IsBuilderActive || KeyPrompt.Active) return;
             if (HomeMenu.ReturnToAnchorForRace(RaceMode.Builder)) return;
@@ -301,17 +329,26 @@ namespace LiftoffPassthru
                 _builderPitch = Mathf.Clamp(Mathf.DeltaAngle(0f, _savedCameraRotation.eulerAngles.x), -85f, 85f);
             }
             var flightCamera = FlightCamera.Instance;
+            bool fromPause = HomeMenu.ConsumeResumeGoggles();
             _restoreGoggles = flightCamera && (flightCamera.GogglesOn || FlightCamera.AutoGogglesPending);
+            _restoreGoggles |= fromPause;
             FlightCamera.AutoGogglesPending = false;
             flightCamera?.GogglesOff();
             Mode = RaceMode.Builder;
-            IsManagerOpen = true;
+            if (Link.Instance && Link.Instance.LinkRequested)
+                Link.Instance.SendSettings(("Paused", "1"));
+            IsManagerOpen = openManager || _course == null;
             Revision++;
             SetBuilderCamera();
             if (restoredPose) WorldTiles.Instance?.SnapGroundCameraTo(_builderPosition);
+            if (!IsManagerOpen)
+            {
+                if (!restoredPose) WorldTiles.Instance?.SnapGroundCameraTo(_builderPosition);
+                RebuildVisuals();
+            }
         }
 
-        public void ExitBuilder()
+        public void ExitBuilder(bool keepDronePaused = false)
         {
             if (!IsBuilderActive) return;
             RaceHud.CancelRename();
@@ -331,20 +368,32 @@ namespace LiftoffPassthru
                 if (flightCamera && !flightCamera.SetGoggles(true))
                     FlightCamera.RequestAutoGoggles();
             }
+            if (!keepDronePaused && !HomeMenu.Paused && Link.Instance && Link.Instance.LinkRequested)
+                Link.Instance.SendSettings(("Paused", "0"));
             _camera = null;
             DestroyVisuals();
         }
 
         public void ExitBuilderToPause()
         {
-            ExitBuilder();
+            ExitBuilder(keepDronePaused: true);
             HomeMenu.SetPaused(true);
         }
 
         public void ToggleBuilder()
         {
-            if (IsBuilderActive) ExitBuilder();
-            else EnterBuilder();
+            if (IsRacing) EditCurrentRace();
+            else if (IsBuilderActive && !IsManagerOpen && _quickEditReturn && GateCount >= 2)
+            {
+                if (IsTestFlight && TestStartGateIndex >= 0) StartTestFlightFromGate(TestStartGateIndex);
+                else StartRace();
+            }
+            else if (IsBuilderActive)
+            {
+                _quickEditReturn = false;
+                ExitBuilder();
+            }
+            else EnterBuilder(openManager: true);
         }
 
         public RaceSummary[] GetRacesForPlace(double lat, double lon, bool isMoon = false)
@@ -392,6 +441,7 @@ namespace LiftoffPassthru
             EndDrag();
             FlushBest();
             if (IsRacing && race.gates.Count < 2) StopRace();
+            ClearTestStart();
             _course = race;
             _racePlace.activeRaceId = raceId;
             SelectedIndex = GateCount > 0 ? 0 : -1;
@@ -484,6 +534,7 @@ namespace LiftoffPassthru
             while (_racePlace.races.Exists(race => race.name == name));
             var race = NewRace(name);
             _racePlace.races.Add(race);
+            ClearTestStart();
             _course = race;
             _racePlace.activeRaceId = race.id;
             SelectedIndex = -1;
@@ -532,7 +583,8 @@ namespace LiftoffPassthru
                 {
                     position = gate.position, yaw = gate.yaw, pitch = gate.pitch,
                     width = gate.width, height = gate.height,
-                    isStart = gate.isStart, isFinish = gate.isFinish, isStartFinish = gate.isStartFinish
+                    isStart = gate.isStart, isFinish = gate.isFinish, isStartFinish = gate.isStartFinish,
+                    isPortal = gate.isPortal
                 });
             return copy;
         }
@@ -545,6 +597,7 @@ namespace LiftoffPassthru
             {
                 if (IsRacing) StopRace();
                 EndDrag();
+                ClearTestStart();
                 SelectedIndex = -1;
             }
             race.gates.Clear();
@@ -560,6 +613,7 @@ namespace LiftoffPassthru
             {
                 if (IsRacing) StopRace();
                 EndDrag();
+                ClearTestStart();
                 if (IsBuilderActive) OpenRaceManager();
                 SelectedIndex = -1;
             }
@@ -616,7 +670,7 @@ namespace LiftoffPassthru
         {
             if (KeyPrompt.Active) return;
             if (HomeMenu.ReturnToAnchorForRace(RaceMode.Racing)) return;
-            if (IsRacing) { RestartRace(); return; }
+            if (IsRacing && !IsTestFlight) { RestartRace(); return; }
             EnsureCourse();
             if (GateCount < 2 && !IsBuilderActive)
             {
@@ -624,14 +678,66 @@ namespace LiftoffPassthru
                 if (runnable != null) SelectRace(runnable.id);
             }
             if (GateCount < 2) { Notice("Place at least two gates"); return; }
-            ExitBuilder();
-            _camera = Camera.main;
-            _startGate = StartGateIndex;
-            _finishGate = FinishGateIndex;
-            Mode = RaceMode.Racing;
+            IsTestFlight = _quickEditReturn = false;
+            PrepareRace(StartGateIndex);
             PositionDroneAtRaceStart();
             RestartRace(false);
             RebuildVisuals();
+        }
+
+        public void EditCurrentRace()
+        {
+            if (_course == null) return;
+            _quickEditReturn = true;
+            EnterBuilder(openManager: false);
+        }
+
+        public void SetTestStartGate(int index)
+        {
+            int next = index >= 0 && index < GateCount ? index : -1;
+            if (TestStartGateIndex != next) Revision++;
+            TestStartGateIndex = next;
+            UpdateStartMarker();
+        }
+
+        private void ClearTestStart()
+        {
+            TestStartGateIndex = -1;
+            IsTestFlight = _quickEditReturn = false;
+        }
+
+        public void StartTestFlightFromGate(int gateIndex)
+        {
+            if (GateCount < 2 || KeyPrompt.Active) return;
+            TestStartGateIndex = Mathf.Clamp(gateIndex, 0, GateCount - 1);
+            IsTestFlight = _quickEditReturn = true;
+            PrepareRace(TestStartGateIndex);
+            PositionDroneAtRaceStart();
+            RestartRace(false);
+            RebuildVisuals();
+        }
+
+        public void StartTestFlightLastGates(int count)
+        {
+            if (GateCount < 2) return;
+            StartTestFlightFromGate(LastGatesStart(count, GateCount, StartGateIndex,
+                IsPointToPoint ? FinishGateIndex : (StartGateIndex + GateCount - 1) % GateCount));
+        }
+
+        private static int LastGatesStart(int count, int total, int orderedStart, int orderedEnd)
+        {
+            int span = (orderedEnd - orderedStart + total) % total + 1;
+            int back = Mathf.Min(Mathf.Clamp(count, 1, total), span);
+            return (orderedEnd - back + 1 + total) % total;
+        }
+
+        private void PrepareRace(int start)
+        {
+            ExitBuilder();
+            _camera = Camera.main;
+            _startGate = start;
+            _finishGate = FinishGateIndex;
+            Mode = RaceMode.Racing;
         }
 
         public void RestartRace() => RestartRace(true);
@@ -641,12 +747,15 @@ namespace LiftoffPassthru
             if (!IsRacing) return;
             if (resetDrone)
             {
-                _startGate = StartGateIndex;
+                _startGate = IsTestFlight && TestStartGateIndex >= 0 ? TestStartGateIndex : StartGateIndex;
                 _finishGate = FinishGateIndex;
                 PositionDroneAtRaceStart();
             }
             ResetRaceProgress();
             _hasPreviousPose = false;
+            _previousPoseTime = double.NegativeInfinity;
+            _portalCooldownUntil = 0f;
+            _pendingPortal = null;
             RefreshMaterials();
             Notice("Fly through the start gate");
         }
@@ -819,6 +928,7 @@ namespace LiftoffPassthru
 
         public void StopRace()
         {
+            _pendingPortal = null;
             if (!IsRacing) return;
             _awaitingArrivalLink = false;
             Mode = RaceMode.Off;
@@ -866,9 +976,12 @@ namespace LiftoffPassthru
             if (HomeMenu.Open || HomeMenu.Paused || KeyPrompt.Active) return;
             var link = Link.Instance;
             if (IsRacing && _hasRaceStartPose && (!link || !link.LinkRequested)) SetRaceStartCamera();
-            if (!IsBuilderActive || IsManagerOpen || !_camera) return;
-            SetBuilderCamera();
-            UpdateGhost();
+            if (IsBuilderActive && !IsManagerOpen && _camera)
+            {
+                SetBuilderCamera();
+                UpdateGhost();
+            }
+            if (IsRacing || (IsBuilderActive && !IsManagerOpen)) UpdatePortalViews();
         }
 
         private void UpdateBuilder()
@@ -884,7 +997,7 @@ namespace LiftoffPassthru
             bool pointerInPanel = RaceHud.PointerInBuilderPanel(Input.mousePosition);
             bool looking = Input.GetMouseButton(1);
             if (!Input.GetMouseButton(0) || looking) EndDrag();
-            if (!pointerInPanel && _draggingGate == null)
+            if (!pointerInPanel && _draggingGate == null && !_draggingStartMarker)
                 FlySpeed = Mathf.Clamp(FlySpeed + 12f * Input.mouseScrollDelta.y, 8f, 160f);
             if (looking)
             {
@@ -897,6 +1010,24 @@ namespace LiftoffPassthru
             _builderPosition += Quaternion.Euler(0f, _builderYaw, 0f) * Vector3.ClampMagnitude(move, 1f) *
                 (FlySpeed * boost * Time.unscaledDeltaTime);
 
+            if (_draggingStartMarker)
+            {
+                SetBuilderCamera();
+                Vector3 point = PointAtDepth(_camera.ScreenPointToRay(Input.mousePosition),
+                    _camera.transform.forward, _builderPosition, _dragDistance);
+                int nearest = TestStartGateIndex;
+                float distance = float.PositiveInfinity;
+                for (int i = 0; i < GateCount; i++)
+                {
+                    float candidate = (MarkerPosition(i) - point).sqrMagnitude;
+                    if (candidate >= distance) continue;
+                    distance = candidate;
+                    nearest = i;
+                }
+                SetTestStartGate(nearest);
+                return;
+            }
+
             if (_draggingGate != null)
             {
                 SetBuilderCamera();
@@ -906,6 +1037,8 @@ namespace LiftoffPassthru
                 Ray ray = _camera.ScreenPointToRay(Input.mousePosition);
                 _draggingGate.position = PointAtDepth(ray, _camera.transform.forward, _builderPosition, _dragDistance) + _grabOffset;
                 UpdateVisual(SelectedIndex);
+                UpdateStartMarker();
+                RebuildTrackVisual();
                 return;
             }
 
@@ -934,6 +1067,17 @@ namespace LiftoffPassthru
 
         private void BeginDrag(Ray ray)
         {
+            if (TryGetTestStartMarkerWorldPos(out Vector3 marker))
+            {
+                Vector3 offset = marker - ray.origin;
+                float projection = Vector3.Dot(offset, ray.direction);
+                if (projection > 0f && (offset - projection * ray.direction).sqrMagnitude <= 2.25f)
+                {
+                    _draggingStartMarker = true;
+                    _dragDistance = Vector3.Dot(marker - _builderPosition, _camera.transform.forward);
+                    return;
+                }
+            }
             int closest = -1;
             float nearest = float.PositiveInfinity;
             for (int i = 0; i < GateCount; i++)
@@ -962,6 +1106,7 @@ namespace LiftoffPassthru
 
         private void EndDrag()
         {
+            _draggingStartMarker = false;
             if (_draggingGate == null) return;
             bool moved = _draggingGate.position != _dragStartPosition;
             _draggingGate = null;
@@ -971,36 +1116,111 @@ namespace LiftoffPassthru
         private void UpdateRace()
         {
             var link = Link.Instance;
-            if (!link || !link.Spawned)
+            if (!link || !link.Spawned || link.Latest == null)
             {
                 _hasPreviousPose = false;
+                if (!link || !link.LinkRequested) _pendingPortal = null;
                 return;
             }
 
+            var pose = link.Latest;
+            bool phaseChanged = ((pose.Flags ^ _previousPoseFlags) & Wire.FlagPortalPhase) != 0;
+            if (_pendingPortal.HasValue)
+            {
+                var (advanceRace, afterCrossing) = _pendingPortal.Value;
+                _pendingPortal = null;
+                if (phaseChanged)
+                {
+                    if (advanceRace) AdvanceThroughPortal(afterCrossing);
+                }
+                else if (link.LiftoffStatus.Length > 0 && !link.LiftoffStatus.Contains(" [v"))
+                    Notice("Portal requires updated Liftoff plugin");
+                else Notice("Portal not confirmed. Try crossing again.");
+            }
             if (RaceStarted)
             {
                 LapElapsed += Time.unscaledDeltaTime;
                 TotalRaceSeconds += Time.unscaledDeltaTime;
             }
 
-            var pose = link.Latest;
-            if (_hasPreviousPose && pose.Time == _previousPoseTime) return;
-            // Link discards pose interpolation across teleports of this size.
-            if (_hasPreviousPose && (pose.Pos - _previousPose).sqrMagnitude <= 25f * 25f &&
-                TryCrossGate(GateAt(NextGateIndex), _previousPose, pose.Pos, out float fraction))
+            if (pose.Time == _previousPoseTime) return;
+            bool teleported = false;
+            // A late phase change after a timeout is still a discontinuity, even for nearby gates.
+            if (_hasPreviousPose && !phaseChanged && (pose.Pos - _previousPose).sqrMagnitude <= 25f * 25f)
             {
-                float afterCrossing = Mathf.Clamp((float)((pose.Time - _previousPoseTime) * (1f - fraction)), 0f,
-                    Time.unscaledDeltaTime);
-                AdvanceRace(afterCrossing);
+                var next = GateAt(NextGateIndex);
+                if (TryCrossGate(next, _previousPose, pose.Pos, out float fraction, out float crossingSign))
+                {
+                    float afterCrossing = Mathf.Clamp((float)((pose.Time - _previousPoseTime) * (1f - fraction)), 0f,
+                        Time.unscaledDeltaTime);
+                    if (next.isPortal && !(NextGateIndex == _finishGate && IsPointToPoint))
+                        teleported = TryTraversePortal(NextGateIndex, Vector3.Lerp(_previousPose, pose.Pos, fraction),
+                            crossingSign, afterCrossing, advanceRace: true);
+                    else AdvanceRace(afterCrossing);
+                }
+                else
+                {
+                    for (int i = 0; i < GateCount; i++)
+                    {
+                        if (i == NextGateIndex || !GateAt(i).isPortal || (i == _finishGate && IsPointToPoint)) continue;
+                        if (!TryCrossGate(GateAt(i), _previousPose, pose.Pos, out float pFrac, out float pSign)) continue;
+                        teleported = TryTraversePortal(i, Vector3.Lerp(_previousPose, pose.Pos, pFrac),
+                            pSign, 0f, advanceRace: false);
+                        if (teleported) break;
+                    }
+                }
             }
             _previousPose = pose.Pos;
             _previousPoseTime = pose.Time;
-            _hasPreviousPose = true;
+            _previousPoseFlags = pose.Flags;
+            _hasPreviousPose = !teleported;
+        }
+
+        private bool TryTraversePortal(int index, Vector3 crossing, float crossingSign, float afterCrossing, bool advanceRace)
+        {
+            if (GateCount < 2 || (index == _finishGate && IsPointToPoint)) return false;
+            if (Time.unscaledTime < _portalCooldownUntil &&
+                (index == _lastPortal || index == (_lastPortal + 1) % GateCount)) return false;
+            var entry = GateAt(index);
+            var exit = GateAt((index + 1) % GateCount);
+            PortalTransform(entry, exit, crossing, true, crossingSign, out Vector3 destination, out Quaternion rotation);
+            var link = Link.Instance;
+            if (!link) return false;
+            link.SendPortalTeleport(destination, rotation);
+            if (!link.PortalTeleportPending) return false;
+            _pendingPortal = (advanceRace, afterCrossing);
+            _lastPortal = index;
+            _portalCooldownUntil = Time.unscaledTime + 0.5f;
+            return true;
+        }
+
+        private void AdvanceThroughPortal(float afterCrossing)
+        {
+            AdvanceRace(afterCrossing);
+            if (!RaceFinished) AdvanceRace(0f);
+        }
+
+        private static void PortalTransform(RaceGateData entry, RaceGateData exit, Vector3 point, bool crossing,
+            float crossingSign, out Vector3 destination, out Quaternion rotation)
+        {
+            Quaternion inverse = Quaternion.Inverse(entry.Rotation);
+            Vector3 offset = inverse * (point - entry.position);
+            if (crossing)
+            {
+                float sx = entry.width > 1e-3f ? exit.width / entry.width : 1f;
+                float sy = entry.height > 1e-3f ? exit.height / entry.height : 1f;
+                offset.x = Mathf.Clamp(offset.x * sx, -exit.width * 0.42f, exit.width * 0.42f);
+                offset.y = Mathf.Clamp(offset.y * sy, -exit.height * 0.42f, exit.height * 0.42f);
+                offset.z = (crossingSign >= 0f ? 1f : -1f) * 1.5f;
+            }
+            destination = exit.position + exit.Rotation * offset;
+            rotation = exit.Rotation * inverse;
         }
 
         private void AdvanceRace(float afterCrossing)
         {
-            if (!RaceStarted)
+            bool justStarted = !RaceStarted;
+            if (justStarted)
             {
                 _awaitingArrivalLink = false;
                 ResetRaceProgress();
@@ -1008,10 +1228,10 @@ namespace LiftoffPassthru
                 TotalRaceSeconds = LapElapsed = afterCrossing;
                 _noticeUntil = 0f;
             }
-            else if (NextGateIndex == _finishGate)
+            if (NextGateIndex == _finishGate && (!justStarted || (IsTestFlight && IsPointToPoint)))
             {
                 LastLapSeconds = Mathf.Max(0f, LapElapsed - afterCrossing);
-                bool best = LastLapSeconds > 0f && (BestLapSeconds <= 0f || LastLapSeconds < BestLapSeconds);
+                bool best = !IsTestFlight && LastLapSeconds > 0f && (BestLapSeconds <= 0f || LastLapSeconds < BestLapSeconds);
                 if (best)
                 {
                     _course.bestLapSeconds = LastLapSeconds;
@@ -1039,18 +1259,24 @@ namespace LiftoffPassthru
             RefreshMaterials();
         }
 
-        internal static bool TryCrossGate(RaceGateData gate, Vector3 from, Vector3 to, out float fraction)
+        internal static bool TryCrossGate(RaceGateData gate, Vector3 from, Vector3 to, out float fraction, out float crossingSign)
         {
             Quaternion inverse = Quaternion.Inverse(gate.Rotation);
             Vector3 start = inverse * (from - gate.position);
             Vector3 end = inverse * (to - gate.position);
             fraction = 0f;
+            crossingSign = 0f;
             if (!(start.z < 0f && end.z >= 0f) && !(start.z > 0f && end.z <= 0f)) return false;
             fraction = start.z / (start.z - end.z);
             Vector3 point = Vector3.LerpUnclamped(start, end, fraction);
-            return Mathf.Abs(point.x) <= gate.width * 0.5f + CrossingMargin &&
+            bool crossed = Mathf.Abs(point.x) <= gate.width * 0.5f + CrossingMargin &&
                 Mathf.Abs(point.y) <= gate.height * 0.5f + CrossingMargin;
+            if (crossed) crossingSign = start.z < 0f && end.z >= 0f ? 1f : -1f;
+            return crossed;
         }
+
+        internal static bool TryCrossGate(RaceGateData gate, Vector3 from, Vector3 to, out float fraction) =>
+            TryCrossGate(gate, from, to, out fraction, out _);
 
         [System.Diagnostics.Conditional("UNITY_ASSERTIONS")]
         private static void AssertGateCrossing()
@@ -1272,8 +1498,10 @@ namespace LiftoffPassthru
             if (gate == null) return;
             int index = Mathf.Clamp(SelectedIndex + delta, 0, GateCount - 1);
             if (index == SelectedIndex) return;
+            var testGate = TestStartGateIndex >= 0 ? GateAt(TestStartGateIndex) : null;
             _course.gates.RemoveAt(SelectedIndex);
             _course.gates.Insert(index, gate);
+            TestStartGateIndex = testGate == null ? -1 : _course.gates.IndexOf(testGate);
             SelectedIndex = index;
             CourseEdited(true);
         }
@@ -1296,6 +1524,19 @@ namespace LiftoffPassthru
             CourseEdited(false);
         }
 
+        public void TogglePortalSelected()
+        {
+            var gate = SelectedGate;
+            if (gate == null) return;
+            if (IsPointToPoint && SelectedIndex == FinishGateIndex)
+            {
+                Notice("Finish gate cannot be a portal in Point-to-Point");
+                return;
+            }
+            gate.isPortal = !gate.isPortal;
+            CourseEdited(true);
+        }
+
         public void DuplicateSelected()
         {
             var gate = SelectedGate;
@@ -1303,8 +1544,9 @@ namespace LiftoffPassthru
             _course.gates.Insert(SelectedIndex + 1, new RaceGateData
             {
                 position = gate.position + gate.Rotation * Vector3.forward * 3f,
-                yaw = gate.yaw, pitch = gate.pitch, width = gate.width, height = gate.height
+                yaw = gate.yaw, pitch = gate.pitch, width = gate.width, height = gate.height, isPortal = gate.isPortal
             });
+            if (TestStartGateIndex > SelectedIndex) TestStartGateIndex++;
             SelectedIndex++;
             CourseEdited(true);
         }
@@ -1312,6 +1554,9 @@ namespace LiftoffPassthru
         public void DeleteSelected()
         {
             if (SelectedGate == null) return;
+            if (TestStartGateIndex == SelectedIndex) TestStartGateIndex = -1;
+            else if (TestStartGateIndex > SelectedIndex) TestStartGateIndex--;
+            if (TestStartGateIndex < 0 || GateCount <= 2) IsTestFlight = false;
             _course.gates.RemoveAt(SelectedIndex);
             RaceCourseStore.NormalizeRoles(_course.gates);
             SelectedIndex = Mathf.Min(SelectedIndex, GateCount - 1);
@@ -1340,6 +1585,7 @@ namespace LiftoffPassthru
             else
             {
                 UpdateVisual(SelectedIndex);
+                UpdateStartMarker();
                 RefreshMaterials();
             }
         }
@@ -1350,9 +1596,10 @@ namespace LiftoffPassthru
             if (!EnsureVisualAssets()) return;
             for (int i = 0; i < GateCount; i++)
             {
-                var renderer = CreateVisual("Race gate");
+                var renderer = CreateVisual("Race gate", IsRacing ? _flightGateMesh : _gateMesh);
                 _gateVisuals.Add(renderer.gameObject);
                 _gateRenderers.Add(renderer);
+                _portalApertures.Add(GateAt(i).isPortal ? CreatePortalAperture(renderer.transform) : null);
                 UpdateVisual(i);
             }
             if (IsBuilderActive && !IsManagerOpen && _ghostMaterial)
@@ -1363,13 +1610,14 @@ namespace LiftoffPassthru
                 UpdateGhost();
             }
             RefreshMaterials();
+            UpdateStartMarker();
         }
 
-        private MeshRenderer CreateVisual(string label)
+        private MeshRenderer CreateVisual(string label, Mesh mesh = null)
         {
             var visual = new GameObject(label);
             visual.transform.SetParent(transform, false);
-            visual.AddComponent<MeshFilter>().sharedMesh = _gateMesh;
+            visual.AddComponent<MeshFilter>().sharedMesh = mesh ? mesh : _gateMesh;
             var renderer = visual.AddComponent<MeshRenderer>();
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             renderer.receiveShadows = false;
@@ -1393,6 +1641,7 @@ namespace LiftoffPassthru
         private void RefreshMaterials()
         {
             int start = StartGateIndex, finish = FinishGateIndex;
+            if (GateCount == 0 || (!IsRacing && !IsBuilderActive)) return;
             int next = IsRacing ? (NextGateIndex + GateCount - start) % GateCount : 0;
             int last = IsRacing ? (finish + GateCount - start) % GateCount : 0;
             for (int i = 0; i < _gateRenderers.Count; i++)
@@ -1401,16 +1650,64 @@ namespace LiftoffPassthru
                 var color = GateColor.Upcoming;
                 if (IsBuilderActive && i == SelectedIndex) color = GateColor.Selected;
                 else if (IsRacing && !RaceFinished && i == NextGateIndex) color = GateColor.Active;
+                else if (GateAt(i).isPortal) color = GateColor.Portal;
                 else if (i == finish) color = GateColor.Finish;
                 else if (i == start) color = GateColor.Start;
                 else if (IsRacing && ((RaceFinished && order <= last) || (RaceStarted && (next == 0 || order < next))))
                     color = GateColor.Passed;
                 _gateRenderers[i].sharedMaterial = _gateMaterials[(int)color];
+                if (!GateAt(i).isPortal && _portalApertures[i])
+                {
+                    _portalApertures[i].gameObject.SetActive(false);
+                    Destroy(_portalApertures[i].sharedMaterial);
+                    Destroy(_portalApertures[i].gameObject);
+                    _portalApertures[i] = null;
+                }
             }
+            RebuildTrackVisual();
         }
 
         private void DestroyVisuals()
         {
+            foreach (var aperture in _portalApertures)
+                if (aperture) Destroy(aperture.sharedMaterial);
+            _portalApertures.Clear();
+            for (int i = 0; i < _portalCameras.Length; i++)
+            {
+                if (_portalCameras[i])
+                {
+                    WorldTiles.Instance?.UnregisterExtraCamera(_portalCameras[i]);
+                    _portalCameras[i].targetTexture = null;
+                    Destroy(_portalCameras[i].gameObject);
+                }
+                if (_portalViews[i])
+                {
+                    _portalViews[i].Release();
+                    Destroy(_portalViews[i]);
+                }
+                _portalCameras[i] = null;
+                _portalViews[i] = null;
+            }
+            if (_portalMesh) Destroy(_portalMesh);
+            _portalMesh = null;
+            if (_startMarker)
+            {
+                _startMarker.SetActive(false);
+                Destroy(_startMarker);
+            }
+            if (_startMarkerMesh) Destroy(_startMarkerMesh);
+            _startMarker = null;
+            _startMarkerMesh = null;
+            if (_trackObject)
+            {
+                _trackObject.SetActive(false);
+                Destroy(_trackObject);
+            }
+            if (_trackMesh) Destroy(_trackMesh);
+            if (_trackMaterial) Destroy(_trackMaterial);
+            _trackObject = null;
+            _trackMesh = null;
+            _trackMaterial = null;
             if (_ghost)
             {
                 _ghost.gameObject.SetActive(false);
@@ -1427,6 +1724,385 @@ namespace LiftoffPassthru
             _gateRenderers.Clear();
         }
 
+        private Vector3 MarkerPosition(int index)
+        {
+            var gate = GateAt(index);
+            return gate.position + Vector3.up * (gate.height * 0.5f + 2f);
+        }
+
+        public bool TryGetTestStartMarkerWorldPos(out Vector3 pos)
+        {
+            bool visible = IsBuilderActive && !IsManagerOpen &&
+                TestStartGateIndex >= 0 && TestStartGateIndex < GateCount;
+            pos = visible ? MarkerPosition(TestStartGateIndex) : Vector3.zero;
+            return visible;
+        }
+
+        private void UpdateStartMarker()
+        {
+            if (!TryGetTestStartMarkerWorldPos(out Vector3 position))
+            {
+                if (_startMarker) _startMarker.SetActive(false);
+                return;
+            }
+            if (!_startMarker && _gateMaterials != null)
+            {
+                var vertices = new List<Vector3>();
+                var indices = new List<int>();
+                const int ringSteps = 16;
+                for (int i = 0; i < ringSteps; i++)
+                {
+                    float angle = i * Mathf.PI * 2f / ringSteps;
+                    AddBar(vertices, indices, new Vector3(Mathf.Cos(angle), 0.65f + Mathf.Sin(angle), 0f),
+                        new Vector3(0.42f, 0.12f, 0.12f), roll: angle * Mathf.Rad2Deg + 90f);
+                }
+                AddBar(vertices, indices, new Vector3(-0.35f, -0.05f, 0f), new Vector3(1f, 0.18f, 0.18f), roll: -45f);
+                AddBar(vertices, indices, new Vector3(0.35f, -0.05f, 0f), new Vector3(1f, 0.18f, 0.18f), roll: 45f);
+                _startMarkerMesh = new Mesh { name = "Test start marker" };
+                _startMarkerMesh.SetVertices(vertices);
+                var colors = new Color32[vertices.Count];
+                for (int i = 0; i < colors.Length; i++) colors[i] = new Color32(255, 255, 255, 255);
+                _startMarkerMesh.colors32 = colors;
+                _startMarkerMesh.SetTriangles(indices, 0);
+                var renderer = CreateVisual("Test start marker");
+                renderer.GetComponent<MeshFilter>().sharedMesh = _startMarkerMesh;
+                renderer.sharedMaterial = _gateMaterials[(int)GateColor.Finish];
+                _startMarker = renderer.gameObject;
+            }
+            if (_startMarker)
+            {
+                _startMarker.SetActive(true);
+                _startMarker.transform.SetPositionAndRotation(position, Quaternion.Euler(0f,
+                    GateAt(TestStartGateIndex).yaw, 0f));
+            }
+        }
+
+        private MeshRenderer CreatePortalAperture(Transform parent)
+        {
+            var shader = Shader.Find("Liftoff/PortalWindow");
+            if (!shader) return null;
+            if (!_portalMesh)
+            {
+                _portalMesh = new Mesh { name = "Portal opening" };
+                _portalMesh.vertices = new[]
+                {
+                    new Vector3(-0.5f, -0.5f, 0f), new Vector3(-0.5f, 0.5f, 0f),
+                    new Vector3(0.5f, 0.5f, 0f), new Vector3(0.5f, -0.5f, 0f)
+                };
+                _portalMesh.uv = new[] { Vector2.zero, Vector2.up, Vector2.one, Vector2.right };
+                _portalMesh.triangles = new[] { 0, 1, 2, 0, 2, 3 };
+            }
+            var aperture = CreateVisual("Portal opening");
+            aperture.transform.SetParent(parent, false);
+            aperture.GetComponent<MeshFilter>().sharedMesh = _portalMesh;
+            aperture.sharedMaterial = new Material(shader);
+            return aperture;
+        }
+
+        private void UpdatePortalViews()
+        {
+            var viewer = _camera ? _camera : Camera.main;
+            bool canRender = viewer && GateCount >= 2 && _portalApertures.Count == GateCount;
+
+            int first = -1, second = -1;
+            float firstDistance = float.PositiveInfinity, secondDistance = float.PositiveInfinity;
+            int finish = IsPointToPoint ? FinishGateIndex : -1;
+            for (int i = 0; canRender && i < GateCount; i++)
+            {
+                var aperture = _portalApertures[i];
+                if (!aperture) continue;
+                aperture.sharedMaterial.SetFloat("_HasTex", 0f);
+                float distance = (GateAt(i).position - viewer.transform.position).sqrMagnitude;
+                if (i == finish || distance > 450f * 450f) continue;
+                if (IsRacing && !RaceFinished && i == NextGateIndex) distance = -1f;
+                if (distance < firstDistance)
+                {
+                    second = first;
+                    secondDistance = firstDistance;
+                    first = i;
+                    firstDistance = distance;
+                }
+                else if (distance < secondDistance)
+                {
+                    second = i;
+                    secondDistance = distance;
+                }
+            }
+            if (second < 0) WorldTiles.Instance?.UnregisterExtraCamera(_portalCameras[1]);
+            if (first < 0)
+            {
+                WorldTiles.Instance?.UnregisterExtraCamera(_portalCameras[0]);
+                return;
+            }
+            foreach (var aperture in _portalApertures)
+                if (aperture) aperture.enabled = false;
+            try
+            {
+                RenderPortalView(viewer, first, 0);
+                if (second >= 0) RenderPortalView(viewer, second, 1);
+            }
+            finally
+            {
+                foreach (var aperture in _portalApertures)
+                    if (aperture) aperture.enabled = true;
+            }
+        }
+
+        private void RenderPortalView(Camera viewer, int index, int slot)
+        {
+            if (!_portalCameras[slot])
+            {
+                var camera = new GameObject("Portal view").AddComponent<Camera>();
+                camera.transform.SetParent(transform, false);
+                camera.enabled = false;
+                _portalCameras[slot] = camera;
+            }
+
+            var portal = _portalCameras[slot];
+            int srcW = Mathf.Max(1, viewer.pixelWidth);
+            int srcH = Mathf.Max(1, viewer.pixelHeight);
+            float rtScale = Mathf.Min(1f, 1920f / Mathf.Max(srcW, srcH));
+            int rtW = Mathf.Max(640, Mathf.RoundToInt(srcW * rtScale));
+            int rtH = Mathf.Max(360, Mathf.RoundToInt(srcH * rtScale));
+            if (_portalViews[slot] == null || _portalViews[slot].width != rtW || _portalViews[slot].height != rtH)
+            {
+                if (_portalViews[slot])
+                {
+                    portal.targetTexture = null;
+                    _portalViews[slot].Release();
+                    Destroy(_portalViews[slot]);
+                }
+                _portalViews[slot] = new RenderTexture(rtW, rtH, 24)
+                {
+                    name = "Portal view", filterMode = FilterMode.Bilinear, anisoLevel = 4,
+                    useMipMap = false, autoGenerateMips = false
+                };
+            }
+            WorldTiles.Instance?.RegisterExtraCamera(_portalCameras[slot]);
+            portal.CopyFrom(viewer);
+            portal.enabled = false;
+            portal.targetTexture = _portalViews[slot];
+            portal.rect = new Rect(0f, 0f, 1f, 1f);
+            portal.aspect = viewer.aspect;
+            portal.allowMSAA = false;
+            PortalTransform(GateAt(index), GateAt((index + 1) % GateCount), viewer.transform.position, false, 1f,
+                out Vector3 position, out Quaternion rotation);
+            portal.transform.SetPositionAndRotation(position, rotation * viewer.transform.rotation);
+            portal.Render();
+            var material = _portalApertures[index].sharedMaterial;
+            material.SetTexture("_MainTex", _portalViews[slot]);
+            material.SetFloat("_HasTex", 1f);
+        }
+
+        private bool DrawTrackSegment(int index, int finish) =>
+            GateCount >= 2 && index != finish && (IsBuilderActive || !GateAt(index).isPortal);
+
+        private void RebuildTrackVisual()
+        {
+            bool visible = ShowFlightTrack && GateCount >= 2 && _gateVisuals.Count == GateCount &&
+                (IsRacing || (IsBuilderActive && !IsManagerOpen));
+            if (_trackObject) _trackObject.SetActive(visible);
+            if (!visible) return;
+            if (!_trackObject)
+            {
+                var shader = Shader.Find("Sprites/Default");
+                if (!shader) return;
+                var renderer = CreateVisual("Race flight track");
+                _trackObject = renderer.gameObject;
+                _trackMesh = new Mesh { name = "Race flight track", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
+                _trackMesh.MarkDynamic();
+                _trackMaterial = new Material(shader);
+                renderer.GetComponent<MeshFilter>().sharedMesh = _trackMesh;
+                renderer.sharedMaterial = _trackMaterial;
+            }
+            BuildTrackMesh(_trackMesh);
+        }
+
+        private void BuildTrackMesh(Mesh mesh)
+        {
+            var vertices = new List<Vector3>();
+            var indices = new List<int>();
+            var colors = new List<Color>();
+            int finish = IsPointToPoint ? FinishGateIndex : -1;
+            for (int i = 0; i < GateCount; i++)
+            {
+                if (!DrawTrackSegment(i, finish)) continue;
+                int next = (i + 1) % GateCount;
+                var from = GateAt(i);
+                var to = GateAt(next);
+                Vector3 delta = to.position - from.position;
+                float distance = delta.magnitude;
+                if (distance < 0.01f) continue;
+                bool portal = from.isPortal;
+                Color color;
+                float width;
+                if (IsRacing)
+                {
+                    bool active = !RaceFinished && (i == NextGateIndex || next == NextGateIndex);
+                    color = active ? new Color(0.2f, 1f, 0.94f, 0.32f) : new Color(0.36f, 0.8f, 1f, 0.14f);
+                    width = active ? 0.055f : 0.03f;
+                }
+                else
+                {
+                    bool selected = i == SelectedIndex || next == SelectedIndex;
+                    color = portal ? new Color(0.74f, 0.28f, 1f, 0.48f) :
+                        selected ? new Color(1f, 0.55f, 0.16f, 0.9f) : new Color(0.36f, 0.8f, 1f, 0.6f);
+                    width = portal ? 0.08f : selected ? 0.22f : 0.13f;
+                }
+                Vector3 firstTangent = TrackTangent(from, delta, distance);
+                Vector3 lastTangent = TrackTangent(to, delta, distance);
+                int steps = Mathf.Clamp(Mathf.CeilToInt(distance / 3f), 8, 120);
+                Vector3 previous = from.position;
+                for (int step = 1; step <= steps; step++)
+                {
+                    float t = step / (float)steps;
+                    Vector3 current = from.position + delta * (t * t * (3f - 2f * t)) +
+                        firstTangent * (t * (1f - t) * (1f - t)) -
+                        lastTangent * (t * t * (1f - t));
+                    if (!portal || step % 2 == 1)
+                    {
+                        Vector3 forward = (current - previous).normalized;
+                        Vector3 side = Vector3.Cross(Vector3.up, forward).normalized;
+                        if (side == Vector3.zero) side = Vector3.right;
+                        Vector3 up = Vector3.Cross(forward, side).normalized;
+                        AddTrackRibbon(vertices, indices, colors, previous, current, side * width, color);
+                        if (IsBuilderActive)
+                            AddTrackRibbon(vertices, indices, colors, previous, current, up * width, color);
+                        if (IsBuilderActive && !portal && step % 6 == 3)
+                        {
+                            Vector3 tail = current - forward * 1.7f;
+                            AddTrackRibbon(vertices, indices, colors, tail + side * 0.72f, current, up * width, color);
+                            AddTrackRibbon(vertices, indices, colors, tail - side * 0.72f, current, up * width, color);
+                        }
+                    }
+                    previous = current;
+                }
+            }
+            mesh.Clear();
+            mesh.SetVertices(vertices);
+            mesh.SetColors(colors);
+            mesh.SetTriangles(indices, 0);
+        }
+
+        private static Vector3 TrackTangent(RaceGateData gate, Vector3 delta, float distance)
+        {
+            Vector3 forward = gate.Rotation * Vector3.forward;
+            return forward * (Vector3.Dot(forward, delta) < 0f ? -distance : distance) * 0.6f;
+        }
+
+        private static void AddTrackRibbon(List<Vector3> vertices, List<int> indices, List<Color> colors,
+            Vector3 from, Vector3 to, Vector3 offset, Color color)
+        {
+            int first = vertices.Count;
+            vertices.Add(from - offset);
+            vertices.Add(from + offset);
+            vertices.Add(to + offset);
+            vertices.Add(to - offset);
+            indices.Add(first);
+            indices.Add(first + 1);
+            indices.Add(first + 2);
+            indices.Add(first);
+            indices.Add(first + 2);
+            indices.Add(first + 3);
+            for (int i = 0; i < 4; i++) colors.Add(color);
+        }
+
+        [System.Diagnostics.Conditional("UNITY_ASSERTIONS")]
+        private void AssertPortalAndTrack()
+        {
+            var entry = new RaceGateData { yaw = 30f, isPortal = true };
+            var exit = new RaceGateData { position = new Vector3(9f, 4f, 20f), yaw = 120f };
+            Vector3 offset = new Vector3(2f, -1f, 0f);
+            foreach (float sign in new[] { 1f, -1f })
+            {
+                Vector3 center = entry.position + entry.Rotation * offset;
+                Vector3 travel = entry.Rotation * (Vector3.forward * sign);
+                bool crossed = TryCrossGate(entry, center - travel, center + travel, out float fraction, out float crossingSign);
+                Debug.Assert(crossed && crossingSign == sign && Mathf.Approximately(fraction, 0.5f),
+                    "Portal crossing detects the direction through the entry");
+                PortalTransform(entry, exit, center, true, crossingSign, out var destination, out var rotation);
+                Vector3 outgoing = exit.Rotation * (Vector3.forward * sign);
+                Debug.Assert(Vector3.Distance(destination, exit.position + exit.Rotation * offset + outgoing * 1.5f) < 0.001f &&
+                    Vector3.Distance(rotation * travel, outgoing) < 0.001f,
+                    "Right-angle portal preserves lateral offset and exits along the rotated velocity");
+            }
+            var wideEntry = new RaceGateData { width = 12f, height = 8f, yaw = 30f, pitch = 25f, isPortal = true };
+            var narrowExit = new RaceGateData { position = new Vector3(160f, 5f, 40f), width = 6f, height = 4f, yaw = 120f, pitch = -40f };
+            Vector3 scaledPoint = wideEntry.position + wideEntry.Rotation * new Vector3(4f, -2f, 0f);
+            PortalTransform(wideEntry, narrowExit, scaledPoint, true, 1f, out var scaledDest, out _);
+            Vector3 expectedScaled = narrowExit.position + narrowExit.Rotation * new Vector3(2f, -1f, 1.5f);
+            Debug.Assert(Vector3.Distance(scaledDest, expectedScaled) < 0.001f,
+                "Portal crossing scales lateral offset proportionally between different-sized gates");
+            PortalTransform(wideEntry, narrowExit, scaledPoint, false, 1f, out var viewDest, out _);
+            Vector3 expectedUnscaled = narrowExit.position + narrowExit.Rotation * new Vector3(4f, -2f, 0f);
+            Debug.Assert(Vector3.Distance(viewDest, expectedUnscaled) < 0.001f,
+                "Portal camera view remains unscaled");
+            Vector3 corner = wideEntry.position + wideEntry.Rotation * new Vector3(6f, -4f, 0f);
+            PortalTransform(wideEntry, narrowExit, corner, true, -1f, out var reverseDest, out _);
+            Debug.Assert(Vector3.Distance(reverseDest, narrowExit.position + narrowExit.Rotation * new Vector3(2.52f, -1.68f, -1.5f)) < 0.001f,
+                "Reverse crossing clamps both axes at a pitched exit beyond the collider radius");
+            Debug.Assert(LastGatesStart(5, 8, 2, 1) == 5 && LastGatesStart(10, 8, 6, 1) == 6,
+                "Last-gates test start follows course order and clamps to the finish span");
+
+            _course = new RaceCourseData();
+            _course.gates.AddRange(new[] { entry, exit, new RaceGateData { position = new Vector3(9f, 4f, 0f) } });
+            Debug.Assert(EnsureVisualAssets() && _gateMesh.vertexCount == 6 * 8 && _flightGateMesh.vertexCount == 4 * 8,
+                "Only the Builder gate includes the two chevron bars");
+            var track = new Mesh();
+            Mode = RaceMode.Builder;
+            Debug.Assert(DrawTrackSegment(0, 1) && !DrawTrackSegment(1, 1) && DrawTrackSegment(2, 1),
+                "Builder track shows two segments, including the portal route");
+            // Eight steps per segment, four dashed portal steps and one arrow per solid Builder segment.
+            BuildTrackMesh(track);
+            Debug.Assert(track.vertexCount == (4 + 2 * (8 + 1)) * 8, "Builder track keeps its arrows");
+            Mode = RaceMode.Racing;
+            Debug.Assert(!DrawTrackSegment(0, 1) && !DrawTrackSegment(1, 1) && DrawTrackSegment(2, 1),
+                "Flight track excludes both the portal route and the Point-to-Point finish departure");
+            NextGateIndex = 0;
+            BuildTrackMesh(track);
+            const int segmentVertices = 8 * 4;
+            Debug.Assert(track.vertexCount == 2 * segmentVertices, "Flight track uses a single ribbon and omits arrows");
+            var vertices = track.vertices;
+            var colors = track.colors;
+            Debug.Assert(Mathf.Abs(Vector3.Distance(vertices[0], vertices[1]) - 2f * 0.03f) < 0.001f &&
+                Mathf.Approximately(colors[0].a, 0.14f), "Subtle inactive flight track");
+            Debug.Assert(Mathf.Abs(Vector3.Distance(vertices[segmentVertices], vertices[segmentVertices + 1]) - 2f * 0.055f) < 0.001f &&
+                Mathf.Approximately(colors[segmentVertices].a, 0.32f), "Subtle active flight track");
+            Destroy(track);
+            entry.isStart = true;
+            exit.isFinish = true;
+            _startGate = 0;
+            _finishGate = 1;
+            ResetRaceProgress();
+            AdvanceThroughPortal(0f);
+            Debug.Assert(RaceFinished && NextGateIndex == 0, "Portal exit counts as a Point-to-Point finish");
+            IsTestFlight = true;
+            _startGate = _finishGate;
+            ResetRaceProgress();
+            AdvanceRace(0f);
+            Debug.Assert(RaceFinished, "Test flight can start and finish at the Point-to-Point finish gate");
+            IsTestFlight = false;
+            exit.isFinish = false;
+            entry.isFinish = true;
+            _startGate = _finishGate = 0;
+            ResetRaceProgress();
+            AdvanceThroughPortal(0f);
+            Debug.Assert(RaceStarted && CurrentLap == 1 && NextGateIndex == 2, "Lap starts at a portal");
+            AdvanceRace(0f);
+            LapElapsed = 3f;
+            AdvanceThroughPortal(0f);
+            Debug.Assert(CurrentLap == 2 && NextGateIndex == 2, "Lap finish portal completes the lap and consumes the exit");
+            _pendingBest = null;
+            _saveBestQueued = false;
+            _course = null;
+            Mode = RaceMode.Off;
+            RaceStarted = RaceFinished = false;
+            NextGateIndex = -1;
+            CurrentLap = 0;
+            _notice = null;
+            _noticeUntil = 0f;
+        }
+
         private bool EnsureVisualAssets()
         {
             if (_gateMesh) return true;
@@ -1440,7 +2116,8 @@ namespace LiftoffPassthru
                 new Material(shader) { color = new Color(0.75f, 0.9f, 1f) },
                 new Material(shader) { color = new Color(0.42f, 0.48f, 0.54f) },
                 new Material(shader) { color = new Color(0.25f, 1f, 0.55f, 1f) },
-                new Material(shader) { color = new Color(1f, 0.45f, 0.08f, 1f) }
+                new Material(shader) { color = new Color(1f, 0.45f, 0.08f, 1f) },
+                new Material(shader) { color = new Color(0.68f, 0.35f, 1f) }
             };
 
             var ghostShader = Shader.Find("Sprites/Default");
@@ -1453,15 +2130,22 @@ namespace LiftoffPassthru
             AddBar(vertices, indices, new Vector3(0.525f, 0f, 0f), new Vector3(0.05f, 1f, 0.35f));
             AddBar(vertices, indices, new Vector3(0f, -0.525f, 0f), new Vector3(1.1f, 0.05f, 0.35f));
             AddBar(vertices, indices, new Vector3(0f, 0.525f, 0f), new Vector3(1.1f, 0.05f, 0.35f));
+            _flightGateMesh = GateMesh("Flight gate frame");
             AddBar(vertices, indices, new Vector3(-0.06f, 0.56f, 0.36f), new Vector3(0.39f, 0.04f, 0.13f), -72f);
             AddBar(vertices, indices, new Vector3(0.06f, 0.56f, 0.36f), new Vector3(0.39f, 0.04f, 0.13f), 72f);
-            _gateMesh = new Mesh { name = "Race gate frame" };
-            var colors = new Color32[vertices.Count];
-            for (int i = 0; i < colors.Length; i++) colors[i] = new Color32(255, 255, 255, 255);
-            _gateMesh.SetVertices(vertices);
-            _gateMesh.colors32 = colors;
-            _gateMesh.SetTriangles(indices, 0);
+            _gateMesh = GateMesh("Race gate frame");
             return true;
+
+            Mesh GateMesh(string label)
+            {
+                var mesh = new Mesh { name = label };
+                var colors = new Color32[vertices.Count];
+                for (int i = 0; i < colors.Length; i++) colors[i] = new Color32(255, 255, 255, 255);
+                mesh.SetVertices(vertices);
+                mesh.colors32 = colors;
+                mesh.SetTriangles(indices, 0);
+                return mesh;
+            }
         }
 
         private static readonly int[] CubeTriangles =
@@ -1470,10 +2154,10 @@ namespace LiftoffPassthru
             1, 3, 5, 3, 7, 5, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7
         };
 
-        private static void AddBar(List<Vector3> vertices, List<int> indices, Vector3 center, Vector3 size, float yaw = 0f)
+        private static void AddBar(List<Vector3> vertices, List<int> indices, Vector3 center, Vector3 size, float yaw = 0f, float roll = 0f)
         {
             int offset = vertices.Count;
-            var rotation = Quaternion.Euler(0f, yaw, 0f);
+            var rotation = Quaternion.Euler(0f, yaw, roll);
             for (int i = 0; i < 8; i++)
             {
                 var corner = new Vector3((i & 1) - 0.5f, ((i >> 1) & 1) - 0.5f, (i >> 2) - 0.5f);

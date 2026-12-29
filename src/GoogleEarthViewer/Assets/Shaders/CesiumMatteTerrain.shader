@@ -27,8 +27,9 @@ Shader "Liftoff/CesiumMatteTerrain"
             float _baseColorTextureCoordinateIndex;
             half4 _baseColorFactor;
             half4 _EnvTint, _DroneLightColor;
-            half4 _EnvFogColor;
-            float4 _EnvFogParams;
+            half4 _EnvFogColor, _EnvSunColor, _EnvZenithColor;
+            float4 _EnvTerrainEnhance;
+            float4 _EnvFogParams, _EnvSunDir;
             half _EnvExposure, _EnvNightAmount;
             float4 _DroneLightPos, _DroneLightDir, _DroneLightParams;
 
@@ -47,6 +48,36 @@ Shader "Liftoff/CesiumMatteTerrain"
                 float2 uv : TEXCOORD0;
                 float3 worldPos : TEXCOORD1;
             };
+
+            float terrainHash(float2 p)
+            {
+                float3 p3 = frac(float3(p.xyx) * 0.1031);
+                p3 += dot(p3, p3.yzx + 33.33);
+                return frac((p3.x + p3.y) * p3.z);
+            }
+
+            float terrainNoise(float2 p)
+            {
+                float2 cell = floor(p);
+                float2 f = frac(p);
+                f = f * f * (3.0 - 2.0 * f);
+                float a = terrainHash(cell);
+                float b = terrainHash(cell + float2(1.0, 0.0));
+                float c = terrainHash(cell + float2(0.0, 1.0));
+                float d = terrainHash(cell + float2(1.0, 1.0));
+                return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+            }
+
+            // Procedural close-range grit blended across world axes using sign-invariant absN.
+            half triplanarDetail(float3 wPos, float3 absN)
+            {
+                float3 blend = absN * absN + 0.01;
+                blend /= max(blend.x + blend.y + blend.z, 0.001);
+                float gX = terrainNoise(wPos.yz * 1.15) * 0.62 + terrainNoise(wPos.yz * 5.2) * 0.38;
+                float gY = terrainNoise(wPos.xz * 1.15) * 0.62 + terrainNoise(wPos.xz * 5.2) * 0.38;
+                float gZ = terrainNoise(wPos.xy * 1.15) * 0.62 + terrainNoise(wPos.xy * 5.2) * 0.38;
+                return (half)(gX * blend.x + gY * blend.y + gZ * blend.z) - 0.5h;
+            }
 
             v2f vert(appdata v)
             {
@@ -67,6 +98,43 @@ Shader "Liftoff/CesiumMatteTerrain"
             half4 frag(v2f i) : SV_Target
             {
                 half4 albedo = tex2D(_baseColorTexture, i.uv) * _baseColorFactor;
+                float dist = length(i.worldPos - _WorldSpaceCameraPos);
+                float3 viewDir = (_WorldSpaceCameraPos - i.worldPos) / max(dist, 0.001);
+
+                // Sign-invariant geometric axis weights only (never flips sign or shades vertical tile skirts).
+                float3 geoN = cross(ddx(i.worldPos), ddy(i.worldPos));
+                float geoLenSq = dot(geoN, geoN);
+                float3 absN = geoLenSq > 1e-10 ? abs(geoN) * rsqrt(geoLenSq) : float3(0.0, 1.0, 0.0);
+
+                // Heuristic mask for flat, dark/cool water bodies (horizontal surfaces only).
+                half albedoLum = dot(albedo.rgb, half3(0.299h, 0.587h, 0.114h));
+                half flatMask = smoothstep(0.92h, 0.965h, (half)absN.y);
+                half darkBand = smoothstep(0.56h, 0.24h, albedoLum) * smoothstep(0.015h, 0.075h, albedoLum);
+                half coolChroma = smoothstep(0.045h, -0.025h, albedo.r - max(albedo.g, albedo.b));
+                half lowWarmth = smoothstep(0.14h, 0.02h, albedo.r - albedo.b);
+                half sunStrength = saturate(dot(_EnvSunColor.rgb, half3(0.33h, 0.34h, 0.33h)));
+                half waterMask = flatMask * darkBand * coolChroma * lowWarmth * step(0.001h, sunStrength);
+
+                // Terrain-only aerial-haze clarity and selective vibrance (leaves skybox hue untouched).
+                half daylight = 1.0h - _EnvNightAmount;
+                half terrainClarity = lerp(0.96h, 1.07h, smoothstep(0.10h, 0.85h, albedoLum));
+                half maxCh = max(albedo.r, max(albedo.g, albedo.b));
+                half minCh = min(albedo.r, min(albedo.g, albedo.b));
+                half sat = maxCh - minCh;
+                half vibrance = (1.0h - sat) * 0.16h * daylight * step(0.001h, sunStrength);
+                half3 enhanced = saturate(lerp(half3(albedoLum, albedoLum, albedoLum), albedo.rgb, 1.0h + vibrance) * terrainClarity);
+                albedo.rgb = lerp(albedo.rgb, enhanced, _EnvTerrainEnhance.x);
+
+                // Distance-faded triplanar micro-detail for close-range photogrammetry surfaces.
+                half detailFade = (1.0h - smoothstep(10.0h, 58.0h, (half)dist)) * (1.0h - waterMask) * _EnvTerrainEnhance.y;
+                if (detailFade > 0.005h)
+                {
+                    half grit = triplanarDetail(i.worldPos, absN);
+                    albedo.rgb = saturate(albedo.rgb * (1.0h + grit * (0.16h * detailFade)));
+                }
+
+                // Preserve baked photogrammetry lighting with time-of-day tint and exposure (no skirt-exposing N.L).
+                float3 sunDir = dot(_EnvSunDir.xyz, _EnvSunDir.xyz) > 0.01 ? normalize(_EnvSunDir.xyz) : float3(0.0, 1.0, 0.0);
                 half3 lighting = _EnvTint.rgb * _EnvExposure;
                 lighting += half3(0.025h, 0.042h, 0.075h) * _EnvNightAmount;
                 if (_DroneLightParams.z > 0.001)
@@ -78,12 +146,45 @@ Shader "Liftoff/CesiumMatteTerrain"
                     float reach = saturate(1.0 - distanceToLight / _DroneLightParams.x);
                     lighting += _DroneLightColor.rgb * (_DroneLightParams.z * beam * reach * reach);
                 }
-                half4 color = half4(albedo.rgb * lighting, 1);
+                half4 color = half4(albedo.rgb * lighting, 1.0h);
+
+                // Subtle Fresnel sky reflection and sun glint on flat horizontal water surfaces.
+                waterMask *= _EnvTerrainEnhance.z;
+                if (waterMask > 0.01h)
+                {
+                    float2 waveUv = i.worldPos.xz * 0.22 + float2(_Time.y * 0.35, -_Time.y * 0.24);
+                    float wA = terrainNoise(waveUv) - 0.5;
+                    float wB = terrainNoise(waveUv * 2.35 + float2(7.1, 3.7)) - 0.5;
+                    float3 waterN = normalize(float3(wA * 0.065 + wB * 0.035, 1.0, wB * 0.065 - wA * 0.035));
+                    half ndv = saturate((half)dot(waterN, viewDir));
+                    half fresnel = 0.08h + 0.58h * pow(1.0h - ndv, 3.0h);
+                    half3 skyReflect = lerp(_EnvFogColor.rgb, _EnvZenithColor.rgb, 0.35h) * lerp(0.22h, 1.0h, daylight);
+                    float3 halfVec = normalize(sunDir + viewDir);
+                    half glint = pow(saturate((half)dot(waterN, halfVec)), 72.0h) * daylight;
+                    color.rgb = lerp(color.rgb, skyReflect, waterMask * fresnel * 0.62h);
+                    color.rgb += _EnvSunColor.rgb * (glint * waterMask * (0.32h + 0.55h * fresnel));
+                }
+
+                // Layered exponential height fog + gentle aerial perspective + warm Mie sun scatter.
                 if (_EnvFogParams.z > 0.0 && _EnvFogParams.y > 0.0)
                 {
-                    float fogStart = lerp(_EnvFogParams.x, _EnvFogParams.x * 0.45, saturate(_EnvFogParams.w));
-                    float fogAmount = smoothstep(fogStart, _EnvFogParams.y, length(i.worldPos - _WorldSpaceCameraPos));
-                    color.rgb = lerp(color.rgb, _EnvFogColor.rgb, fogAmount * _EnvFogParams.z);
+                    float haze = saturate(_EnvFogParams.w);
+                    float fogStart = lerp(_EnvFogParams.x * 0.55, _EnvFogParams.x * 0.30, haze);
+                    float fogSpan = max(_EnvFogParams.y - fogStart, 1.0);
+                    float fogDist = max(0.0, dist - fogStart);
+                    float expFog = 1.0 - exp(-2.35 * (fogDist / fogSpan));
+                    float heightAboveFloor = max(0.0, i.worldPos.y - (_WorldSpaceCameraPos.y - 55.0));
+                    float heightFactor = lerp(0.68, 1.0, exp(-heightAboveFloor * 0.0022));
+                    float farCutoff = smoothstep(_EnvFogParams.y * 0.72, _EnvFogParams.y, dist);
+                    float fogAmount = saturate(max(expFog * heightFactor, farCutoff));
+                    half sunAlign = saturate((half)dot(-viewDir, sunDir));
+                    half mie = pow(sunAlign, 5.0h) * daylight * (0.22h + 0.32h * (half)haze);
+                    half3 fogRgb = _EnvFogColor.rgb + _EnvSunColor.rgb * half3(0.38h, 0.24h, 0.11h) * (mie * (half)fogAmount);
+                    float legacyFogStart = lerp(_EnvFogParams.x, _EnvFogParams.x * 0.45, haze);
+                    float legacyFog = smoothstep(legacyFogStart, _EnvFogParams.y, dist);
+                    half3 legacyColor = lerp(color.rgb, _EnvFogColor.rgb, legacyFog * _EnvFogParams.z);
+                    half3 heightColor = lerp(color.rgb, fogRgb, fogAmount * _EnvFogParams.z);
+                    color.rgb = lerp(legacyColor, heightColor, saturate(_EnvTerrainEnhance.w));
                 }
                 return color;
             }

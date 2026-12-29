@@ -39,7 +39,7 @@ Our BepInEx plugin inside Liftoff (`src/LiftoffPassthru/LiftoffSide`, built as `
 Avoid: "the mod" (ambiguous), "guest".
 
 **Viewer**
-Our separate Unity app (`src/GoogleEarthViewer`). It draws Google 3D Tiles or Cesium Moon Terrain, shows Liftoff's camera view as the goggles, and sends the map's collision geometry to Liftoff. It also owns the Home screen and all place selection.
+Our separate Unity app (`src/GoogleEarthViewer`). It draws Google 3D Tiles or Cesium Moon Terrain, shows Liftoff's camera view as the goggles, and sends the map's collision geometry to Liftoff. It also owns the Home screen and all place selection. Its `v0.2.3` badge appears in the bottom-right on Home, Flight, Pause and Race Builder, above the hotkeys box on Pause.
 File names today: `Liftoff Earth.app` (macOS, with `CFBundleDisplayName` set to `Liftoff Earth` and Home title `Liftoff Earth`), `LiftoffViewer.exe` (Windows). Say "the Viewer" in prose; use the file name only for build or install questions.
 Avoid: "host app", "Google Earth" alone (that is Google's product), "the exe".
 
@@ -108,7 +108,7 @@ Avoid: "frozen", "stuck", "paused". A data hold should clear within a second or 
 The lower-center status line shows one relevant status or instruction and clears during normal flight. Hold instructions include **Raise throttle to launch**, **Loading ground…**, and **Waiting for ground…**. The shortcut reference appears in the lower right while paused.
 
 **Pause menu**
-Esc in Flight opens the drawer on the left. The Viewer freezes the camera pose, field of view, near clip plane and drone proxy, and sends `Paused` to hold the drone in Liftoff. **Resume** or Esc releases the pause and restores the previous goggles state. **Reset Drone** resets and resumes. **Home** unlinks and opens Home. **Flight** groups display, performance, detail and race controls. **Environment** groups time of day, sky, fog and the night headlight on Earth. In the race builder, Esc cancels an active rename or returns to the pause drawer.
+Esc in Flight opens the drawer on the left. The Viewer freezes the camera pose, field of view, near clip plane and drone proxy, and sends `Paused` to hold the drone in Liftoff. **Resume** or Esc releases the pause and restores the previous goggles state. **Reset Drone** resets and resumes. **Home** unlinks and opens Home. **Flight** groups display, performance, map quality (Detail Level and Native SSE) and race controls. **Environment** groups time of day, sky, fog, the night headlight and Graphics on Earth. **Visual Quality** scales terrain enhancements and camera post-processing together. **Graphics Debug** exposes individual effects and color adjustments. In the race builder, Esc cancels an active rename or returns to the pause drawer.
 
 **Reset**
 Puts the drone back on the launch spot, in a LAUNCH HOLD. The Viewer snaps its ground camera to the launch spot and starts its next Objects frame and Ground report there. Keys: R or PageUp. Liftoff's own reset switch does the same and also repairs props.
@@ -261,6 +261,7 @@ A sample of the drone's root pose, linear and angular velocity, the camera's rel
 
 **Pose flags**
 `Linked`, `Goggles`, `Spawned`: Liftoff's own account of its state, carried on every Pose. The Viewer trusts these over its own memory of what it asked for. When `CameraMode` is present, the Viewer uses `ExternalCamera` to distinguish an external view from FPV. For older senders that omit `CameraMode`, the Viewer infers an external camera when the relative offset exceeds 0.35 m.
+`PortalPhase` (bit 32) toggles once per applied portal teleport. It lets the Viewer separate entrance and exit samples even when the two gates are close together.
 
 **Status state**
 `Menu` (Liftoff is in its menus), `Flight` (in a free flight, linkable), `Linked`. Plus a free-text line the Viewer shows on screen.
@@ -278,7 +279,13 @@ One transform inside the exported drone model (a prop, a gimbal, an arm). `Pose`
 Carries the launch spot position (`padV`, 3 doubles), the heading (`yaw`), and an optional trailing byte, `groundGate`. The Viewer always sets the gate.
 
 **Settings**
-Pairs of string keys and values, culture-invariant. The last value for a key stays in force. `Paused` is set to `1` to hold the drone when the pause menu opens and `0` to release the pause. The self-test changes `ForceLaunch` to release a launch hold.
+Pairs of string keys and values, culture-invariant. The last value for a key stays in force. `Paused` is set to `1` to hold the drone in Pause or Race Builder, including after a relink in Race Builder, and `0` to release the pause. The self-test changes `ForceLaunch` to release a launch hold. These keys use the `Wire.Version = 2` Settings layout.
+
+**SetPad**
+A sequenced Settings command that changes the Viewer-space launch pad and yaw and asks Liftoff to respawn there immediately with the existing streamed colliders. Future resets use the updated pad. The Liftoff plugin still accepts `SetPad`. When `LinkRequested` is true, the Viewer's `SetPadAndReset` relinks via `Wire.Link` for compatibility with older plugins and to keep the ground gate active at the new pad.
+
+**PortalTeleport**
+A sequenced Settings command that asks Liftoff to move the linked, unpaused drone to a Viewer-space portal exit. The Viewer scales the crossing point to the exit opening, clamps each lateral offset to 42% of the corresponding exit dimension and places the target 1.5 m beyond the plane in the crossing direction. The portal camera keeps its unscaled offset. Liftoff rotates the drone and both velocities without changing the launch pad. The Viewer waits for a change in `PortalPhase` before crediting an in-order crossing and its exit.
 
 **Object / object entry**
 One collider as the wire describes it: an `id`, a `shape`, a `category`, `flags`, a transform, and a `meshKey`. The Viewer sends only `shape = mesh` objects. See *mesh key* below.
@@ -385,7 +392,7 @@ For anyone reading or changing `src/GoogleEarthViewer/Assets/Scripts`. Class nam
 
 | Say | Class | What it does |
 |---|---|---|
-| **Boot** | `ViewerBoot` | Creates all the parts at startup, targets 60 FPS with anisotropic filtering and disables VSync, MSAA, shadows and realtime reflection probes, keeps the app running in the background |
+| **Boot** | `ViewerBoot` | Creates all the parts at startup, enables VSync (`1` on 60 Hz, `2` on 120 Hz) with a 60 FPS fallback target and anisotropic filtering, disables MSAA, shadows and realtime reflection probes, and keeps the app running in the background |
 | **Link** | `Link` | The Viewer's end of the bridge: sockets, send/receive, link states, pose history. One per run (`Link.Instance`). Not the same as the *link* state |
 | **World tiles** | `WorldTiles` | Owns the Cesium georeference and tileset, tile detail, load timing, ground queries, and the place snapshot tileset |
 | **World stream** | `WorldStream` | Selects readable tile primitives near the drone and streams them to Liftoff as Objects frames and MeshBlobs; computes the ground report |
@@ -664,7 +671,7 @@ A passing fixture or static check is not a flight result. **Verified** in this r
 Part of the Self-test: it withholds colliders so the drone must fall through. It exists to prove the "drone rests on ground" check *can* fail.
 
 **Viewer UI tour**
-The Viewer's opt-in `-ui-tour` run waits for Home to draw, clicks through Home and the Flight pause menu, checks state changes, and records screenshots and `report.json`. It checks compact cards, equal-width selectors and the pause-only shortcuts. It exercises Fly now, the place preview and launch pin, the pause drawer and Flight HUD, and the race manager and builder without saving pilot data. It creates and saves a race in memory, starts and restarts it, and launches it again from its preview row. It records control rectangles in window coordinates using the Viewer UI scale and the accumulated origin of scroll views and groups. Synthetic mouse passes bypass native scroll view and group clipping. The tour converts window positions to local coordinates and clips events against the requested pointer position, allowing captured drags and releases to cross clip boundaries. Leaving a clip restores an active parent event from `Ignore`. Repaints use native clipping. Drag deltas are divided by the Viewer UI scale. Failed interactions log the requested window and target-local mouse positions along with mouse capture state in `Player.log`. The tour captures the race manager, race builder, normal Flight HUD and upward views for 3D clouds, including `10b_overcast_clouds.png`. Before the first cloud capture it waits up to 10 seconds for ground from the current load, at least 40 active tiles, and at least 92% load progress when a tileset is present. The **host harness** (`tools/host_harness.sh`) accepts `tour`, `viewer+tour` and `build+tour` with an optional window size on line two. It stages an existing app in a private host cache and replaces that copy after a successful build. Build output is in `Build/.harness/build.log`, the Viewer log is `Build/.harness/Player.log`, and reports and screenshots go under `Build/.harness/out`.
+The Viewer's opt-in `-ui-tour` run waits for Home to draw, clicks through Home and the Flight pause menu, checks state changes, and records screenshots and `report.json`. It checks compact cards, equal-width selectors and the pause-only shortcuts. It exercises Fly now, the place preview and launch pin, the pause drawer and Flight HUD, and the race manager and builder without saving pilot data. It creates and saves a race in memory, starts and restarts it, and launches it again from its preview row. It records control rectangles in window coordinates using the Viewer UI scale and the accumulated origin of scroll views and groups. Synthetic mouse passes bypass native scroll view and group clipping. The tour converts window positions to local coordinates and clips events against the requested pointer position, allowing captured drags and releases to cross clip boundaries. Leaving a clip restores an active parent event from `Ignore`. Repaints use native clipping. Drag deltas are divided by the Viewer UI scale. Failed interactions log the requested window and target-local mouse positions along with mouse capture state in `Player.log`. The tour captures the race manager, race builder, normal Flight HUD and upward views for 3D clouds, including `10b_overcast_clouds.png`. After setting the camera pitch or changing to Overcast, it waits up to 90 seconds for the first cloud capture and up to 15 seconds for each later cloud capture. The wait requires ground from the current load, at least 40 active tiles, and, when a main tileset is present, either the current load's full-view milestone or at least 99.5% view load. These conditions must hold for one second with zero recent tile creations and an unchanged active tile count. A timeout fails the tour step before its screenshot. The **host harness** (`tools/host_harness.sh`) accepts `tour`, `viewer+tour` and `build+tour` with an optional window size on line two. It stages an existing app in a private host cache and replaces that copy after a successful build. Build output is in `Build/.harness/build.log`, the Viewer log is `Build/.harness/Player.log`, and reports and screenshots go under `Build/.harness/out`.
 
 **Viewer shutdown**
 The Viewer stops the Home map and place preview, cancels place lookups, unlinks Liftoff and disposes Cesium tilesets before stopping the research cache proxy. It then releases the environment resources. `ViewerDiagnostics shutdown phase=` lines record the order and any phase errors. The map picker stops logging when shutdown begins.

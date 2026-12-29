@@ -14,6 +14,7 @@ namespace LiftoffPassthru
         public float width = 8f, height = 6f;
         public bool isStartFinish;
         public bool isStart, isFinish;
+        public bool isPortal;
 
         internal Quaternion Rotation => Quaternion.Euler(pitch, yaw, 0f);
     }
@@ -200,6 +201,7 @@ namespace LiftoffPassthru
             int finish = race.gates.FindIndex(gate => gate.isFinish);
             if (race.isLap) finish = start;
             else if (race.gates.Count >= 2 && finish == start) finish = start == race.gates.Count - 1 ? 0 : race.gates.Count - 1;
+            if (!race.isLap && finish >= 0) race.gates[finish].isPortal = false;
             for (int i = 0; i < race.gates.Count; i++)
             {
                 race.gates[i].isStart = i == start;

@@ -15,9 +15,10 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAKE = os.path.join(HERE, "fakepeer_drone.py")
 
-POSE = re.compile(r"^\[\s*([\d.]+)\] pose\s+[\d.]+/s flags (\d+) pos .* above pad\s*([+-]?[\d.]+) m, \|v\| ([\d.]+) m/s")
+POSE = re.compile(r"^\[\s*([\d.]+)\] pose\s+[\d.]+/s flags ([01]+) pos .* above pad\s*([+-]?[\d.]+) m, \|v\| ([\d.]+) m/s")
 STATUS = re.compile(r"^\[\s*([\d.]+)\] status (\d): (.*)$")
 OBJECTS = re.compile(r"^\[\s*([\d.]+)\] \(\+\s*([\d.]+)s after link\) Liftoff reports objects (\d+)")
+PORTAL_LANDED = re.compile(r"^\[\s*([\d.]+)\] PORTAL_LANDED \([^)]+\) target \([^)]+\) err ([\d.]+) m")
 
 
 def run(args, seconds):
@@ -28,7 +29,7 @@ def run(args, seconds):
     for ln in lines:
         m = POSE.match(ln)
         if m:
-            poses.append((float(m.group(1)), int(m.group(2)), float(m.group(3)), float(m.group(4))))
+            poses.append((float(m.group(1)), int(m.group(2), 2), float(m.group(3)), float(m.group(4))))
         m = STATUS.match(ln)
         if m:
             statuses.append((float(m.group(1)), int(m.group(2)), m.group(3)))
@@ -128,8 +129,24 @@ def t_host_vanishes(res):
     res.check("Liftoff unlinked itself within about 12 s", "not linked" in last, last[:60])
 
 
+def t_portal(res):
+    print("portal teleport: cross a blocker wall and stay below the entrance floor")
+    lines, poses, statuses, _ = run(
+        ["--link", "--ground-gate", "--mesh-ground", "--force-launch", "4", "--portal-teleport", "40,42,-30,90"], 9)
+    landed = next((m for line in lines if (m := PORTAL_LANDED.match(line))), None)
+    err = float(landed[2]) if landed else None
+    res.check("Liftoff reports a plugin version tag", any("[v" in s[2] for s in statuses),
+              statuses[-1][2] if statuses else "")
+    res.check("Liftoff received the ground and both walls", any("objects 3, meshes 3" in s[2] for s in statuses))
+    res.check("portal lands within 1.5 m of target (past blocker wall, below pad floor)",
+              err is not None and err <= 1.5, f"err={err}")
+    after = [height for t, flags, height, _ in poses if landed and t >= float(landed[1]) + 1 and flags & 4]
+    res.check("delayed entrance FloorY leaves the drone below the pad", bool(after) and max(after) <= -6.5, str(after))
+
+
 SCENARIOS = [("hold", t_hold), ("release", t_release), ("ground_drop", t_ground_drop),
-             ("far_objects", t_far_objects), ("legacy", t_legacy), ("host_vanishes", t_host_vanishes)]
+             ("far_objects", t_far_objects), ("legacy", t_legacy), ("host_vanishes", t_host_vanishes),
+             ("portal", t_portal)]
 
 
 def main():

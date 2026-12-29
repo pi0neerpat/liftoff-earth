@@ -128,11 +128,16 @@ namespace LiftoffPassthru
 
         internal void NotifyReset(Vector3 padV)
         {
-            _nextObjects = _nextGround = 0f;
-            _center = padV;
-            _objectBuilding = _objectFrameReady = false;
             _resetPending = true;
-            WorldTiles.Instance?.SnapGroundCameraTo(padV);
+            Recenter(padV);
+        }
+
+        internal void Recenter(Vector3 target)
+        {
+            // Discard in-flight entrance meshes and readiness before building the exit snapshot.
+            ResetObjectFrame();
+            _center = target;
+            WorldTiles.Instance?.SnapGroundCameraTo(target);
         }
 
         private void Update()
@@ -149,7 +154,9 @@ namespace LiftoffPassthru
                 _resetPending = false;
                 _resetFocusFrame = Time.frameCount;
             }
-            if (!ResetFocus)
+            if (link.PortalTeleportPending)
+                _center = link.PortalTeleportTarget;
+            else if (!ResetFocus)
             {
                 _center = link.PadV;
                 if (link.Spawned && link.Latest != null && link.SamplePose(out var pos, out _)) _center = pos + Vector3.ClampMagnitude(link.Latest.Vel * 0.4f, 20f);
@@ -226,6 +233,7 @@ namespace LiftoffPassthru
         {
             bool spawned = !ResetFocus && link.Spawned;
             var p = spawned && link.Latest != null && link.SamplePose(out var pos, out _) ? pos : link.PadV;
+            if (link.PortalTeleportPending) p = link.PortalTeleportTarget;
             // From just above the drone, so a roof or bridge overhead is not taken for the ground under it. If nothing
             // is below (the drone has sunk under a newly loaded, higher LOD), fall back to looking from high above.
             var belowHit = NearestTile(p + Vector3.up * 2f, Vector3.down, 15000f, mainOnly);
@@ -241,7 +249,8 @@ namespace LiftoffPassthru
             if (!hit.Hit)
             { GroundWhy = spawned ? "no tile mesh below the drone yet" : "no tile mesh below the pad yet"; return false; }
             float groundY = hit.Point.y;
-            if (!mainOnly && !float.IsNaN(groundY) && !float.IsInfinity(groundY)) link.SendFloorY(groundY);
+            if (!mainOnly && spawned && !link.PortalTeleportPending && !float.IsNaN(groundY) && !float.IsInfinity(groundY))
+                link.SendFloorY(groundY);
 
             // Snapshot destruction has a stricter gate than ordinary high-drone launch checks.
             var groundTile = hit.Tile;

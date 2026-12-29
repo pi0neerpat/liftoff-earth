@@ -112,6 +112,31 @@ namespace LiftoffPassthru
         private Coroutine _wait, _linkRoutine;
         private float _nextLaunchGroundCheck;
         private int _launchGroundAdjustments;
+        private bool _hasCustomStartSpot;
+        private Vector3 _customStartSpot;
+        private float _customStartYaw;
+        internal bool HasCustomStartSpot => _hasCustomStartSpot;
+
+        internal void SetCustomStartSpot(Vector3 spot, float yaw)
+        {
+            if (_wait != null) { StopCoroutine(_wait); _wait = null; }
+            if (_linkRoutine != null) { StopCoroutine(_linkRoutine); _linkRoutine = null; }
+            _linking = false;
+            _relinkWhenReady = false;
+            _hasCustomStartSpot = true;
+            _customStartSpot = spot;
+            _customStartYaw = yaw;
+            _launchGroundAdjustments = 0;
+            _autoLinkPending = false;
+            var link = Link.Instance;
+            if (link && link.LinkRequested) link.SetPadAndReset(spot, yaw);
+            else if (link && link.LiftoffAlive && link.LiftoffState != Wire.StateMenu)
+            {
+                FlightCamera.RequestAutoGoggles();
+                link.DoLink(spot, yaw);
+                WorldStream.Instance?.NotifyReset(spot);
+            }
+        }
         private double _currentLat, _currentLon;
 
         [Serializable] private class GeoLoc { public double lat, lng; }
@@ -344,6 +369,7 @@ namespace LiftoffPassthru
             label = SanitizeHistoryLabel(label ?? "");
             var wt = WorldTiles.Instance;
             if (!wt || !wt.Georeference) { Status = "No tile world to move"; return; }
+            _hasCustomStartSpot = false;
             var link = Link.Instance;
             if (link && link.LinkRequested) link.DoUnlink("moving to " + label);
             HomeMenu.Open = false;   // every load path ends in the flight view
@@ -380,6 +406,7 @@ namespace LiftoffPassthru
             if (!Valid(lat, lon)) { Status = "Coordinates must be finite and within latitude/longitude ranges"; return; }
             var wt = WorldTiles.Instance;
             if (!wt) { Status = "No tile world to move"; return; }
+            _hasCustomStartSpot = false;
             var link = Link.Instance;
             if (link && link.LinkRequested) link.DoUnlink("moving to " + label);
             HomeMenu.Open = false;
@@ -462,7 +489,7 @@ namespace LiftoffPassthru
                 if (CanAutoLink(link)) LinkHere();
             }
 
-            if (HomeMenu.Open || HomeMenu.Paused || SelfTest.Running || !link || !link.LinkRequested || !link.Spawned ||
+            if (_hasCustomStartSpot || HomeMenu.Open || HomeMenu.Paused || SelfTest.Running || !link || !link.LinkRequested || !link.Spawned ||
                 !(link.LiftoffStatus ?? "").StartsWith("launch hold", StringComparison.Ordinal) ||
                 _launchGroundAdjustments >= 3 || Time.unscaledTime < _nextLaunchGroundCheck) return;
 
@@ -501,6 +528,12 @@ namespace LiftoffPassthru
             bool blocked = HomeMenu.Open || HomeMenu.Paused || KeyPrompt.Active || SelfTest.Running ||
                 !link || link.LinkRequested || !link.LiftoffAlive || link.LiftoffState == Wire.StateMenu;
             if (autoLink && blocked) _autoLinkPending = !link || !link.LinkRequested;
+            else if (link && _hasCustomStartSpot)
+            {
+                Status = "";
+                if (autoLink) Debug.Log($"Auto-link: linking at {CurrentLabel}");
+                link.DoLink(_customStartSpot, _customStartYaw);
+            }
             else if (link)
             {
                 if (FindLaunchSpot(out var spot))
