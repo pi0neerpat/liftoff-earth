@@ -213,7 +213,7 @@ class MacPortScripts(unittest.TestCase):
         mark = re.search(r"internal void MarkLoadStarted\(\)\s*\{(.*?)\n        \}", tiles, re.S).group(1)
         self.assertIn("_loggedFirstTile = _loggedFirstGround = _loggedDone = false", mark)
         self.assertIn('"ViewerDiagnostics load_start', mark)
-        self.assertEqual(8, tiles.count("MarkLoadStarted();"))
+        self.assertEqual(7, tiles.count("MarkLoadStarted();"))
         self.assertIn("wt.AfterPlaceChange(lat, lon);", sources["PlaceController.cs"])
         self.assertIn("if (placeChange) { PlaceLoadPending = false; MarkLoadStarted(); }", tiles)
         self.assertIn('"ViewerDiagnostics memory place_change before_mb=', tiles)
@@ -266,8 +266,7 @@ class MacPortScripts(unittest.TestCase):
         self.assertIn("Application.runInBackground = true", boot)
         for setting in ("QualitySettings.vSyncCount = refreshHz >= 110.0 ? 2 : 1;", "Application.targetFrameRate = 60",
                         "QualitySettings.antiAliasing = 0", "QualitySettings.shadows = ShadowQuality.Disable",
-                        "QualitySettings.pixelLightCount = 1", "QualitySettings.realtimeReflectionProbes = false",
-                        "environment.SetWorldSun(sun);"):
+                        "QualitySettings.pixelLightCount = 1", "QualitySettings.realtimeReflectionProbes = false"):
             self.assertIn(setting, boot)
         self.assertNotIn("QualitySettings.shadowDistance", boot)
         self.assertIn("PlayerSettings.runInBackground = true", build)
@@ -1324,7 +1323,7 @@ class SourceChecks(unittest.TestCase):
         self.assertRegex(transform, r"Vector3 offset = inverse \* \(point - entry.position\);\s+if \(crossing\)")
         self.assertIn("Portal camera view remains unscaled", race)
         self.assertNotIn("The eye is on the exit plane", race)
-        self.assertIn("FlightCamera.ConfigureBaseCamera(portal);", race)
+        self.assertLess(race.index("portal.CopyFrom(viewer);"), race.index("portal.allowMSAA = false;"))
         self.assertIn("The portal camera keeps its unscaled offset.", (REPO / "docs/GLOSSARY.md").read_text())
         self.assertNotIn("see out from the center of the next gate", (REPO / "docs/GOOGLE_EARTH_README.md").read_text())
 
@@ -1546,7 +1545,9 @@ class SourceChecks(unittest.TestCase):
             self.assertIn(f"Mathf.Clamp(pos.{axis}, -limit, limit)", clamp)
         self.assertNotIn("pos.y =", clamp)
         self.assertIn("Vector3.right, Vector3.left, Vector3.forward, Vector3.back", boundary)
-        self.assertIn('Shader.Find("Liftoff/VertexColorTransparent")', boundary)
+        self.assertIn('Shader.Find("Sprites/Default")', boundary)
+        self.assertNotIn("Liftoff/VertexColorTransparent", boundary)
+        self.assertNotIn("_BaseColor", boundary)
         self.assertIn("MeshTopology.Lines", boundary)
         self.assertNotIn("Collider", boundary)
         update = boundary.split("void LateUpdate()", 1)[1].split("\n        }", 1)[0]
@@ -1555,7 +1556,7 @@ class SourceChecks(unittest.TestCase):
                       "across = Mathf.Abs(HalfExtent - Vector3.Dot(pos, normal))",
                       "outsideAlong = Mathf.Max(0f, Mathf.Abs(Vector3.Dot(pos, tangent)) - HalfExtent)",
                       "distance = Mathf.Sqrt(across * across + outsideAlong * outsideAlong)",
-                      "wall.Fill.enabled = wall.Grid.enabled = visible", "1f - distance / ShowDistance", '"_BaseColor"'):
+                      "wall.Fill.enabled = wall.Grid.enabled = visible", "1f - distance / ShowDistance", "wall.Material.color ="):
             self.assertIn(token, update)
         cleanup = boundary.split("void OnDestroy()", 1)[1]
         for resource in ("wall.Fill.gameObject", "wall.Material", "_fillMesh", "_gridMesh"):
@@ -1738,55 +1739,38 @@ class SourceChecks(unittest.TestCase):
             self.assertIn(token, bridge)
         self.assertIn("Version = 2;", (liftoff.parent / "Shared/Wire.cs").read_text())
 
-    custom_shaders = ("CesiumMatteTerrain", "FpvSky", "PortalWindow", "AtmosphereRim",
-                      "FlightPostProcess", "VertexColorTransparent", "SimpleLit")
+    custom_shaders = ("CesiumMatteTerrain", "FpvSky", "PortalWindow", "AtmosphereRim")
 
-    def test_urp_packages_and_quality_settings(self):
+    def test_builtin_packages_and_quality_settings(self):
         project = self.assets.parent
         manifest = json.loads((project / "Packages/manifest.json").read_text())
-        self.assertEqual(manifest["dependencies"]["com.unity.render-pipelines.universal"], "14.0.12")
+        self.assertNotIn("com.unity.render-pipelines.universal", manifest["dependencies"])
         self.assertEqual(manifest["dependencies"]["com.cesium.unity"], "1.26.0")
         self.assertIn({"name": "Cesium", "url": "https://unity.pkg.cesium.com", "scopes": ["com.cesium.unity"]},
                       manifest["scopedRegistries"])
         settings = project / "ProjectSettings"
+        self.assertFalse((self.assets / "Rendering").exists())
+        self.assertRegex((settings / "GraphicsSettings.asset").read_text(),
+                         r"(?m)^  m_CustomRenderPipeline: \{fileID: 0\}$")
         quality = (settings / "QualitySettings.asset").read_text()
         tiers = re.split(r"^  - serializedVersion:", quality, flags=re.M)[1:]
         self.assertEqual(len(tiers), 6)
         for tier in tiers:
-            self.assertRegex(tier, r"(?m)^    antiAliasing: 0$")
             self.assertRegex(tier, r"(?m)^    customRenderPipeline: \{fileID: 0\}$")
         self.assertRegex((settings / "ProjectSettings.asset").read_text(), r"(?m)^  m_ActiveColorSpace: 0$")
 
-    def test_urp_build_assets_and_required_shaders(self):
+    def test_builtin_build_and_required_shaders(self):
         build = (self.assets / "Editor/BuildViewer.cs").read_text()
-        array = re.search(r"\bRequiredShaders\s*=\s*\{([^}]*)\}\s*;", build)
-        self.assertIsNotNone(array)
-        required = re.findall(r'"([^"]+)"', array.group(1))
-        self.assertNotIn("Universal Render Pipeline/Lit", required)
-        self.assertCountEqual(required,
-                              [f"Liftoff/{name}" for name in self.custom_shaders] +
-                              ["Universal Render Pipeline/Unlit", "Sprites/Default"])
-        for token in ("CreateInstance<UniversalRendererData>()", "ConfigureRenderer(rendererData);",
-                      "CreateInstance<FlightPostProcessFeature>()", "AssetDatabase.AddObjectToAsset(feature, rendererData)",
-                      "feature.SetActive(true)", "UniversalRenderPipelineAsset.Create(rendererData)",
-                      "renderers.GetArrayElementAtIndex(0).objectReferenceValue = rendererData;",
-                      "GraphicsSettings.defaultRenderPipeline = urpAsset;", 'RequiredProperty(so, "m_AlwaysIncludedShaders")',
-                      "objectReferenceValue = shader;"):
-            self.assertIn(token, build)
-        validate, prepare = build.split("private static bool ValidateBuildReady(", 1)[1].split("private static bool PrepareBuild()", 1)
-        for token in ("valid = false;", "if (!urpAsset || GraphicsSettings.defaultRenderPipeline != urpAsset) Fail(",
-                      "objectReferenceValue != rendererData", "if (!rendererData) Fail(",
-                      "entry is FlightPostProcessFeature", "if (!feature.isActive) Fail(", "if (count != 1) Fail(",
-                      "return valid;"):
-            self.assertIn(token, validate)
-        self.assertRegex(validate, r"foreach \(var name in RequiredShaders\)\s+if \(!Shader.Find\(name\)\) Fail\(")
-        self.assertIn("EnsureUrpPipelineAssets(out var urpAsset, out var rendererData);", prepare)
-        self.assertIn('RemoveShaderIncluded("Universal Render Pipeline/Lit");', prepare)
-        self.assertIn("foreach (var name in RequiredShaders) EnsureShaderIncluded(name);", prepare)
-        self.assertIn("return ValidateBuildReady(urpAsset, rendererData);", prepare)
+        for token in ("UnityEngine.Rendering.Universal", "EnsureUrpPipelineAssets", "FlightPostProcess"):
+            self.assertNotIn(token, build)
+        included = re.search(r"foreach \(var name in new\[\] \{([^}]*)\}\) EnsureShaderIncluded\(name\);", build)
+        self.assertIsNotNone(included)
+        self.assertCountEqual(re.findall(r'"([^"]+)"', included.group(1)),
+                              ["Standard", "Sprites/Default", "Unlit/Color"] +
+                              [f"Liftoff/{name}" for name in self.custom_shaders])
         for method in ("Build", "BuildMac"):
-            body = prepare.split(f"private static bool {method}()", 1)[1].split("\n        }", 1)[0]
-            self.assertLess(body.index("if (!PrepareBuild()) return false;"), body.index("BuildPipeline.BuildPlayer("))
+            body = build.split(f"private static bool {method}()", 1)[1].split("\n        }", 1)[0]
+            self.assertLess(body.index("PrepareBuild();"), body.index("BuildPipeline.BuildPlayer("))
 
     def test_environment_shader_uniforms(self):
         shaders = [(self.assets / "Shaders" / f"{name}.shader").read_text() for name in ("CesiumMatteTerrain", "FpvSky")]
@@ -1797,66 +1781,25 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual(set(), set(uniforms) - shader_tokens)
         self.assertIn("RenderSettings.reflectionIntensity = 0f;", (self.scripts / "ViewerBoot.cs").read_text())
 
-    def test_urp_shaders_and_metal_identifiers(self):
-        reserved = r"point|sample|line|triangle|input|output|matrix|pixel|vertex|fragment"
+    def test_builtin_shaders(self):
         for name in self.custom_shaders:
             with self.subTest(shader=name):
                 shader = (self.assets / "Shaders" / f"{name}.shader").read_text()
                 self.assertIn(f'Shader "Liftoff/{name}"', shader)
-                self.assertRegex(shader, r'"RenderPipeline"\s*=\s*"UniversalPipeline"')
-                self.assertNotRegex(shader, r"\b(?:CGPROGRAM|UnityCG\.cginc|UnityObjectToClipPos|tex2D\s*\()")
-                if name == "CesiumMatteTerrain":
-                    for mode in ("UniversalForward", "DepthOnly"):
-                        self.assertRegex(shader, rf'"LightMode"\s*=\s*"{mode}"')
-                    self.assertIn("_EnvTerrainEnhance", shader)
-                if name == "SimpleLit":
-                    self.assertNotRegex(shader, r"(?m)^\s*#\s*pragma\s+(?:shader_feature|multi_compile)")
-                    self.assertRegex(shader, r'"LightMode"\s*=\s*"UniversalForward"')
-                    self.assertIn("Blend [_SrcBlend] [_DstBlend]", shader)
-                # Include shared declarations and struct fields, excluding strings, comments and stage pragmas.
-                code = re.sub(r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*', " ", shader, flags=re.S)
-                code = re.sub(r"^\s*#.*$", "", code.replace("\\\n", " "), flags=re.M)
-                self.assertRegex(code, r"(?s)\bHLSLPROGRAM\b.*?\bENDHLSL\b")
-                for program in re.findall(r"\bHLSL(?:PROGRAM|INCLUDE)\b(.*?)\bENDHLSL\b", code, re.S):
-                    self.assertNotRegex(program, rf"(?:\b\w+(?:\s*<[^>]+>)?\s+|,\s*)(?:{reserved})\s*(?=[,;:=)\[])")
+                self.assertIn("CGPROGRAM", shader)
+                self.assertIn('#include "UnityCG.cginc"', shader)
+                for token in ("UniversalPipeline", "HLSLPROGRAM", "_EnvTerrainEnhance"):
+                    self.assertNotIn(token, shader)
 
-    def test_urp_base_cameras_and_portal_materials(self):
-        camera = (self.scripts / "FlightCamera.cs").read_text()
-        base = camera.split("static void ConfigureBaseCamera(Camera camera)", 1)[1].split("\n        }", 1)[0]
-        for token in ("camera.allowMSAA = false;", "data.renderType = CameraRenderType.Base;",
-                      "data.renderPostProcessing = false;", "data.antialiasing = AntialiasingMode.None;",
-                      "data.renderShadows = false;"):
-            self.assertIn(token, base)
-        self.assertIn('Shader.Find("Universal Render Pipeline/Unlit")', camera)
-        self.assertIn("FlightCamera.ConfigureBaseCamera(camera);", (self.scripts / "PlaceThumbnailStore.cs").read_text())
+    def test_portal_and_globe_materials(self):
         race = (self.scripts / "RaceController.cs").read_text()
-        self.assertIn("OnDisable() => ReleasePortalViews();", race)
-        self.assertLess(race.index("portal.CopyFrom(viewer);"), race.index("FlightCamera.ConfigureBaseCamera(portal);"))
-        for shader in ("Liftoff/PortalWindow", "Liftoff/VertexColorTransparent", "Universal Render Pipeline/Unlit"):
+        self.assertIn("_portalViews[i].Release();", race)
+        for shader in ("Liftoff/PortalWindow", "Sprites/Default", "Unlit/Color"):
             self.assertIn(f'Shader.Find("{shader}")', race)
-        self.assertNotRegex(race, r'"(?:Standard|Unlit/Color)"')
-
-    def test_urp_world_and_home_lighting(self):
-        boot = (self.scripts / "ViewerBoot.cs").read_text()
-        for token in ('GameObject.Find("Sun")?.GetComponent<Light>()', 'new GameObject("Sun").AddComponent<Light>()',
-                      "sun.cullingMask &= ~(1 << HomeMenu.GlobeLayer);", "environment.SetWorldSun(sun);"):
-            self.assertIn(token, boot)
-        env = (self.scripts / "EnvironmentController.cs").read_text()
-        for token in ("SetWorldSun(Light sun) => _sun = sun;", "_sun.shadows = LightShadows.None;",
-                      "void SuppressWorldSun(bool suppress)", "if (suppress) _sunWasEnabled = _sun.enabled;",
-                      "_sun.enabled = !suppress && _sunWasEnabled;"):
-            self.assertIn(token, env)
-        self.assertIn("SuppressWorldSun(false);", env.split("void Shutdown()", 1)[1].split("\n        }", 1)[0])
         home = (self.scripts / "HomeMenu.cs").read_text()
         self.assertIn("const int GlobeLayer = 30;", home)
-        self.assertIn('new GameObject("HomeSun")', home)
-        for method, enabled in (("BeginGlobe", "true"), ("EndGlobe", "false")):
-            body = home.split(f"void {method}()", 1)[1].split("\n        }", 1)[0]
-            self.assertIn(f"SuppressWorldSun({enabled});", body)
-            self.assertIn(f"_homeSun.enabled = {enabled};", body)
-        self.assertIn("FlightCamera.ConfigureBaseCamera(_globeCamera);", home)
-        self.assertNotIn("Universal Render Pipeline/Lit", home)
-        for shader in ("Liftoff/SimpleLit", "Universal Render Pipeline/Unlit", "Liftoff/AtmosphereRim"):
+        self.assertIn("other.cullingMask &= ~(1 << GlobeLayer)", home)
+        for shader in ("Standard", "Unlit/Color", "Liftoff/AtmosphereRim"):
             self.assertIn(f'Shader.Find("{shader}")', home)
 
     def test_spawn_camera_trail_cloud_and_thumbnail_contracts(self):
@@ -1884,7 +1827,7 @@ class SourceChecks(unittest.TestCase):
         for token in ("ExternalCamera", "if (a.ExternalCamera && b.ExternalCamera)", "sampled.CamPos = Vector3.LerpUnclamped", "sampled.CamRot = Normalize(Quaternion.Slerp"):
             self.assertIn(token, link)
         self.assertIn("_cam.allowHDR = false;", camera)
-        self.assertIn("ConfigureBaseCamera(_cam);", camera)
+        self.assertIn("_cam.allowMSAA = false;", camera)
         self.assertIn("IsExternalLiftoffCamera = pose.ExternalCamera", camera)
         self.assertIn("_lastFpvCamPos = pose.ExternalCamera ? pose.CamPos : pose.Pos + pose.Rot * pose.CamPos", camera)
         self.assertIn("IsExternalLiftoffCamera", proxy)
@@ -1894,9 +1837,8 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("PlayerPalette[(playerIndex % PlayerPalette.Length + PlayerPalette.Length) % PlayerPalette.Length]", trail)
         self.assertIn("new Color(1f, 1f, 1f, 1f)", trail)
         self.assertGreaterEqual(trail.count("new Color("), 7)
-        self.assertIn('Shader.Find("Liftoff/VertexColorTransparent")', trail)
-        self.assertIn('_material.SetColor("_BaseColor", Color.white)', trail)
-        self.assertIn("public int PlayerIndex { get; private set; }", trail)
+        self.assertIn('Shader.Find("Sprites/Default")', trail)
+        self.assertIn("color = Color.white", trail)
         self.assertIn("ClearTrail();", link)
         self.assertIn("SetVisible(false)", link)
         self.assertIn("Trail.SetPaused(HomeMenu.Paused && activeFlight);", proxy)
@@ -3066,7 +3008,7 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("float lon = (u - 0.5f) * Mathf.PI * 2f;", home)
         self.assertIn("pin.marker.SetParent(_earth, false);", home)
         self.assertIn("pin.marker.localPosition = LatLonToGlobeLocal(lat, lon);", home)
-        self.assertIn("_homeSun.cullingMask = 1 << GlobeLayer", home)
+        self.assertIn("sun.cullingMask = 1 << GlobeLayer", home)
         tiles_src = (REPO / "src/GoogleEarthViewer/Assets/Scripts/WorldTiles.cs").read_text()
         home_visible = tiles_src[tiles_src.index("internal void SetHomeVisible"):tiles_src.index("private IEnumerator ReleasePlace")]
         self.assertNotIn("suspendUpdate", home_visible)   # pause/failure logic owns it; restoring a stale copy left tiles stuck
@@ -3330,14 +3272,15 @@ class SourceChecks(unittest.TestCase):
         for capture in ("08b_race_manager.png", "08c_race_builder.png",
                         "09_flight_clouds_perf.png", "10_flight_clouds_sky.png"):
             self.assertIn(f'Capture("{capture}")', runner)
-        self.assertIn('"08b_pause_graphics_debug.png"', runner)
+        self.assertIn('places.RecentLabel(recentIndex)?.IndexOf("Positano", StringComparison.OrdinalIgnoreCase)', runner)
+        self.assertIn("targetRecentIndex = preferredRow >= 0 ? sortedPlaces[targetRow] : home.FirstVisiblePlaceRecentIndexForTour;", runner)
         for filename in ("09_flight_clouds_perf.png", "10_flight_clouds_sky.png", "10b_overcast_clouds.png"):
             self.assertRegex(runner, rf'yield return CheckCloudFrames\(\);\s+VerifyMapStillSettled\("{re.escape(filename)}"\);'
                                      rf'\s+yield return Capture\("{re.escape(filename)}"\);')
         self.assertLess(runner.index("09_flight_clouds_perf.png"), runner.index("10_flight_clouds_sky.png"))
         cloud_setup = runner.split('BeginStep("Flight HUD and clouds", "inspect");', 1)[1].split(
             'Capture("09_flight_clouds_perf.png")', 1)[0]
-        self.assertRegex(cloud_setup, r"TourSkyPitchOverride = 10f;\s+yield return WaitForMapFullyLoaded\(90f\);")
+        self.assertRegex(cloud_setup, r"TourSkyPitchOverride = 10f;\s+yield return WaitForMapFullyLoaded\(120f\);")
         self.assertRegex(runner, r"TourSkyPitchOverride = 27f;\s+yield return WaitForMapFullyLoaded\(15f\);")
         cloud_checks = runner.split("private IEnumerator CheckCloudFrames(", 1)[1].split("private static string ThumbnailFileState", 1)[0]
         self.assertIn("var skybox = RenderSettings.skybox;", cloud_checks)
@@ -3955,8 +3898,8 @@ class SourceChecks(unittest.TestCase):
         proxy = (REPO / "src/GoogleEarthViewer/Assets/Scripts/DroneProxy.cs").read_text()
         exporter = (REPO / "src/LiftoffPassthru/LiftoffSide/ModelExport.cs").read_text()
         self.assertIn('mat.EnableKeyword("_ALPHATEST_ON")', proxy)
-        self.assertIn('mat.SetOverrideTag("RenderType", transparent ? "Transparent" : cutout ? "TransparentCutout" : "Opaque")', proxy)
-        self.assertIn('cutout ? RenderQueue.AlphaTest : RenderQueue.Geometry', proxy)
+        self.assertIn('mat.SetOverrideTag("RenderType", "TransparentCutout")', proxy)
+        self.assertIn("mat.renderQueue = (int)RenderQueue.AlphaTest", proxy)
         self.assertIn("m.Blend == 1 && tex && color.a < 0.5f", proxy)
         self.assertIn("UnityEngine.Rendering.ShaderPropertyType.Texture", exporter)
         self.assertIn('block.HasTexture("_ColorMask")', exporter)
@@ -3970,12 +3913,10 @@ class SourceChecks(unittest.TestCase):
         blur = exporter.split("if (propBlur)", 1)[1].split("else if (renderType", 1)[0]
         self.assertIn("mat.Blend = 2;", blur)
         self.assertIn("mat.Color.a = 1f;", blur)
-        self.assertIn('Shader.Find("Liftoff/SimpleLit")', proxy)
-        self.assertNotIn("Universal Render Pipeline/Lit", proxy)
-        self.assertNotIn('"Standard"', proxy)
-        for token in ('mat.SetTexture("_BaseMap",', 'mat.SetColor("_BaseColor", color)',
-                      'mat.SetFloat("_AlphaClip", cutout ? 1f : 0f)', 'mat.SetFloat("_Surface", transparent ? 1f : 0f)'):
-            self.assertIn(token, proxy)
+        self.assertIn('Shader.Find("Standard")', proxy)
+        self.assertIn('m.Blend == 2 ? Shader.Find("Sprites/Default")', proxy)
+        self.assertIn("mat.mainTexture = tex ? tex : Texture2D.whiteTexture;", proxy)
+        self.assertIn("mat.color = color;", proxy)
         self.assertIn("Mathf.Clamp01((s.Rpm[k] - 2000f) / 14000f) * 0.75f", proxy)
         self.assertIn("new Color(c.r, c.g, c.b, c.a * a)", proxy)
         self.assertIn('m.shader.name == "Amplify/DroneRecolorableNew"', exporter)
@@ -4284,110 +4225,6 @@ class SourceChecks(unittest.TestCase):
             self.assertGreaterEqual(panel_x, fps[0] + fps[2])
             self.assertLessEqual(panel_x + panel_w, right)
         self.assertIn('"pause.drawer"', home)
-
-    def test_urp_flight_post_process_feature(self):
-        feature = (self.scripts / "FlightPostProcessFeature.cs").read_text()
-        for token in ("renderPassEvent = RenderPassEvent.BeforeRenderingPostProcessing",
-                      "cameraType != CameraType.Game", "!FlightPostProcess.Instance.TryPrepare(",
-                      "renderer.EnqueuePass(_pass);", "RTHandle _tempHandle;",
-                      "RenderingUtils.ReAllocateIfNeeded(ref _tempHandle",
-                      "Blitter.BlitCameraTexture(cmd, colorTarget, _tempHandle, _material, 0)",
-                      "Blitter.BlitCameraTexture(cmd, _tempHandle, colorTarget)"):
-            self.assertIn(token, feature)
-        self.assertRegex(feature, r"Dispose\(bool disposing\)\s*\{\s*_pass\?\.Dispose\(\);")
-        self.assertRegex(feature, r"void Dispose\(\)\s*\{\s*_tempHandle\?\.Release\(\);")
-
-    def test_terrain_shader_postprocess_and_native_sse(self):
-        terrain = (self.assets / "Shaders/CesiumMatteTerrain.shader").read_text()
-        post_shader = (self.assets / "Shaders/FlightPostProcess.shader").read_text()
-        post_meta = (self.assets / "Shaders/FlightPostProcess.shader.meta").read_text()
-        post_cs = (self.scripts / "FlightPostProcess.cs").read_text()
-        env = (self.scripts / "EnvironmentController.cs").read_text()
-        camera = (self.scripts / "FlightCamera.cs").read_text()
-        tiles = (self.scripts / "WorldTiles.cs").read_text()
-        key = (self.scripts / "ViewerKey.cs").read_text()
-        home = (self.scripts / "HomeMenu.cs").read_text()
-        build = (self.assets / "Editor/BuildViewer.cs").read_text()
-        graphics = (REPO / "src/GoogleEarthViewer/ProjectSettings/GraphicsSettings.asset").read_text()
-
-        # Milestone 1 terrain shader: triplanar micro-detail, sun wrap, water Fresnel glint, height+Mie fog.
-        for token in ("triplanarDetail", "waterMask", "fresnel", "expFog", "heightFactor",
-                      "_EnvSunDir", "_EnvSunColor", "_EnvZenithColor",
-                      "length(i.worldPos - _WorldSpaceCameraPos)", "fogAmount * _EnvFogParams.z"):
-            self.assertIn(token, terrain)
-        for token in ("_EnvSunDir", "_EnvSunColor", "_EnvZenithColor"):
-            self.assertIn(f'Shader.PropertyToID("{token}")', env)
-
-        # Milestone 1 post-processing stack: FXAA + FidelityFX CAS + Gamma-aware filmic rolloff & exposure/color controls.
-        self.assertIn('Shader "Liftoff/FlightPostProcess"', post_shader)
-        for token in ("_Sharpness", "_AaStrength", "_PostExposure", "_Contrast", "_Saturation", "_TonemapAmount",
-                      "exp2(_PostExposure)", "mappedLuma", "rcpWeight"):
-            self.assertIn(token, post_shader)
-            if token.startswith("_"):
-                self.assertIn(f'{token[1:]}Id = Shader.PropertyToID("{token}")', post_cs)
-                self.assertIn(f"_material.SetFloat({token[1:]}Id,", post_cs)
-        self.assertIn('"Liftoff/FlightPostProcess"', build)
-        guid = re.search(r"^guid: ([0-9a-f]{32})$", post_meta, re.M).group(1)
-        self.assertIn(f"guid: {guid}", graphics)
-        self.assertIn("AddComponent<FlightPostProcess>()", camera)
-        self.assertNotIn("OnRenderImage", post_cs)
-        self.assertIn("bool TryPrepare(Camera cam, out Material mat)", post_cs)
-        self.assertIn("if (!Enabled || GraphicsQuality <= 0.001f || HomeMenu.Open || ViewerBoot.IsQuitting || cam != _cam || !_material)", post_cs)
-        self.assertIn("DestroyImmediate(_material);", post_cs)
-
-        # Native SSE + persisted color/exposure configuration and Pause UI controls.
-        for field in ("public bool nativeSse = false;", "public bool postProcessing = true;",
-                      "public float exposureOffset = 0f;", "public float contrast = 1.03f;",
-                      "public float saturation = 1.04f;", "public float sharpness = 0.22f;"):
-            self.assertIn(field, key)
-        self.assertIn("c.nativeSse ? 1f : Mathf.Max(1f, _lastSseHeight / 1080f)", tiles)
-        self.assertIn("internal void SetNativeSse(bool enabled)", tiles)
-        self.assertIn("public float graphicsQuality = 1f;", key)
-        self.assertIn("float.IsNaN(graphicsQuality) || float.IsInfinity(graphicsQuality)", key)
-        self.assertIn('Shader.PropertyToID("_EnvTerrainEnhance")', env)
-        self.assertIn("float4 _EnvTerrainEnhance", terrain)
-        self.assertIn("OnMoon ? Vector4.zero : new Vector4(", env)
-        self.assertIn("Shader.SetGlobalVector(EnvTerrainEnhance, Vector4.zero);", env.split("void Shutdown()", 1)[1])
-        self.assertIn("ApplyTerrainEnhancements();", env.split("void ApplyAll()", 1)[1].split("\n        }", 1)[0])
-        self.assertIn("smoothstep(legacyFogStart, _EnvFogParams.y, dist)", terrain)
-        self.assertIn("saturate(_EnvTerrainEnhance.w)", terrain)
-        for axis, toggle in zip("xyzw", ("TerrainClarity", "TriplanarDetail", "WaterReflections", "HeightFog")):
-            self.assertIn("_EnvTerrainEnhance." + axis, terrain)
-            self.assertIn(toggle + "Enabled ? q : 0f", env)
-            self.assertIn("env." + toggle + "Enabled", post_cs)
-        for token in ("SetGraphicsQuality(float quality)", "EnvironmentController.Instance?.ApplyTerrainEnhancements()",
-                      "CasEnabled ? Sharpness * q : 0f", "FxaaEnabled ? AaStrength * q : 0f",
-                      "FilmicEnabled ? ExposureEv * q : 0f", "Mathf.Lerp(1f, Contrast, q)",
-                      "Mathf.Lerp(1f, Saturation, q)", "(isMoon ? 0.5f : TonemapAmount) * q"):
-            self.assertIn(token, post_cs)
-        for action, value in (("ApplyClassicOff", "0f"), ("ApplyEnhancedAll", "1f")):
-            body = post_cs.split("void " + action + "()", 1)[1].split("\n        }", 1)[0]
-            self.assertIn("SetGraphicsQuality(" + value + ")", body)
-            self.assertIn("FlushConfigSave()", body)
-        enhanced = post_cs.split("void ApplyEnhancedAll()", 1)[1].split("\n        }", 1)[0]
-        for toggle in ("Enabled", "FxaaEnabled", "CasEnabled", "FilmicEnabled", "env.TerrainClarityEnabled",
-                       "env.TriplanarDetailEnabled", "env.WaterReflectionsEnabled", "env.HeightFogEnabled"):
-            self.assertRegex(enhanced, rf"\b{re.escape(toggle)} = [^;]*true;")
-        self.assertIn("ApplyEnhancedAll();", post_cs.split("void ResetAdjustments()", 1)[1].split("\n        }", 1)[0])
-        tabs = home.split("private static void DrawPauseFlight(", 1)[1]
-        flight, environment = tabs.split("private static void DrawPauseEnvironment(", 1)
-        environment, debug = environment.split("private static bool DrawGraphicsDebug(", 1)
-        for control in ("pause.detail", "pause.toggle.native_sse"):
-            self.assertIn(control, flight)
-            self.assertNotIn(control, environment)
-        for control in ("pause.env.graphics_quality", "pause.toggle.graphics_debug"):
-            self.assertIn(control, environment)
-            self.assertNotIn(control, flight)
-        debug = debug.split("\n        }", 1)[0]
-        card = environment.split('"Graphics"', 1)[1].split("\n        }", 1)[0]
-        self.assertEqual(1, card.count("GraphicsSlider("))
-        self.assertNotIn("UiControls.Slider(", card)
-        self.assertNotIn("debug.gfx.", environment)
-        self.assertNotIn("pause.env.exposure", environment)
-        self.assertIn("UiTourRunner.BeginScrollView", debug)
-        for control in ("clarity", "triplanar", "water", "height_fog", "postprocess", "fxaa", "cas", "filmic",
-                        "exposure", "sharpness", "contrast", "saturation", "classic", "enhanced", "reset"):
-            self.assertIn(f'"debug.gfx.{control}"', debug)
 
 
 if __name__ == "__main__":

@@ -75,11 +75,7 @@ namespace LiftoffPassthru
         private static readonly int ZenithColor = Shader.PropertyToID("_ZenithColor");
         private static readonly int HorizonColor = Shader.PropertyToID("_HorizonColor");
         private static readonly int EnvFogColor = Shader.PropertyToID("_EnvFogColor");
-        private static readonly int EnvTerrainEnhance = Shader.PropertyToID("_EnvTerrainEnhance");
         private static readonly int EnvFogParams = Shader.PropertyToID("_EnvFogParams");
-        private static readonly int EnvSunDir = Shader.PropertyToID("_EnvSunDir");
-        private static readonly int EnvSunColor = Shader.PropertyToID("_EnvSunColor");
-        private static readonly int EnvZenithColor = Shader.PropertyToID("_EnvZenithColor");
         private static readonly int GroundColor = Shader.PropertyToID("_GroundColor");
         private static readonly int HorizonExponent = Shader.PropertyToID("_HorizonExponent");
         private static readonly int SunDir = Shader.PropertyToID("_SunDir");
@@ -98,7 +94,6 @@ namespace LiftoffPassthru
 
         private Material _originalSky;
         private Light _sun;
-        private bool _sunSuppressed, _sunWasEnabled;
         private Camera _camera;
         private bool _isMoon, _appliedFog, _appliedHomeOpen;
         private bool _shutdown;
@@ -123,16 +118,20 @@ namespace LiftoffPassthru
             ApplyAll();
         }
 
-        internal void SetWorldSun(Light sun) => _sun = sun;
-
-        private void Start() => ApplyAll();
-
-        internal void SuppressWorldSun(bool suppress)
+        private void Start()
         {
-            if (!_sun || _sunSuppressed == suppress) return;
-            if (suppress) _sunWasEnabled = _sun.enabled;
-            _sunSuppressed = suppress;
-            _sun.enabled = !suppress && _sunWasEnabled;
+            _sun = RenderSettings.sun;
+            if (!_sun || _sun.type != LightType.Directional)
+            {
+                _sun = null;
+                foreach (var light in FindObjectsOfType<Light>())
+                {
+                    if (light.type != LightType.Directional) continue;
+                    _sun = light;
+                    break;
+                }
+            }
+            ApplyAll();
         }
 
         public void SetTimePreset(string name)
@@ -183,24 +182,10 @@ namespace LiftoffPassthru
 
         private void LateUpdate() => ApplyHeadlight();
 
-        public bool TerrainClarityEnabled { get; set; } = true;
-        public bool TriplanarDetailEnabled { get; set; } = true;
-        public bool WaterReflectionsEnabled { get; set; } = true;
-        public bool HeightFogEnabled { get; set; } = true;
-
-        public void ApplyTerrainEnhancements()
-        {
-            float q = Mathf.Clamp01(ViewerKey.Config.graphicsQuality);
-            Shader.SetGlobalVector(EnvTerrainEnhance, OnMoon ? Vector4.zero : new Vector4(
-                TerrainClarityEnabled ? q : 0f, TriplanarDetailEnabled ? q : 0f,
-                WaterReflectionsEnabled ? q : 0f, HeightFogEnabled ? q : 0f));
-        }
-
         public void ApplyAll()
         {
             if (_shutdown || ViewerBoot.IsQuitting) return;
             _isMoon = OnMoon;
-            ApplyTerrainEnhancements();
             _appliedSky = Sky;
             _appliedTime = TimeOfDayHours;
             _appliedFog = FogEnabled;
@@ -270,9 +255,6 @@ namespace LiftoffPassthru
                 FogEndDistance = 0f;
                 Shader.SetGlobalColor(EnvFogColor, Color.clear);
                 Shader.SetGlobalVector(EnvFogParams, Vector4.zero);
-                Shader.SetGlobalVector(EnvSunDir, new Vector4(0f, 1f, 0f, 0f));
-                Shader.SetGlobalColor(EnvSunColor, Color.clear);
-                Shader.SetGlobalColor(EnvZenithColor, Color.clear);
                 Shader.SetGlobalColor(EnvTint, Color.white);
                 Shader.SetGlobalFloat(EnvExposure, 1f);
                 Shader.SetGlobalFloat(EnvNightAmount, 0f);
@@ -295,9 +277,6 @@ namespace LiftoffPassthru
             FogEndDistance = fogEnd;
             Shader.SetGlobalColor(EnvFogColor, horizon);
             Shader.SetGlobalVector(EnvFogParams, new Vector4(fogStart, fogEnd, FogEnabled ? 1f : 0f, haze));
-            Shader.SetGlobalVector(EnvSunDir, sunDirection);
-            Shader.SetGlobalColor(EnvSunColor, sunColor);
-            Shader.SetGlobalColor(EnvZenithColor, zenith);
 
             Shader.SetGlobalColor(EnvTint, terrainTint);
             Shader.SetGlobalFloat(EnvExposure, exposure);
@@ -359,16 +338,11 @@ namespace LiftoffPassthru
         internal void Shutdown()
         {
             if (_shutdown || Instance != this) return;
-            SuppressWorldSun(false);
             _shutdown = true;
             Instance = null;
-            Shader.SetGlobalVector(EnvTerrainEnhance, Vector4.zero);
             Shader.SetGlobalVector(DroneLightParams, Vector4.zero);
             Shader.SetGlobalVector(EnvFogParams, Vector4.zero);
             Shader.SetGlobalColor(EnvFogColor, Color.clear);
-            Shader.SetGlobalVector(EnvSunDir, Vector4.zero);
-            Shader.SetGlobalColor(EnvSunColor, Color.clear);
-            Shader.SetGlobalColor(EnvZenithColor, Color.clear);
             if ((SkyMaterial && RenderSettings.skybox == SkyMaterial) || (_isMoon && !RenderSettings.skybox))
                 RenderSettings.skybox = _originalSky ? _originalSky : null;
             if (TerrainMaterial) { DestroyImmediate(TerrainMaterial); TerrainMaterial = null; }

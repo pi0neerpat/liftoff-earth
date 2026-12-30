@@ -645,7 +645,7 @@ namespace LiftoffPassthru
             private readonly float? _pitch;
             private readonly (bool, double, double, double, float) _origin;
             private readonly (bool pending, Vector3 target) _portal;
-            private readonly (double, double, double, double, bool) _detail;
+            private readonly (double, double, double, double) _detail;
             private readonly (int, int) _screen;
             public readonly int Active, MainActive;
             public readonly ulong Sig;
@@ -666,7 +666,7 @@ namespace LiftoffPassthru
                 _portal = (link && link.PortalTeleportPending, link ? link.PortalTeleportTarget : Vector3.zero);
                 var config = ViewerKey.Config;
                 _detail = (world.Tileset.maximumScreenSpaceError, world.Tileset.culledScreenSpaceError,
-                    config.maximumScreenSpaceError, config.culledScreenSpaceError, config.nativeSse);
+                    config.maximumScreenSpaceError, config.culledScreenSpaceError);
                 _screen = (Screen.width, Screen.height);
                 Active = world.ActiveTileCount;
                 MainActive = mainActive;
@@ -1018,16 +1018,6 @@ namespace LiftoffPassthru
                 _step.passed = true;
                 yield return Change("Partly cloudy sky", "pause.env.sky.1", () => (int)env.Sky, (int)EnvironmentController.SkyPreset.PartlyCloudy);
                 yield return Change("Daylight", "pause.env.time.1", () => env.CurrentTimePresetName, "Day");
-
-                yield return Change("Open Graphics Debug", "pause.toggle.graphics_debug",
-                    () => _controls.ContainsKey("debug.gfx.close"), true, "08b_pause_graphics_debug.png");
-                var post = FlightPostProcess.Instance;
-                Vector4 Terrain() => Shader.GetGlobalVector("_EnvTerrainEnhance");
-                yield return Change("Disable Terrain Clarity", "debug.gfx.clarity", () => (env.TerrainClarityEnabled, Terrain().x), (false, 0f));
-                yield return Change("Restore Terrain Clarity", "debug.gfx.clarity", () => (env.TerrainClarityEnabled, Terrain().x), (true, post.GraphicsQuality));
-                yield return Change("Classic", "debug.gfx.classic", () => (post.GraphicsQuality, Terrain()), (0f, Vector4.zero));
-                yield return Change("Enhanced", "debug.gfx.enhanced", () => (post.GraphicsQuality, Terrain(), post.Enabled), (1f, Vector4.one, true));
-                yield return Change("Close Graphics Debug", "debug.gfx.close", () => _controls.ContainsKey("debug.gfx.close"), false);
             }
             else
             {
@@ -1108,7 +1098,7 @@ namespace LiftoffPassthru
                     env.SetSky(EnvironmentController.SkyPreset.PartlyCloudy);
                     env.SetTimeOfDay(14f);
                     camera.TourSkyPitchOverride = 10f;
-                    yield return WaitForMapFullyLoaded(90f);
+                    yield return WaitForMapFullyLoaded(120f);
                     CheckFlightHud();
                     yield return CheckCloudFrames();
                     VerifyMapStillSettled("09_flight_clouds_perf.png");

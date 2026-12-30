@@ -48,11 +48,12 @@ namespace LiftoffPassthru
             _trail.reflectionProbeUsage = ReflectionProbeUsage.Off;
             _trail.autodestruct = false;
 
-            var shader = Shader.Find("Liftoff/VertexColorTransparent");
+            var shader = Shader.Find("Sprites/Default");
+            if (!shader) shader = Shader.Find("Unlit/Color");
+            if (!shader) shader = Shader.Find("Standard");
             if (shader)
             {
-                _material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
-                _material.SetColor("_BaseColor", Color.white);
+                _material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave, color = Color.white };
                 _trail.sharedMaterial = _material;
             }
             SetPlayerIndex(PlayerIndex);
