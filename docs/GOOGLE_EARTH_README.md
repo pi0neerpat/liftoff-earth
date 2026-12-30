@@ -68,6 +68,24 @@ The Viewer follows Liftoff's camera in world space when the pilot uses an extern
 
 Open **Race Builder** from the **Flight** tab to manage the saved races for the current place. The manager lists the most recently edited race first and shows each race's gate count and Lap or Point-to-Point mode. Create a race or open an existing one to edit its gates. The builder has separate panels for the gate list and selected gate. Use **Place Gate** to build the course, **Save** to keep it and **Start Race** to fly it. Click a race name to rename it and press **Enter** to save the name. Use the row controls to start, duplicate, clear, or delete a race. During a race, **Restart** starts the run over at Gate 1.
 
+### Pause → Environment → Greenery
+
+This experimental selector is available near Bryant Park, Manhattan (`40.75360, -73.98320`), with live Earth tiles and the research cache off. Scroll below Atmosphere. **Original** is the startup default and shows the existing map. **Overlay** adds two staggered rows of London plane trees on each side of the lawn, shrubs along the borders and grass confined to the lawn.
+
+**Clip** and **Flatten** add those plants and hide elevated parts of the map along the north and south sides of the park. They leave the carousel out of the cut. The cutoff above estimated ground is 1.20 m over walkways, 55 cm in shrub beds and 85 cm elsewhere in the two strips. **Clip** keeps the original shading on the rest of the map. **Flatten** lowers the cutoff to 3 cm inside dense plantings away from walkways and adds soil, turf and contact shading.
+
+A continuous floor 14 cm below the estimated ground fills gaps with warm-gray gravel, shaded tree pits, mulch and turf. Where the actual ground dips lower, the floor may cover some paving. Neither mode moves map vertices.
+
+The Viewer UI tour uses **Clip** for the main comparison (`greenery_after.png`), the Environment drawer (`greenery_in_app.png`) and the orbit. Compare these with **Original** (`greenery_before.png`), **Overlay** (`greenery_method_overlay.png`) and **Flatten** (`greenery_method_flatten.png`).
+
+Your selection lasts until you leave the site or return Home. While **Preparing ground…** appears, the Viewer waits for stable tiles and estimates ground height from the lawn. If the estimate is unreliable, the original view stays in effect. The planting boundaries are approximate. You may see leftover foliage, gaps or floating roots. **The drone still collides with the original map**, including trees hidden by replacement.
+
+If the Viewer cannot load the required shaders, it keeps **Original** and logs a Greenery warning. Returning Home and reopening Bryant Park retries setup.
+
+For personal use only. Keep Google branding and live attribution visible. Confirm permission for ground fitting, terrain changes and image capture before using the experiment on Google imagery.
+
+### Flight shortcuts
+
 | Key | What it does |
 |---|---|
 | Esc | Open the pause menu or resume |

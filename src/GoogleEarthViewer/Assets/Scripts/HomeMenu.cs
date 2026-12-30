@@ -50,6 +50,12 @@ namespace LiftoffPassthru
         internal Rect PreviewViewportForTour { get; private set; }
         internal void ScrollPreviewByForTour(float logicalDelta) => _previewScroll.y = Mathf.Max(0f, _previewScroll.y + logicalDelta);
         internal int PauseTabForTour => _pauseTab;
+        private float _environmentScrollMax;
+
+        internal void ScrollPauseEnvironmentForTour()
+        {
+            if (UiTourRunner.Active && Paused && _pauseTab == 1) _pauseScroll.y = _environmentScrollMax;
+        }
         internal int SelectedThumbnailRowForTour => _selected;
         internal void SelectNextPlaceForTour() => MoveSelection(1, _sortedPlaces.Count + 1);
         internal int FirstVisiblePlaceRecentIndexForTour => _sortedPlaces.Count > 0 ? _sortedPlaces[0] : -1;
@@ -114,6 +120,7 @@ namespace LiftoffPassthru
             ("L / U", "Link / Unlink Liftoff"),
             ("F5", "Reload tileset"),
         };
+        private static readonly string[] GreeneryLabels = { "Original", "Overlay", "Flatten", "Clip" };
         private static readonly string[] SkyLabels = { "Clear", "Partly Cloudy", "Overcast", "Hazy" };
         private static readonly string[] TimeLabels = { "Dawn", "Day", "Golden", "Dusk", "Night" };
         private static int _shownMinute = -1;
@@ -1158,7 +1165,12 @@ namespace LiftoffPassthru
             var view = new Rect(x, y, width, card.yMax - 12f - y);
             float contentHeight = _pauseTab == 0 ? (RaceController.Instance ? 340f : 220f)
                 : _pauseTab == 2 ? Mathf.Max(220f, MultiplayerHud.Instance ? MultiplayerHud.Instance.PauseContentHeight : 220f)
-                : WorldTiles.Instance && WorldTiles.Instance.IsMoon ? 54f : 325f;
+                : WorldTiles.Instance && WorldTiles.Instance.IsMoon ? 54f : 391f;
+            if (_pauseTab == 1 && UiTourRunner.Active)
+            {
+                _environmentScrollMax = Mathf.Max(0f, contentHeight - view.height);
+                UiTourRunner.RecordControl("pause.env.viewport", view);
+            }
             bool scroll = contentHeight > view.height;
             float contentWidth = width - (scroll ? 12f : 0f);
             var skin = GUI.skin;
@@ -1248,6 +1260,7 @@ namespace LiftoffPassthru
             var env = EnvironmentController.Instance;
             if (!env) return;
 
+            float greeneryY = y + 309f;
             UiControls.InsetCard(new Rect(x, y, width, 185f));
             x += 10f;
             y += 8f;
@@ -1278,6 +1291,21 @@ namespace LiftoffPassthru
             y += 36f;
             if (UiControls.ToggleRow(new Rect(x, y, width, 33f), "Night Headlight", null, env.IsHeadlightActive, "pause.toggle.headlight") != env.IsHeadlightActive)
                 env.ToggleHeadlight();
+
+            var greenery = BryantParkGreenery.Instance;
+            bool available = greenery && greenery.Available;
+            UiControls.InsetCard(new Rect(x - 10f, greeneryY, width + 20f, 72f));
+            GUI.Label(new Rect(x, greeneryY + 7f, 100f, 22f), "Greenery", HomeSkin.Heading);
+            if (!available || !greenery.GroundReady)
+                GUI.Label(new Rect(x + 100f, greeneryY + 7f, width - 100f, 22f),
+                    available ? "Preparing ground…" : "Bryant Park only", HomeSkin.Note);
+            bool enabled = GUI.enabled;
+            GUI.enabled = enabled && available;
+            int mode = greenery ? (int)greenery.Mode : 0;
+            int choice = UiControls.Segmented(new Rect(x, greeneryY + 33f, width, 32f), GreeneryLabels,
+                mode, "pause.env.greenery");
+            GUI.enabled = enabled;
+            if (available && choice != mode) greenery.SetMode((GreeneryMode)choice);
         }
 
         private static void DrawHotkeys(Rect hud)
