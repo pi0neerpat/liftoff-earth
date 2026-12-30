@@ -14,6 +14,7 @@ namespace LiftoffPassthru
     /// </summary>
     internal sealed class HomeMenu : MonoBehaviour
     {
+        internal static HomeMenu Instance { get; private set; }
         internal enum AppMode { Home, Flight }
         internal static AppMode Mode = AppMode.Home;
         internal static bool Open
@@ -60,7 +61,7 @@ namespace LiftoffPassthru
         }
         internal void ScrollTopForTour() { _scroll = Vector2.zero; }
         private static bool _resumeGoggles;
-        internal static void ClearPause() { Paused = false; _resumeGoggles = false; }
+        internal static void ClearPause() { Paused = false; _resumeGoggles = false; Typing = false; }
         /// <summary>True while a Home text field has the keyboard.</summary>
         internal static bool Typing;
 
@@ -98,8 +99,8 @@ namespace LiftoffPassthru
         private PlaceCacheInfo[] _placeCacheInfo = new PlaceCacheInfo[0];
         private List<int> _sortedPlaces = new List<int>();
         private static readonly string[] SortLabels = { "Favorites", "Recent", "A-Z" };
-        private static readonly string[] PauseTabs = { "Flight", "Environment" };
-        private static readonly string[] PauseTabIds = { "pause.tab.flight", "pause.tab.environment" };
+        private static readonly string[] PauseTabs = { "Flight", "Environment", "Multiplayer" };
+        private static readonly string[] PauseTabIds = { "pause.tab.flight", "pause.tab.environment", "pause.tab.multiplayer" };
         private static readonly string[] DetailLabels = { "Slow", "Balanced", "High detail" };
         private static readonly (string key, string description)[] PauseHotkeys =
         {
@@ -160,6 +161,7 @@ namespace LiftoffPassthru
 
         private void Awake()
         {
+            Instance = this;
             _map = new MapPicker(this);
             _previewMap = new MapPicker(this);
         }
@@ -319,8 +321,24 @@ namespace LiftoffPassthru
             return resume;
         }
 
+        internal void OpenMultiplayerTab()
+        {
+            if (Open || KeyPrompt.Active) return;
+            _pauseTab = 2;
+            _pauseScroll = Vector2.zero;
+            SetPaused(true);
+        }
+
+        internal void ToggleMultiplayerTab()
+        {
+            if (Open || KeyPrompt.Active) return;
+            if (Paused && _pauseTab == 2) SetPaused(false);
+            else OpenMultiplayerTab();
+        }
+
         internal static void SetPaused(bool pause)
         {
+            if (!pause) { Typing = false; GUIUtility.keyboardControl = 0; }
             if (Paused == pause) return;
             Paused = pause;
             var link = Link.Instance;
@@ -334,7 +352,13 @@ namespace LiftoffPassthru
             }
             else
             {
-                if (link && link.LinkRequested) link.SendSettings(("Paused", "0"));
+                bool gridHold = MultiplayerSession.Instance && MultiplayerSession.Instance.RaceMode != null &&
+                    MultiplayerSession.Instance.RaceMode.GridPaused;
+                if (link && link.LinkRequested)
+                {
+                    if (gridHold) link.SendSettings(("Paused", "1"));
+                    else link.SendSettings(("Paused", "0"));
+                }
                 if (ConsumeResumeGoggles()) FlightCamera.RequestAutoGoggles();
             }
         }
@@ -826,6 +850,7 @@ namespace LiftoffPassthru
 
         private void OnDestroy()
         {
+            if (Instance == this) Instance = null;
             Open = false; Typing = false;
             Shutdown();
             EndShiftedFlight();
@@ -1121,10 +1146,18 @@ namespace LiftoffPassthru
 
             y += 48f;
             int tab = UiControls.Segmented(new Rect(x, y, width, 34f), PauseTabs, _pauseTab, null, PauseTabIds, out _);
-            if (tab != _pauseTab) { _pauseTab = tab; _pauseScroll = Vector2.zero; }
+            if (tab != _pauseTab)
+            {
+                _pauseTab = tab;
+                _pauseScroll = Vector2.zero;
+                GUI.FocusControl(null);
+                GUIUtility.keyboardControl = 0;
+                Typing = false;
+            }
             y += 42f;
             var view = new Rect(x, y, width, card.yMax - 12f - y);
             float contentHeight = _pauseTab == 0 ? (RaceController.Instance ? 340f : 220f)
+                : _pauseTab == 2 ? Mathf.Max(220f, MultiplayerHud.Instance ? MultiplayerHud.Instance.PauseContentHeight : 220f)
                 : WorldTiles.Instance && WorldTiles.Instance.IsMoon ? 54f : 325f;
             bool scroll = contentHeight > view.height;
             float contentWidth = width - (scroll ? 12f : 0f);
@@ -1132,7 +1165,8 @@ namespace LiftoffPassthru
             GUI.skin = HomeSkin.Skin;
             _pauseScroll = UiTourRunner.BeginScrollView(view, _pauseScroll, new Rect(0f, 0f, contentWidth, contentHeight), false, scroll);
             if (_pauseTab == 0) DrawPauseFlight(0f, 0f, contentWidth);
-            else DrawPauseEnvironment(0f, 0f, contentWidth);
+            else if (_pauseTab == 1) DrawPauseEnvironment(0f, 0f, contentWidth);
+            else MultiplayerHud.Instance?.DrawPauseTab(contentWidth);
             UiTourRunner.EndScrollView();
             GUI.skin = skin;
         }

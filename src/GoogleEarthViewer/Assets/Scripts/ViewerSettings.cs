@@ -19,6 +19,7 @@ namespace LiftoffPassthru
         public static KeyCode KeyTurtle { get; set; } = KeyCode.T;
         public static KeyCode KeyHideProps { get; set; } = KeyCode.P;
         public static KeyCode KeyRaceBuilder { get; set; } = KeyCode.B;
+        public static KeyCode KeyMultiplayer { get; set; } = KeyCode.M;
 
         public static bool Pressed(KeyCode[] keys)
         {

@@ -87,6 +87,9 @@ namespace LiftoffPassthru
         private void Update()
         {
             var race = RaceController.Instance;
+            if (!HomeMenu.Open && !KeyPrompt.Active && !HomeMenu.Typing && !(race && race.IsBuilderActive)
+                && Input.GetKeyDown(ViewerSettings.KeyMultiplayer))
+                HomeMenu.Instance?.ToggleMultiplayerTab();
             bool flightInput = !HomeMenu.Open && !HomeMenu.Paused && !KeyPrompt.Active && !HomeMenu.Typing;
             if (flightInput && Input.GetKeyDown(ViewerSettings.KeyRaceBuilder)) race?.ToggleBuilder();
             if (race && race.IsBuilderActive) return;
@@ -215,7 +218,7 @@ namespace LiftoffPassthru
             }
 
             var tiles = WorldTiles.Instance;
-            if (!_cam || !tiles || RaceHud.PointerInRaceHud(mousePos))
+            if (!_cam || !tiles || RaceHud.PointerInRaceHud(mousePos) || MultiplayerHud.PointerInPanel(mousePos))
             {
                 HideTeleportPointer();
                 return;

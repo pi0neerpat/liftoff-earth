@@ -51,6 +51,9 @@ namespace LiftoffPassthru
             host.AddComponent<PlaceController>();
             if (!Object.FindObjectOfType<RaceController>()) host.AddComponent<RaceController>();
             host.AddComponent<HomeMenu>();
+            host.AddComponent<MultiplayerSession>();
+            host.AddComponent<RemoteDroneManager>();
+            host.AddComponent<MultiplayerHud>();
             host.AddComponent<SelfTest>();
             host.AddComponent<KeyPrompt>();
             UiTourRunner.TryAttach(host);
@@ -75,6 +78,7 @@ namespace LiftoffPassthru
             Debug.Log("ViewerDiagnostics shutdown phase=begin");
             RunShutdownPhase("home_ui", () => { var home = Object.FindObjectOfType<HomeMenu>(); if (home) home.Shutdown(); });
             RunShutdownPhase("place", () => { if (PlaceController.Instance) PlaceController.Instance.Shutdown(); });
+            RunShutdownPhase("multiplayer", () => { if (MultiplayerSession.Instance) MultiplayerSession.Instance.Shutdown(); });
             RunShutdownPhase("link", () => { if (Link.Instance) Link.Instance.Shutdown(); });
             RunShutdownPhase("world_tiles", () => { if (WorldTiles.Instance) WorldTiles.Instance.Shutdown(); });
             RunShutdownPhase("research_cache", () => ResearchTileCacheHost.Stop(quitting: true));
