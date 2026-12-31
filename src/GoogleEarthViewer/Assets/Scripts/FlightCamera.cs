@@ -14,6 +14,7 @@ namespace LiftoffPassthru
     {
         internal static FlightCamera Instance;
         internal float? TourSkyPitchOverride { get; set; }
+        internal Action<Camera> TourCameraOverride { get; set; }
         internal static bool AutoGogglesPending;
         internal static void RequestAutoGoggles() { AutoGogglesPending = true; }
         internal bool GogglesOn;
@@ -387,6 +388,11 @@ namespace LiftoffPassthru
             else if (link)
                 link.ApplyProxy(sampled, pose, HomeMenu.Paused || waitForGoggles);
             if (HomeMenu.Paused || HomeMenu.Open) ResetFlightCursor();
+            if (UiTourRunner.Active && !HomeMenu.Open && _cam && TourCameraOverride != null)
+            {
+                TourCameraOverride(_cam);
+                return;
+            }
             if (HomeMenu.Paused) return;
 
             var wt = WorldTiles.Instance;
@@ -584,6 +590,7 @@ namespace LiftoffPassthru
 
         private void OnGUI()
         {
+            if (UiTourRunner.Active && TourCameraOverride != null) return;
             if (HomeMenu.Open || HomeMenu.Paused || KeyPrompt.Active || Event.current.type != EventType.Repaint) return;
             var race = RaceController.Instance;
             if (race && race.IsBuilderActive) return;

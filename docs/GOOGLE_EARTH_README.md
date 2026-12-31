@@ -87,6 +87,19 @@ The camera angle offset is saved in `viewer.json` as `cameraAngleOffset`. The le
 To pick other keys, set `keyLink`, `keyGoggles`, `keyReset` or `keyUnlink` to a Unity key name in `viewer.json`.
 If Liftoff closes or restarts while you are linked, the viewer drops the link and relinks by itself when Liftoff is back in a free flight.
 
+## Try greenery in Golden Gate Park
+
+With **Tile cache** off in Home, load **37.7693, -122.4750** in San Francisco. Open **Pause → Environment** and scroll to **Greenery**. While **Preparing ground...** appears, the Viewer is matching terrain heights to the loaded map. When **4,201 trees** appears, choose a mode.
+
+- **Original** shows the Google map as supplied. This is the default.
+- **Overlay** adds trees, shrubs and grass alongside the original vegetation.
+- **Clip** also hides parts of the original canopy and fills exposed gaps with a forest floor.
+- **Clip+ExG** uses color to limit what Clip hides. It can leave patches of canopy or hide green and dark objects.
+
+The demo covers a 1,024 m square. The original canopy gradually returns from 450 to 550 m away. The choice lasts only for the current session and resets when you leave the area or reload the map. The research tile cache and Moon are unsupported.
+
+**Greenery is cosmetic.** Liftoff still uses the original streamed collision meshes. You can hit a hidden tree or fly through a visible replacement.
+
 ## Fly on the Moon
 
 On Home, choose **The Moon** card in the place list to open the landing site picker, then choose **Shackleton Crater**, **Apollo 11 (Sea of Tranquility)**, or **Tycho Crater**. The Viewer streams Cesium Moon Terrain (NASA LRO 3D Tiles, Cesium ion asset `2684829`) on a lunar ellipsoid with a radius of 1,737,400 m and a black space sky.

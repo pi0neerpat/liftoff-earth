@@ -32,6 +32,9 @@ Shader "Liftoff/CesiumMatteTerrain"
             half _EnvExposure, _EnvNightAmount;
             float4 _DroneLightPos, _DroneLightDir, _DroneLightParams;
 
+            #define GREENERY_ENV_DECLARED
+            #include "GreeneryCommon.cginc"
+
             struct appdata
             {
                 float4 position : POSITION;
@@ -67,6 +70,7 @@ Shader "Liftoff/CesiumMatteTerrain"
             half4 frag(v2f i) : SV_Target
             {
                 half4 albedo = tex2D(_baseColorTexture, i.uv) * _baseColorFactor;
+                GreeneryClip(i.worldPos, albedo.rgb);
                 half3 lighting = _EnvTint.rgb * _EnvExposure;
                 lighting += half3(0.025h, 0.042h, 0.075h) * _EnvNightAmount;
                 if (_DroneLightParams.z > 0.001)
