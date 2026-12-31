@@ -11,7 +11,7 @@ using UnityEngine.Rendering;
 
 namespace LiftoffPassthru
 {
-    internal enum GreeneryMode { Original = 0, Overlay = 1, Clip = 2, ClipExG = 3 }
+    internal enum GreeneryMode { Original = 0, Overlay = 1, Clip = 2, ClipExG = 3, ArenaModular = 4, ArenaHybrid = 5 }
 
     internal struct GreeneryStats
     {
@@ -30,11 +30,15 @@ namespace LiftoffPassthru
         internal bool FitCurrent => Ready && !_refit && _fitRevision == WorldTiles.Instance.GreeneryGeometryRevision;
         internal bool TourDatumLocked { get; set; }
         internal GreeneryStats Stats => _stats;
-        internal bool PackAvailable => _pack != null && !_failed;
-        internal double CenterLatitude => _pack.Lat;
-        internal double CenterLongitude => _pack.Lon;
+        internal bool PackAvailable => _cells != null && !_failed;
+        internal bool IsArenaPack => _pack != null && _pack.IsArena;
+        internal int BuildingCount => _pack?.Buildings?.Length ?? 0;
+        internal string TourPack { get; set; }
+        internal bool HasPackNamed(string id) => _packs.Exists(p => p.Id == id);
+        internal float SampleArenaDem(float eastM, float northM) =>
+            _pack.Sample(Mathf.Clamp01(.5f + eastM / _pack.Size), Mathf.Clamp01(.5f + northM / _pack.Size));
         internal string Status => ResearchTileCacheHost.Enabled ? "Turn off Tile cache in Home"
-            : _failed ? "Greenery unavailable" : !AtSite ? "Golden Gate Park only"
+            : _failed ? "Greenery unavailable" : !AtSite ? "Outside greenery area"
             : Ready ? _readyText : "Preparing ground...";
 
         internal Matrix4x4 FittedRegionToWorld
@@ -49,14 +53,19 @@ namespace LiftoffPassthru
 
         internal void SetMode(GreeneryMode mode)
         {
-            if (mode == GreeneryMode.Original || Ready && (uint)mode <= 3) Mode = mode;
+            if (mode == GreeneryMode.Original) Mode = mode;
+            else if (Ready && (IsArenaPack ? mode == GreeneryMode.ClipExG || mode == GreeneryMode.ArenaModular ||
+                mode == GreeneryMode.ArenaHybrid : (uint)mode <= 3)) Mode = mode;
         }
 
         private const int MaskRes = 1024, DemRes = 257, MaskBytes = MaskRes * MaskRes * 4;
         private const int MaxAnchors = 80, Side = 16, BatchSize = 1023;
         private const int GrassSide = 48;
         private const float GrassRange = 75f;
-        private static readonly string[] PackPaths = { "GreeneryPacks/ggp_1km" };
+        private static readonly string[] PackPaths = { "GreeneryPacks/sf_fulton_1km", "GreeneryPacks/ggp_1km" };
+        private readonly List<Pack> _packs = new List<Pack>();
+        private static readonly int ArenaMaskTex = Shader.PropertyToID("_ArenaMaskTex"),
+            ArenaSdfRange = Shader.PropertyToID("_ArenaSdfRange");
         private static readonly int MaskTex = Shader.PropertyToID("_GreeneryMaskTex"),
             HeightTex = Shader.PropertyToID("_GreeneryHeightTex"), Grid = Shader.PropertyToID("_GreeneryGrid"),
             HeightScale = Shader.PropertyToID("_GreeneryHeightScale"), ModeId = Shader.PropertyToID("_GreeneryMode"),
@@ -72,11 +81,13 @@ namespace LiftoffPassthru
         private bool _failed;
         private float _epoch = -1f;
         private Texture2D _mask, _height;
-        private Mesh _floor;
+        private Mesh _floor, _arenaFloor;
+        private Material _terrain;
+        private ArenaBuildings _buildings;
         private Material _patch;
         private readonly List<UnityEngine.Object> _owned = new List<UnityEngine.Object>();
 
-        private T Own<T>(T asset) where T : UnityEngine.Object
+        internal T Own<T>(T asset) where T : UnityEngine.Object
         {
             _owned.Add(asset);
             return asset;
@@ -90,6 +101,10 @@ namespace LiftoffPassthru
 
         private sealed class Pack
         {
+            internal readonly string Id;
+            internal readonly bool IsArena;
+            internal byte[] ArenaMask;
+            internal ArenaBuilding[] Buildings;
             internal readonly double Lat, Lon;
             internal readonly float Size, Min, Range;
             internal readonly int Trees, Shrubs, AnchorCount;
@@ -106,7 +121,11 @@ namespace LiftoffPassthru
                 Require(asset, "Missing " + path);
                 _data = asset.bytes;
                 using var reader = new BinaryReader(new MemoryStream(_data));
-                Require(reader.ReadUInt32() == 0x4B505247 && reader.ReadUInt32() == 1, "Expected GRPK v1");
+                Id = asset.name;
+                Require(reader.ReadUInt32() == 0x4B505247, "Expected GRPK");
+                uint version = reader.ReadUInt32();
+                Require(version == 1 || version == 2, "Unsupported GRPK version");
+                IsArena = version == 2;
                 Lat = reader.ReadDouble();
                 Lon = reader.ReadDouble();
                 Size = reader.ReadSingle();
@@ -124,7 +143,7 @@ namespace LiftoffPassthru
                     Trees + (long)Shrubs <= 100000, "Invalid record counts");
                 long expected = checked(MaskBytes + 2L * DemRes * DemRes + 12L * AnchorCount + 20L * (Trees + (long)Shrubs));
                 Require(reader.BaseStream.Position == 64 && compressedSize == _data.Length - 64 &&
-                    _length == expected && _length <= 64 * 1024 * 1024, "Invalid GRPK sizes");
+                    (IsArena ? _length >= expected + 16 + MaskBytes : _length == expected) && _length <= 64 * 1024 * 1024, "Invalid GRPK sizes");
 
                 double lat = Lat * Math.PI / 180, lon = Lon * Math.PI / 180;
                 double s = Math.Sin(lat), c = Math.Cos(lat), sl = Math.Sin(lon), cl = Math.Cos(lon);
@@ -133,10 +152,10 @@ namespace LiftoffPassthru
                     new double4(-s * cl, -s * sl, c, 0), new double4(center, 1));
             }
 
-            internal bool Contains(CesiumGeoreference geo)
+            internal bool Contains(double3 center, out double distanceSquared)
             {
-                var center = geo.ellipsoid.LongitudeLatitudeHeightToCenteredFixed(new double3(geo.longitude, geo.latitude, 0));
                 var delta = center - Basis.c3.xyz;
+                distanceSquared = math.lengthsq(delta);
                 return math.dot(center, Basis.c1.xyz) > 0 && Math.Abs(math.dot(delta, Basis.c0.xyz)) <= Size * .5 &&
                     Math.Abs(math.dot(delta, Basis.c2.xyz)) <= Size * .5;
             }
@@ -197,19 +216,38 @@ namespace LiftoffPassthru
         private void Awake()
         {
             Instance = this;
-            try
+            foreach (string path in PackPaths)
             {
-                _pack = new Pack(PackPaths[0]);
-                _readyText = _pack.Trees.ToString("N0", CultureInfo.InvariantCulture) + " trees";
+                try { _packs.Add(new Pack(path)); }
+                catch (Exception e) { Debug.LogWarning("Skipping " + path + ": " + e.Message); }
             }
-            catch (Exception e) { Fail(e); }
+            _failed = _packs.Count == 0;
+        }
+
+        private Pack SelectPack(CesiumGeoreference geo)
+        {
+            var center = geo.ellipsoid.LongitudeLatitudeHeightToCenteredFixed(new double3(geo.longitude, geo.latitude, 0));
+            Pack best = null;
+            double nearest = double.MaxValue;
+            foreach (var pack in _packs)
+            {
+                if (TourPack != null && pack.Id != TourPack) continue;
+                if (!pack.Contains(center, out double distance)) continue;
+                if (best == null || (pack.IsArena != best.IsArena ? pack.IsArena : distance < nearest))
+                {
+                    best = pack;
+                    nearest = distance;
+                }
+            }
+            return best;
         }
 
         private void Fail(Exception e)
         {
-            _failed = true;
+            if (_pack != null) _packs.Remove(_pack);
+            _failed = _packs.Count == 0 || _pack == null;
             Release();
-            Debug.LogWarning("Greenery unavailable. Check the GRPK pack and rendering support. " + e.Message);
+            Debug.LogWarning("Greenery unavailable for this pack. Check the GRPK and rendering support. " + e.Message);
         }
 
         private void OnDisable() => Release();
@@ -225,6 +263,11 @@ namespace LiftoffPassthru
             Shader.SetGlobalVector(HeightScale, Vector4.zero);
             Shader.SetGlobalTexture(MaskTex, null);
             Shader.SetGlobalTexture(HeightTex, null);
+            Shader.SetGlobalTexture(ArenaMaskTex, null);
+            Shader.SetGlobalFloat(ArenaSdfRange, 8f);
+            _buildings = null;
+            _floor = _arenaFloor = null;
+            _terrain = null;
             Mode = GreeneryMode.Original;
             Ready = AtSite = TourDatumLocked = false;
             _stats = default;
@@ -241,6 +284,9 @@ namespace LiftoffPassthru
             _pack.Mask = null;
             _pack.Dem = null;
             _pack.Anchors = null;
+            _pack.Buildings = null;
+            _pack.ArenaMask = null;
+            _pack = null;
         }
 
         private void LateUpdate()
@@ -250,15 +296,12 @@ namespace LiftoffPassthru
             {
                 var world = WorldTiles.Instance;
                 var geo = world ? world.Georeference : null;
-                bool inside = geo && !world.IsMoon && _pack.Contains(geo);
-                if (!inside || !world.Tileset || ResearchTileCacheHost.Enabled || ViewerBoot.IsQuitting ||
-                    _epoch != world.LoadStartedAt)
-                {
-                    if (_cells != null) Release();
-                    AtSite = inside;
-                    if (!inside || !world.Tileset || ResearchTileCacheHost.Enabled || ViewerBoot.IsQuitting) return;
-                }
-                AtSite = true;
+                var selected = geo && !world.IsMoon ? SelectPack(geo) : null;
+                bool usable = selected != null && world.Tileset && !ResearchTileCacheHost.Enabled && !ViewerBoot.IsQuitting;
+                if (_pack != selected || (_cells != null && (!usable || _epoch != world.LoadStartedAt))) Release();
+                _pack = selected;
+                AtSite = selected != null;
+                if (!usable) return;
                 if (_cells == null)
                 {
                     _epoch = world.LoadStartedAt;
@@ -413,16 +456,61 @@ namespace LiftoffPassthru
             Shader.SetGlobalTexture(MaskTex, _mask);
             Shader.SetGlobalTexture(HeightTex, _height);
             Shader.SetGlobalVector(Grid, new Vector4(1f / _pack.Size, MaskRes, DemRes, 0));
-            BuildFloor();
+            if (!IsArenaPack) _floor = BuildFloor(false);
             BuildPlants(reader);
+            if (IsArenaPack) PrepareArena(reader);
+            Require(reader.BaseStream.Position == raw.Length, "Unexpected GRPK record length");
+            _readyText = (IsArenaPack ? BuildingCount.ToString("N0", CultureInfo.InvariantCulture) + " bldgs · " : "")
+                + _pack.Trees.ToString("N0", CultureInfo.InvariantCulture) + " trees";
             _stats.treesTotal = _pack.Trees;
         }
 
-        private void BuildFloor()
+        private void PrepareArena(BinaryReader reader)
         {
-            var shader = Shader.Find("Liftoff/GreeneryPatch");
-            Require(shader && shader.isSupported, "Missing greenery floor shader");
-            _patch = Own(new Material(shader));
+            Require(reader.ReadUInt32() == 0x324E5241, "Expected ARN2");
+            int count = reader.ReadInt32();
+            reader.ReadUInt32(); // Reserved flags
+            float range = reader.ReadSingle();
+            var stream = reader.BaseStream;
+            Require(Finite(range) && range > 0 && count >= 0 && count <= (stream.Length - stream.Position - MaskBytes) / 36,
+                "Invalid arena metadata");
+            _pack.ArenaMask = reader.ReadBytes(MaskBytes);
+            _pack.Buildings = new ArenaBuilding[count];
+            for (int i = 0; i < count; i++)
+            {
+                float height = reader.ReadSingle(), bottom = reader.ReadSingle();
+                ushort seed = reader.ReadUInt16();
+                int n = reader.ReadUInt16();
+                Require(n >= 3 && n * 8 <= stream.Length - stream.Position && height > 0 && Finite(bottom) &&
+                    Finite(bottom + height), "Invalid building");
+                var vertices = new Vector2[n];
+                for (int j = 0; j < n; j++)
+                {
+                    float x = reader.ReadSingle(), z = reader.ReadSingle();
+                    Require(Mathf.Abs(x) <= _pack.Size * .5f && Mathf.Abs(z) <= _pack.Size * .5f, "Invalid footprint");
+                    vertices[j] = new Vector2(x, z);
+                }
+                _pack.Buildings[i] = new ArenaBuilding(height, bottom, seed, vertices);
+            }
+            var mask = GridTexture(MaskRes, TextureFormat.RGBA32);
+            mask.LoadRawTextureData(_pack.ArenaMask);
+            mask.Apply(false, true);
+            Shader.SetGlobalTexture(ArenaMaskTex, mask);
+            Shader.SetGlobalFloat(ArenaSdfRange, range);
+            var shader = Shader.Find("Liftoff/ArenaTerrain");
+            Require(shader && shader.isSupported, "Missing arena terrain shader");
+            _terrain = Own(new Material(shader));
+            _arenaFloor = BuildFloor(true);
+        }
+
+        private Mesh BuildFloor(bool arena)
+        {
+            if (!arena)
+            {
+                var shader = Shader.Find("Liftoff/GreeneryPatch");
+                Require(shader && shader.isSupported, "Missing greenery floor shader");
+                _patch = Own(new Material(shader));
+            }
             const int side = DemRes - 1;
             const int pad = 2 * 4;
             bool[] selected = new bool[side * side];
@@ -430,15 +518,16 @@ namespace LiftoffPassthru
             for (int x = 0; x < side; x++)
             {
                 int cell = z * side + x;
+                if (arena) { selected[cell] = true; continue; }
                 for (int j = Mathf.Max(0, z * 4 - pad); j <= Mathf.Min(MaskRes - 1, z * 4 + 3 + pad) && !selected[cell]; j++)
                 for (int i = Mathf.Max(0, x * 4 - pad); i <= Mathf.Min(MaskRes - 1, x * 4 + 3 + pad); i++)
                     if (_pack.Mask[4 * (j * MaskRes + i)] != 0) { selected[cell] = true; break; }
             }
 
             var vertices = new List<Vector3>(DemRes * DemRes * 2);
-            var indices = new List<int>();
+            var indices = new List<int>(arena ? 6 * (side * side + 4 * side) : 0);
             for (int i = 0; i < _pack.Dem.Length; i++)
-                vertices.Add(_pack.Point((i % DemRes) / (float)side, (i / DemRes) / (float)side, _pack.Dem[i] - .45f));
+                vertices.Add(_pack.Point((i % DemRes) / (float)side, (i / DemRes) / (float)side, _pack.Dem[i] - (arena ? 0f : .45f)));
 
             void Quad(int a, int b, int c, int d)
             {
@@ -447,9 +536,17 @@ namespace LiftoffPassthru
             }
             void Skirt(int a, int b)
             {
+                // Split the vertical faces so the skirt has a horizontal normal at the join.
+                if (arena)
+                {
+                    vertices.Add(vertices[a]);
+                    vertices.Add(vertices[b]);
+                    a = vertices.Count - 2;
+                    b = a + 1;
+                }
                 int lower = vertices.Count;
-                vertices.Add(vertices[a] + Vector3.down * 1.2f);
-                vertices.Add(vertices[b] + Vector3.down * 1.2f);
+                vertices.Add(vertices[a] + Vector3.down * (arena ? 3f : 1.2f));
+                vertices.Add(vertices[b] + Vector3.down * (arena ? 3f : 1.2f));
                 Quad(b, a, lower, lower + 1);
             }
             for (int i = 0; i < selected.Length; i++)
@@ -457,16 +554,18 @@ namespace LiftoffPassthru
                 if (!selected[i]) continue;
                 int x = i % side, z = i / side;
                 int a = z * DemRes + x, b = a + DemRes, c = b + 1, d = a + 1;
-                Quad(a, b, c, d);
+                Quad(a, b, c, d); // North then east gives +Y.
                 if (x == 0 || !selected[i - 1]) Skirt(a, b);
                 if (z == side - 1 || !selected[i + side]) Skirt(b, c);
                 if (x == side - 1 || !selected[i + 1]) Skirt(c, d);
                 if (z == 0 || !selected[i - side]) Skirt(d, a);
             }
-            _floor = Own(new Mesh { name = "Greenery floor", indexFormat = IndexFormat.UInt32 });
-            _floor.SetVertices(vertices);
-            _floor.SetTriangles(indices, 0);
-            _floor.UploadMeshData(true);
+            var mesh = Own(new Mesh { name = arena ? "Arena floor" : "Greenery floor", indexFormat = IndexFormat.UInt32 });
+            mesh.SetVertices(vertices);
+            mesh.SetTriangles(indices, 0);
+            if (arena) mesh.RecalculateNormals();
+            mesh.UploadMeshData(true);
+            return mesh;
         }
 
         private sealed class Model
@@ -662,6 +761,8 @@ namespace LiftoffPassthru
                 if (_pack.Sample(u, v, 2) <= .5f || _pack.Sample(u, v, 0) > .5f) continue;
                 int mx = Mathf.FloorToInt(u * (MaskRes - 1) + .5f), mz = Mathf.FloorToInt(v * (MaskRes - 1) + .5f);
                 if (_pack.Mask[4 * (mz * MaskRes + mx) + 1] == 128) continue;
+                int pixel = 4 * (mz * MaskRes + mx);
+                if (IsArenaPack && (_pack.ArenaMask[pixel] >= 128 || _pack.ArenaMask[pixel + 1] < 141)) continue;
                 Vector3 p = _pack.Point(u, v, _pack.Sample(u, v));
                 if (cell.Count == 0) cell.Local = new Bounds(p, Vector3.zero);
                 else cell.Local.Encapsulate(p);
@@ -680,8 +781,23 @@ namespace LiftoffPassthru
             _treeLeaves.SetVector(SunDir, light);
             _shrubLeaves.SetVector(SunDir, light);
             _blades.SetVector(SunDir, light);
-            if (Mode == GreeneryMode.Clip || Mode == GreeneryMode.ClipExG)
+            bool arena = Mode == GreeneryMode.ArenaModular || Mode == GreeneryMode.ArenaHybrid;
+            float treeRange = arena ? 650f : 550f;
+            if (arena)
             {
+                _terrain.SetVector(SunDir, light);
+                Graphics.DrawMesh(_arenaFloor, _fitted, _terrain, 0, _camera, 0, null, ShadowCastingMode.Off,
+                    false, null, LightProbeUsage.Off);
+                _stats.drawCalls++;
+                if (Mode == GreeneryMode.ArenaModular)
+                {
+                    _buildings ??= new ArenaBuildings(this, _pack.Buildings);
+                    _stats.drawCalls += _buildings.Draw(_fitted, _camera, light);
+                }
+            }
+            else if (Mode == GreeneryMode.Clip || Mode == GreeneryMode.ClipExG)
+            {
+                if (!_floor) _floor = BuildFloor(false);
                 Graphics.DrawMesh(_floor, _fitted, _patch, 0, _camera, 0, null, ShadowCastingMode.Off,
                     false, null, LightProbeUsage.Off);
                 _stats.drawCalls++;
@@ -690,7 +806,7 @@ namespace LiftoffPassthru
             GeometryUtility.CalculateFrustumPlanes(_camera, _planes);
             foreach (var cell in _cells)
             {
-                if (cell == null || cell.World.SqrDistance(eye) > 550f * 550f ||
+                if (cell == null || cell.World.SqrDistance(eye) > treeRange * treeRange ||
                     !GeometryUtility.TestPlanesAABB(_planes, cell.World)) continue;
                 for (int i = 0; i < cell.Count; i++)
                 {
@@ -698,11 +814,11 @@ namespace LiftoffPassthru
                     Vector3 position = plant.World.GetColumn(3);
                     float d2 = (position - eye).sqrMagnitude;
                     bool tree = plant.Near.Leaves == _treeLeaves;
-                    float cutoff = tree ? 550f : 320f;
+                    float cutoff = tree ? treeRange : 320f;
                     if (d2 >= cutoff * cutoff) continue;
                     bool close = d2 < (tree ? 260f * 260f : 130f * 130f);
                     (close ? plant.Near : plant.Far).Add(this, close ? plant.World : plant.WorldFar,
-                        d2, tree ? 450f : 275f, cutoff);
+                        d2, tree ? (arena ? 520f : 450f) : 275f, cutoff);
                     if (tree) _stats.treesDrawn++;
                     else _stats.shrubsDrawn++;
                 }

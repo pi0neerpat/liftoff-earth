@@ -270,13 +270,14 @@ class SourceContracts(unittest.TestCase):
             self.assertIn(field + "=", self.runtime.split("void LogTelemetryNow", 1)[1].split("\n        }", 1)[0])
 
     def test_mesh_scale_and_lods(self):
-        self.contains(self.runtime, "IndexFormat.UInt32", "_pack.Dem[i] - .45f",
-                      "vertices[a] + Vector3.down * 1.2f", "vertices[b] + Vector3.down * 1.2f",
+        self.contains(self.runtime, "IndexFormat.UInt32", "_pack.Dem[i] - (arena ? 0f : .45f)",
+                      "vertices[a] + Vector3.down * (arena ? 3f : 1.2f)", "vertices[b] + Vector3.down * (arena ? 3f : 1.2f)",
                       "Mathf.Sqrt(p.x * p.x + p.z * p.z)", "radius / Radius, h / Height, radius / Radius",
                       "Mathf.Max(1.35f * r, 0.26f * h)", "near.Local(p, yaw, h, effectiveRadius)",
                       "far.Local(p, yaw, h, effectiveRadius)", "new Vector3(-effectiveRadius, root, -effectiveRadius)",
                       "new Vector3(effectiveRadius, h, effectiveRadius)", "260f * 260f", "130f * 130f",
-                      "550f : 320f", "450f : 275f", "GrassRange = 75f", "d2, 65f, GrassRange",
+                      "treeRange = arena ? 650f : 550f", "tree ? treeRange : 320f",
+                      "tree ? (arena ? 520f : 450f) : 275f", "GrassRange = 75f", "d2, 65f, GrassRange",
                       "_pack.Mask[4 * (j * MaskRes + i)] != 0")
         self.assertNotIn("hasFloor", self.runtime)
         self.contains(self.meshes, "BuildTreeLod(int seed)", "BuildShrubLod(int seed)", "height / peak",
@@ -326,6 +327,19 @@ class SourceContracts(unittest.TestCase):
                       "WorkingColor(float3(45,61,34))", "WorkingColor(float3(59,78,41))", "WorkingColor(float3(74,94,50))")
         self.assertNotIn("GreeneryExG(", patch)
         self.assertNotIn("GreeneryMaskPoint(uv).r", patch)
+
+    def test_arena_render_contract(self):
+        self.contains(self.runtime, "ArenaModular = 4, ArenaHybrid = 5", "0x324E5241",
+                      "stream.ReadByte() == -1", "reader.BaseStream.Position == raw.Length",
+                      "Shader.SetGlobalTexture(ArenaMaskTex, null)", "Graphics.DrawMesh(_arenaFloor",
+                      "_pack.ArenaMask[pixel] >= 128", "_pack.ArenaMask[pixel + 1] < 141")
+        terrain = (ASSETS / "Shaders/ArenaTerrain.shader").read_text()
+        self.contains(terrain, "ArenaMaskPoint(uv).rb", "tex2D(_ArenaMaskTex", "GreeneryDither(p) >= ArenaFade(p)")
+        self.contains(self.common, "_GreeneryMode < 3.5 && d >= 550.0", "smoothstep(0.0, 25.0, edgeDist)",
+                      "insideCore || (inOverhangHalo && !isFoliageInHalo)", "GreeneryDither(q.xz) < arenaFade")
+        tour = (ASSETS / "Scripts/UiTourRunner.cs").read_text()
+        self.contains(tour, "yield return CaptureFultonArena(home)", "fulton_street", "fulton_seam",
+                      "fulton_overview", "_option3_modular", "_option4_hybrid", "new float[18]", "_report.arenaPerf.Add")
 
     def test_pause_layout(self):
         home = (ASSETS / "Scripts/HomeMenu.cs").read_text()

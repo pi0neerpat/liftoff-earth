@@ -4,6 +4,7 @@ import argparse
 import functools
 import json
 import math
+import re
 import struct
 import time
 import urllib.error
@@ -466,7 +467,7 @@ def rasterize_polygon_evenodd(rings, size_m, res):
     return mask
 
 
-def _stroke(target, path, radius, size_m, res):
+def _stroke(target, path, radius, size_m, res, *, falloff=False):
     # Scan only the part of a long diagonal segment near the current row.
     scale = (res - 1) / size_m
     r = radius * scale
@@ -481,8 +482,10 @@ def _stroke(target, path, radius, size_m, res):
             hi = x + dx * min(1, (row + r - y) / dy) if dy else u
             for col in range(max(0, math.ceil(min(lo, hi) - r)), min(res, math.floor(max(lo, hi) + r) + 1)):
                 t = min(1, max(0, ((col - x) * dx + (row - y) * dy) / length2)) if length2 else 0
-                if (col - x - dx * t) ** 2 + (row - y - dy * t) ** 2 <= r * r:
-                    target[row * res + col] = 1
+                dist2 = (col - x - dx * t) ** 2 + (row - y - dy * t) ** 2
+                if dist2 <= r * r:
+                    i = row * res + col
+                    target[i] = max(target[i], round(255 * (1 - math.sqrt(dist2) / r))) if falloff else 1
 
 
 def _number(value):
@@ -498,7 +501,7 @@ def rasterize_osm_features(elements, center_lat, center_lon, size_m, res):
     return excluded, water, soft
 
 
-def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res):
+def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res, arena=None):
     excluded, clip_excluded, water, soft = (bytearray(res * res) for _ in range(4))
     # Legacy multipolygons sometimes repeat their area tags on a closed outer way.
     member_tags = {}
@@ -523,8 +526,9 @@ def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res):
                     points = []
         paths = groups["outer"] + groups["inner"]
         rings = stitch_rings(groups["outer"])
+        outer = rings
         if rings:
-            rings += stitch_rings(groups["inner"])
+            rings = outer + stitch_rings(groups["inner"])
         if relation and rings:
             for part in parts:
                 if part.get("ref") is not None and part.get("role") in ("", "outer", None):
@@ -550,6 +554,7 @@ def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res):
         road = tags.get("highway")
         rail = "railway" in tags
         width = 0
+        trail = road in ("footway", "path", "cycleway", "track", "steps", "pedestrian", "bridleway")
         if road:
             numeric = _number(tags.get("width"))
             if numeric > 0:
@@ -558,10 +563,33 @@ def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res):
                 width = 7
             elif road in ("primary", "secondary"):
                 width = 5.5
-            elif road in ("footway", "path", "cycleway", "track", "steps", "pedestrian", "bridleway"):
+            elif trail:
                 width = 2
             else:
                 width = 3.5
+        if arena is not None:
+            if building:
+                _fill_rings(arena["footprint"], rings, size_m, res)
+                for ring in rings:
+                    _stroke(arena["edge"], ring, .00001, size_m, res)
+                arena["features"].extend((tags, ring) for ring in outer)
+            if road:
+                target = arena["path" if trail else "road"]
+                radius = numeric/2 if numeric > 0 else width
+                major = road in ("motorway", "trunk", "primary", "secondary", "tertiary") or (
+                    road == "residential" and radius >= 4)
+                if tags.get("area") == "yes" or (road == "pedestrian" and rings and tags.get("area") != "no"):
+                    _fill_rings(arena["street"] if road == "pedestrian" else target, rings, size_m, res)
+                    if not trail:
+                        for ring in rings:
+                            _stroke(arena["street"], ring, 2.5, size_m, res)
+                else:
+                    for path in paths:
+                        _stroke(target, path, radius, size_m, res)
+                        if not trail:
+                            _stroke(arena["street"], path, radius+2.5, size_m, res)
+                        if major:
+                            _stroke(arena["line"], path, 2.0, size_m, res, falloff=True)
         if rail:
             width = max(width, 3.5)
         bridge = tags.get("bridge") not in (None, "no") or tags.get("man_made") == "bridge"
@@ -756,11 +784,242 @@ def select_datum_anchors(chm, dem, exclusions, size_m, mask_res, dem_res):
     return anchors
 
 
-def build_greenery_data(chm, dem, osm_features, center_lat, center_lon, size_m, mask_res, dem_res):
+def _edt_line(values, np):
+    # Lower envelope of parabolas, with the first integer won by each site.
+    sites, starts = [], []
+    for q, cost in enumerate(values):
+        if cost == math.inf:
+            continue
+        while sites:
+            p = sites[-1]
+            start = math.ceil((cost + q*q - values[p] - p*p) / (2*(q-p)))
+            if start > starts[-1]:
+                break
+            sites.pop()
+            starts.pop()
+        starts.append(start if sites else 0)
+        sites.append(q)
+    if not sites:
+        return values
+    if np is not None:
+        x = np.arange(len(values))
+        p = np.asarray(sites)[np.searchsorted(starts, x, side="right") - 1]
+        return np.asarray(values)[p] + (x-p)**2
+    result = []
+    for p, a, b in zip(sites, starts, starts[1:] + [len(values)]):
+        result.extend(values[p] + (x-p)**2 for x in range(a, min(b, len(values))))
+    return result
+
+
+def euclidean_distance(mask, n):
+    """Flat distances in pixels to the nearest set sample, infinity for an empty mask."""
+    if not any(mask):
+        return [math.inf] * (n*n)
+    try:
+        from scipy.ndimage import distance_transform_edt
+    except ImportError:
+        try:
+            import numpy as np
+        except ImportError:
+            np = None
+    else:
+        import numpy as np
+        return distance_transform_edt(~np.asarray(mask, dtype=bool).reshape(n, n)).ravel()
+
+    rows = [[0 if m else math.inf for m in mask[i:i+n]] for i in range(0, n*n, n)]
+    for _ in range(2):
+        rows = list(zip(*(_edt_line(line, np) for line in rows)))
+    return [math.sqrt(d) for row in rows for d in row]
+
+
+def building_sdf(footprint, n, step=1, boundary=None):
+    """Signed meters to the opposite class. Samples on a known edge belong to both."""
+    boundary = boundary or bytes(n*n)
+    inside = euclidean_distance(bytearray(a or b for a, b in zip(footprint, boundary)), n)
+    outside = euclidean_distance(bytearray(not a or b for a, b in zip(footprint, boundary)), n)
+    return [(a-b)*step for a, b in zip(inside, outside)]
+
+
+def smooth_road_dem(dem, d, corridor, n):
+    """Project the street mask to DEM vertices and blend one symmetric 3x3 box pass."""
+    result = list(dem)
+    indices = [round(i*(n-1)/(d-1)) for i in range(d)]
+    for y in range(1, d-1):
+        for x in range(1, d-1):
+            if corridor[indices[y]*n + indices[x]]:
+                i = y*d+x
+                mean = sum(dem[i+j+k] for j in (-d, 0, d) for k in (-1, 0, 1))/9
+                result[i] = (dem[i] + mean)/2
+    return result
+
+
+def building_height(tags, seed):
+    value = str(tags.get("height", "")).strip().lower()
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(m|meters?|metres?|ft|feet|foot|')?(?:\s*(\d+(?:\.\d+)?)\s*\")?", value)
+    if match:
+        number, unit, inches = match.groups()
+        feet = unit in ("ft", "feet", "foot", "'")
+        height = (float(number) + _number(inches)/12)*.3048 if feet else float(number)
+        if math.isfinite(height) and height > 0 and (feet or not inches):
+            return height
+    levels = _number(tags.get("building:levels"))
+    if levels > 0:
+        return min(120, max(3.5, levels*3.3 + 1.2))
+    return 7.5 + 5*seed/65535
+
+
+def _edges(points):
+    return zip(points, points[1:] + points[:1])
+
+
+def simplify_ring(ring, size_m, tolerance=.35):
+    """Clip to the arena and remove near-collinear vertices. Return open CCW ENU meters."""
+    points = list(ring)
+    half = size_m/2
+    for axis in (0, 1):
+        for sign in (-1, 1):
+            clipped = []
+            for a, b in _edges(points):
+                da, db = sign*a[axis]-half, sign*b[axis]-half
+                if da <= 0:
+                    clipped.append(a)
+                if da*db < 0:
+                    t = da/(da-db)
+                    clipped.append(tuple(x+t*(y-x) for x, y in zip(a, b)))
+            points = clipped
+    i = 0
+    while len(points) >= 3 and i < len(points):
+        a, b, c = points[i-1], points[i], points[(i+1) % len(points)]
+        dx, dy = c[0]-a[0], c[1]-a[1]
+        length = dx*dx + dy*dy
+        t = ((b[0]-a[0])*dx + (b[1]-a[1])*dy)/length if length else 0
+        if math.dist(b, (a[0]+dx*min(1, max(0, t)), a[1]+dy*min(1, max(0, t)))) <= tolerance:
+            points.pop(i)
+            i = max(0, i-1)
+        else:
+            i += 1
+    area = sum(x*v-y*u for (x, y), (u, v) in _edges(points))
+    if len(points) < 3 or abs(area) < .01:
+        return []
+    return points if area > 0 else points[::-1]
+
+
+def _contains(points, x, y):
+    inside = False
+    for (u, a), (v, b) in _edges(points):
+        if (min(u, v)-1e-6 <= x <= max(u, v)+1e-6 and min(a, b)-1e-6 <= y <= max(a, b)+1e-6
+                and abs((x-u)*(b-a)-(y-a)*(v-u)) <= 1e-6 * math.hypot(v-u, b-a)):
+            return True
+        if (a > y) != (b > y) and x < u+(y-a)*(v-u)/(b-a):
+            inside = not inside
+    return inside
+
+
+def extract_buildings(features, dem, d, size_m):
+    """Convert (OSM tags, outer ENU ring) pairs to height, base, seed, vertices."""
+    unique = {}
+    for tags, ring in features:
+        points = simplify_ring(ring, size_m)
+        if not points:
+            continue
+        first = points.index(min(points))
+        points = points[first:] + points[:first]
+        part = tags.get("building:part") not in (None, "no")
+        key = tuple((round(x, 3), round(y, 3)) for x, y in points)
+        if key not in unique or part:
+            unique[key] = (part, tags, points)
+    parts = [p for part, _, p in unique.values() if part]
+    records = []
+    step = size_m/(d-1)
+    for key in sorted(unique):
+        part, tags, points = unique[key]
+        xs, ys = zip(*points)
+        left, right, bottom, top = min(xs)-1e-6, max(xs)+1e-6, min(ys)-1e-6, max(ys)+1e-6
+        if not part and any(left <= p[0][0] <= right and bottom <= p[0][1] <= top
+                            and all(_contains(points, x, y) for x, y in p) for p in parts):
+            continue
+        area = cx = cy = 0
+        for (x, y), (u, v) in _edges(points):
+            cross = x*v-y*u
+            area += cross
+            cx += (x+u)*cross
+            cy += (y+v)*cross
+        cx, cy = cx/(3*area), cy/(3*area)
+        seed = zlib.crc32(struct.pack("<ii", round(cx*100), round(cy*100))) & 65535
+
+        def indices(coords):
+            return range(max(0, math.ceil(min(coords)/step+(d-1)/2-1e-6)),
+                         min(d, math.floor(max(coords)/step+(d-1)/2+1e-6)+1))
+
+        samples = [dem[j*d+i] for j in indices(ys) for i in indices(xs)
+                   if _contains(points, i*step-size_m/2, j*step-size_m/2)]
+        if not samples:
+            # Narrow footprints can fall entirely between DEM vertices.
+            for x, y in points:
+                u, v = (x+size_m/2)/step, (y+size_m/2)/step
+                i, j = min(int(u), d-2), min(int(v), d-2)
+                a, b = u-i, v-j
+                k = j*d+i
+                samples.append((1-b)*((1-a)*dem[k] + a*dem[k+1])
+                               + b*((1-a)*dem[k+d] + a*dem[k+d+1]))
+        records.append((building_height(tags, seed), min(samples)-1.5, seed, points))
+    return records
+
+
+def rasterize_arena(chm, elements, lat, lon, size_m, n):
+    """RGBA rows follow v1, starting at southwest, columns east and rows north."""
+    layers = {k: bytearray(n*n) for k in ("footprint", "edge", "road", "street", "path", "line")}
+    layers["features"] = []
+    masks = _rasterize_osm_layers(elements, lat, lon, size_m, n, layers)
+    excluded, _, water, _ = masks
+    buildings, edge = layers["footprint"], layers["edge"]
+    road, street = layers["road"], layers["street"]
+
+    def neighbors(i):
+        return (j for j in (i-1, i+1, i-n, i+n) if 0 <= j < n*n and abs(j%n-i%n) <= 1)
+
+    # Discard internal seams where a part edge lies inside the building union.
+    for i, on_edge in enumerate(edge):
+        if on_edge and buildings[i] and all(buildings[j] for j in neighbors(i)):
+            edge[i] = 0
+    sdf = building_sdf(buildings, n, size_m/(n-1), edge)
+    texture = bytearray(4*n*n)
+    corridor = bytearray(n*n)
+    for i, distance in enumerate(sdf):
+        surface = 64 if chm[i] >= 2.5 else 0
+        cue = 0
+        if layers["path"][i]:
+            surface = 128
+        if street[i] or 0 <= distance <= 1.8:
+            surface = 176
+        if road[i]:
+            surface = 216
+            cue = layers["line"][i]
+        if water[i]:
+            surface, cue = 255, 0
+        corridor[i] = (street[i] or road[i]) and not water[i] and distance > 0
+        if surface >= 128 or distance <= 0:
+            excluded[i] = 1
+        texture[4*i] = surface
+        texture[4*i+1] = round((max(-8, min(8, distance))+8)*255/16)
+        texture[4*i+2] = cue
+        texture[4*i+3] = round(min(1, max(0, chm[i]/32))*255)
+    return bytes(texture), corridor, layers["features"], masks
+
+
+def build_greenery_data(chm, dem, osm_features, center_lat, center_lon, size_m, mask_res, dem_res, arena=False):
     n = mask_res
     if len(chm) != n*n or len(dem) != dem_res*dem_res:
         raise ValueError("CHM or DEM dimensions do not match resolution")
-    excluded, clip_excluded, water, soft = _rasterize_osm_layers(osm_features, center_lat, center_lon, size_m, n)
+    extra = {}
+    if arena:
+        texture, corridor, features, masks = rasterize_arena(chm, osm_features, center_lat, center_lon, size_m, n)
+        dem = smooth_road_dem(dem, dem_res, corridor, n)
+        extra = dict(arena_rgba=texture, arena_flags=1, sdf_range_m=8.,
+                     buildings=extract_buildings(features, dem, dem_res, size_m))
+    else:
+        masks = _rasterize_osm_layers(osm_features, center_lat, center_lon, size_m, n)
+    excluded, clip_excluded, water, soft = masks
     trees, shrubs = extract_crowns(chm, excluded, size_m, n, soft)
     anchors = select_datum_anchors(chm, dem, excluded, size_m, n, dem_res)
     step = size_m / (n - 1)
@@ -807,12 +1066,15 @@ def build_greenery_data(chm, dem, osm_features, center_lat, center_lon, size_m, 
                  water_pixels=sum(water), soft_pixels=sum(soft))
     return dict(mask=bytes(mask), dem=dem, anchors=anchors, trees=trees, shrubs=shrubs,
                 stats=stats, water=water, exclusions=excluded, clip_excluded=clip_excluded, chm=chm,
-                center_lat=center_lat, center_lon=center_lon, size_m=size_m, mask_res=n, dem_res=dem_res)
+                center_lat=center_lat, center_lon=center_lon, size_m=size_m, mask_res=n, dem_res=dem_res, **extra)
 
 
 _HEADER = struct.Struct("<4sIddfIIffIIIII")
 _ANCHOR = struct.Struct("<fff")
 _CROWN = struct.Struct("<ffffI")
+_ARENA = struct.Struct("<4sIIf")  # ARN2, building count, bit 0: corridor-smoothed DEM, SDF range
+_BUILDING = struct.Struct("<ffHH")  # height, base, style seed, vertex count
+_VERTEX = struct.Struct("<ff")  # east, north in meters from pack center, CCW, no repeated endpoint
 
 
 def encode_pack(pack):
@@ -824,9 +1086,21 @@ def encode_pack(pack):
     for key, record in (("anchors", _ANCHOR), ("trees", _CROWN), ("shrubs", _CROWN)):
         for point in pack[key]:
             raw += record.pack(*point)
+    version = 2 if "arena_rgba" in pack else 1
+    if version == 2:
+        if len(pack["arena_rgba"]) != 4*pack["mask_res"]**2:
+            raise ValueError("bad arena texture size")
+        raw += _ARENA.pack(b"ARN2", len(pack["buildings"]), pack["arena_flags"], pack["sdf_range_m"])
+        raw += pack["arena_rgba"]
+        for height, base, seed, vertices in pack["buildings"]:
+            if not 3 <= len(vertices) <= 65535:
+                raise ValueError("bad arena vertex count")
+            raw += _BUILDING.pack(height, base, seed, len(vertices))
+            for point in vertices:
+                raw += _VERTEX.pack(*point)
     compressor = zlib.compressobj(level=9, method=zlib.DEFLATED, wbits=-15)
     payload = compressor.compress(raw) + compressor.flush()
-    return _HEADER.pack(b"GRPK", 1, pack["center_lat"], pack["center_lon"], pack["size_m"],
+    return _HEADER.pack(b"GRPK", version, pack["center_lat"], pack["center_lon"], pack["size_m"],
                         pack["mask_res"], pack["dem_res"], low, high, len(pack["anchors"]),
                         len(pack["trees"]), len(pack["shrubs"]), len(raw), len(payload)) + payload
 
@@ -835,10 +1109,13 @@ def decode_pack(data):
     if len(data) < _HEADER.size:
         raise ValueError("truncated GRPK header")
     (magic, version, lat, lon, size, n, d, low, high, na, nt, ns, raw_len, compressed) = _HEADER.unpack_from(data)
-    if magic != b"GRPK" or version != 1:
+    if magic != b"GRPK" or version not in (1, 2):
         raise ValueError("unsupported GRPK format")
     expected = 4*n*n + 2*d*d + _ANCHOR.size*na + _CROWN.size*(nt + ns)
-    if n < 2 or d < 2 or raw_len != expected or compressed != len(data) - _HEADER.size:
+    if version == 2:
+        expected += _ARENA.size + 4*n*n
+    if (n < 2 or d < 2 or compressed != len(data) - _HEADER.size or raw_len < expected
+            or (version == 1 and raw_len != expected)):
         raise ValueError("inconsistent GRPK sizes")
     stream = zlib.decompressobj(-15)
     raw = stream.decompress(data[_HEADER.size:], raw_len + 1)
@@ -854,6 +1131,26 @@ def decode_pack(data):
         end = offset + record.size*count
         result[key] = list(record.iter_unpack(raw[offset:end]))
         offset = end
+    if version == 2:
+        magic, count, flags, span = _ARENA.unpack_from(raw, offset)
+        if magic != b"ARN2" or span != 8:
+            raise ValueError("bad arena header")
+        offset += _ARENA.size
+        result.update(arena_flags=flags, sdf_range_m=span, arena_rgba=raw[offset:expected], buildings=[])
+        offset = expected
+        for _ in range(count):
+            if offset + _BUILDING.size > raw_len:
+                raise ValueError("truncated arena building")
+            height, base, seed, nv = _BUILDING.unpack_from(raw, offset)
+            offset += _BUILDING.size
+            end = offset + nv*_VERTEX.size
+            if nv < 3 or end > raw_len:
+                raise ValueError("bad arena vertex count")
+            vertices = list(_VERTEX.iter_unpack(raw[offset:end]))
+            result["buildings"].append((height, base, seed, vertices))
+            offset = end
+    if offset != raw_len:
+        raise ValueError("unexpected GRPK trailing bytes")
     return result
 
 
@@ -966,6 +1263,7 @@ def main(argv=None):
     parser.add_argument("--mask-res", type=int, default=1024)
     parser.add_argument("--dem-res", type=int, default=257)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--arena", action="store_true", help="Emit GRPK v2 with surfaces and buildings")
     parser.add_argument("--preview", type=Path)
     parser.add_argument("--verify", action="store_true", help="Check decoded records and DEM quantization")
     args = parser.parse_args(argv)
@@ -982,7 +1280,7 @@ def main(argv=None):
         osm = fetch_osm(*area)
     except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
-    pack = build_greenery_data(chm, dem, osm, *area, args.mask_res, args.dem_res)
+    pack = build_greenery_data(chm, dem, osm, *area, args.mask_res, args.dem_res, arena=args.arena)
     data = encode_pack(pack)
     decoded = decode_pack(data)
     n = args.mask_res
@@ -996,6 +1294,15 @@ def main(argv=None):
         for key, record in (("anchors", _ANCHOR), ("trees", _CROWN), ("shrubs", _CROWN)):
             if decoded[key] != [record.unpack(record.pack(*point)) for point in pack[key]]:
                 raise ValueError(f"{key} round-trip failed")
+        if args.arena:
+            if decoded["arena_rgba"] != pack["arena_rgba"]:
+                raise ValueError("arena texture round-trip failed")
+            for expected, actual in zip(pack["buildings"], decoded["buildings"], strict=True):
+                height, base, seed, vertices = expected
+                header = _BUILDING.unpack(_BUILDING.pack(height, base, seed, len(vertices)))
+                if actual[:3] != header[:3] or actual[3] != [_VERTEX.unpack(_VERTEX.pack(*v)) for v in vertices]:
+                    raise ValueError("arena building round-trip failed")
+        dem = pack["dem"]
         tolerance = (max(dem) - min(dem))/65535 + max(1, max(map(abs, dem))) * 1e-7
         if any(abs(a-b) > tolerance for a, b in zip(dem, decoded["dem"], strict=True)):
             raise ValueError("DEM round-trip failed")

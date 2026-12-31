@@ -10,6 +10,8 @@ float4 _EnvFogParams, _DroneLightPos, _DroneLightDir, _DroneLightParams;
 float4 _SunDir;
 sampler2D _GreeneryMaskTex;
 sampler2D _GreeneryHeightTex;
+sampler2D _ArenaMaskTex;
+float _ArenaSdfRange;
 
 float4x4 _GreeneryWorldToRegion;
 float4x4 _GreeneryRegionToWorld;
@@ -60,6 +62,25 @@ float4 GreeneryMaskPoint(float2 uv)
     return tex2D(_GreeneryMaskTex, center / maskRes);
 }
 
+float4 ArenaMaskPoint(float2 uv)
+{
+    float maskRes = _GreeneryGrid.y;
+    float2 center = floor(saturate(uv) * (maskRes - 1.0) + 0.5) + 0.5;
+    return tex2D(_ArenaMaskTex, center / maskRes);
+}
+
+float ArenaFade(float2 region)
+{
+    float halfSize = 0.5 / _GreeneryGrid.x;
+    float edgeDist = min(halfSize - abs(region.x), halfSize - abs(region.y));
+    return smoothstep(0.0, 25.0, edgeDist);
+}
+
+float ArenaDistance(float g)
+{
+    return (g * 2.0 - 1.0) * (_ArenaSdfRange > 0.1 ? _ArenaSdfRange : 8.0);
+}
+
 bool GreeneryIsExcluded(float gByte)
 {
     return abs(gByte - 128.0 / 255.0) < 0.002;
@@ -96,7 +117,7 @@ void GreeneryClip(float3 worldPos, float3 albedo)
         return;
 
     float d = distance(worldPos, _WorldSpaceCameraPos);
-    if (d >= 550.0)
+    if (_GreeneryMode < 3.5 && d >= 550.0)
         return;
 
     float3 q = mul(_GreeneryWorldToRegion,
@@ -105,6 +126,28 @@ void GreeneryClip(float3 worldPos, float3 albedo)
     float2 uv = q.xz * _GreeneryGrid.x + 0.5;
     if (any(uv < 0.0) || any(uv > 1.0))
         return;
+
+    if (_GreeneryMode >= 3.5)
+    {
+        float arenaFade = ArenaFade(q.xz);
+        if (_GreeneryMode < 4.5)
+        {
+            if (GreeneryDither(q.xz) < arenaFade) clip(-1);
+            return;
+        }
+        float4 arenaMask = tex2D(_ArenaMaskTex, GridUV(uv, _GreeneryGrid.y));
+        float d_bldg = ArenaDistance(arenaMask.g);
+        float chm = arenaMask.a * 32.0;
+        float dem = tex2D(_GreeneryHeightTex, GridUV(uv, _GreeneryGrid.z)).r;
+        float dh = q.y - (_GreeneryHeightScale.x + dem * _GreeneryHeightScale.y + _GreeneryHeightScale.z);
+        float margin = lerp(0.4, 1.35, smoothstep(0.8, 4.0, dh));
+        bool insideCore = d_bldg <= 0.4;
+        bool inOverhangHalo = d_bldg <= margin && dh > 0.8;
+        bool isFoliageInHalo = d_bldg > 0.2 && chm >= 3.0 && GreeneryExG(albedo, dh);
+        bool keep = insideCore || (inOverhangHalo && !isFoliageInHalo);
+        if (!keep && GreeneryDither(q.xz) < arenaFade) clip(-1);
+        return;
+    }
 
     float4 mask = tex2D(_GreeneryMaskTex,
                         GridUV(uv, _GreeneryGrid.y));

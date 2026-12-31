@@ -89,7 +89,9 @@ If Liftoff closes or restarts while you are linked, the viewer drops the link an
 
 ## Try greenery in Golden Gate Park
 
-With **Tile cache** off in Home, load **37.7693, -122.4750** in San Francisco. Open **Pause → Environment** and scroll to **Greenery**. While **Preparing ground...** appears, the Viewer is matching terrain heights to the loaded map. When **4,201 trees** appears, choose a mode.
+With **Tile cache** off in Home, load **37.7718, -122.4750** in San Francisco and open **Pause → Environment → Arena**. **Off** shows the original map. **Trees** uses Clip+ExG. **Modular** replaces the ground and buildings with a terrain model and OpenStreetMap buildings. **Hybrid** keeps Google buildings on the new ground. Both arena modes add plants, double-yellow markings on major roads and concrete aprons beside buildings. They blend back into the map over the outer 25 m.
+
+Fulton takes priority where the two packs overlap, including the original park center. To try the original park modes, load **37.7660, -122.4750** in the southern part of the park. Open **Pause → Environment** and scroll to **Greenery**. While **Preparing ground...** appears, the Viewer is matching terrain heights to the loaded map. When **4,201 trees** appears, choose a mode.
 
 - **Original** shows the Google map as supplied. This is the default.
 - **Overlay** adds trees, shrubs and grass alongside the original vegetation.
