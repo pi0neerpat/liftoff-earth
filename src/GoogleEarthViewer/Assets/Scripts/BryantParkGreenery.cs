@@ -278,7 +278,9 @@ namespace LiftoffPassthru
         private GroundPlane _plane;
         private Vector3 _center;
         private int _revision;
-        private float _load, _stableSince;
+        private const float GroundSettleSeconds = 0.75f;
+        private float _load, _nextFitAt;
+        private bool _refitPending;
         private bool _shutdown, _fitting, _modelsUnavailable;
         private Mesh _patch;
         private Material _opaque, _treeLeaves, _shrubLeaves, _soil;
@@ -341,16 +343,32 @@ namespace LiftoffPassthru
             Available = tiles.Tileset && tiles.Tileset.isActiveAndEnabled && !tiles.Tileset.suspendUpdate &&
                 !tiles.Releasing && !tiles.PlaceLoadPending && !tiles.SnapshotHoldingGround &&
                 !(Link.Instance && Link.Instance.PortalTeleportPending);
-            if (_revision != tiles.GreeneryGeometryRevision || _load != tiles.LoadStartedAt || !Available)
+            if (_load != tiles.LoadStartedAt || !Available)
             {
-                _revision = tiles.GreeneryGeometryRevision;
                 _load = tiles.LoadStartedAt;
                 InvalidateGround();
             }
-            if (GroundReady || !Available || Time.unscaledTime - _stableSince < 2f) return;
-            _stableSince = Time.unscaledTime;
-            if (!TryFitGround(tiles, out _plane)) return;
-            _fitting = false;
+            if (_revision != tiles.GreeneryGeometryRevision)
+            {
+                _revision = tiles.GreeneryGeometryRevision;
+                _nextFitAt = Time.unscaledTime + GroundSettleSeconds;
+                if (GroundReady) _refitPending = true;
+            }
+            if (!Available || (GroundReady && !_refitPending) || Time.unscaledTime < _nextFitAt) return;
+            if (!TryFitGround(tiles, out var nextPlane))
+            {
+                _nextFitAt = Time.unscaledTime + 1f;
+                return;
+            }
+            _fitting = _refitPending = false;
+            if (GroundReady)
+            {
+                bool changed = Mathf.Abs(nextPlane.A - _plane.A) > 1e-4f ||
+                    Mathf.Abs(nextPlane.B - _plane.B) > 1e-4f || Mathf.Abs(nextPlane.C - _plane.C) > 0.05f;
+                if (!changed) return;
+                ClearInstancesAndPatch();
+            }
+            _plane = nextPlane;
             if (!_opaque && !BuildModels())
             {
                 _modelsUnavailable = true;
@@ -385,9 +403,14 @@ namespace LiftoffPassthru
         private void InvalidateGround()
         {
             Shader.SetGlobalFloat("_GreeneryMode", 0);
-            _stableSince = Time.unscaledTime;
-            GroundReady = false;
+            _nextFitAt = Time.unscaledTime + GroundSettleSeconds;
+            GroundReady = _refitPending = false;
             AnchorHits = 0;
+            ClearInstancesAndPatch();
+        }
+
+        private void ClearInstancesAndPatch()
+        {
             _batches.Clear();
             _crowns.Clear();
             _shrubs.Clear();

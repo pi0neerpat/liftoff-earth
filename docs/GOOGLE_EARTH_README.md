@@ -70,7 +70,7 @@ Open **Race Builder** from the **Flight** tab to manage the saved races for the 
 
 ### Pause → Environment → Greenery
 
-This experimental selector is available near Bryant Park, Manhattan (`40.75360, -73.98320`), with live Earth tiles and the research cache off. Scroll below Atmosphere. **Original** is the startup default and shows the existing map. **Overlay** adds two staggered rows of London plane trees on each side of the lawn, shrubs along the borders and grass confined to the lawn.
+This experimental selector is available near Bryant Park, Manhattan (`40.75360, -73.98320`), with live Earth tiles. To use Greenery, turn off **Tile cache** in Home → Settings. Scroll below Atmosphere. **Original** is the startup default and shows the existing map. **Overlay** adds two staggered rows of London plane trees on each side of the lawn, shrubs along the borders and grass confined to the lawn.
 
 **Clip** and **Flatten** add those plants and hide elevated parts of the map along the north and south sides of the park. They leave the carousel out of the cut. The cutoff above estimated ground is 1.20 m over walkways, 55 cm in shrub beds and 85 cm elsewhere in the two strips. **Clip** keeps the original shading on the rest of the map. **Flatten** lowers the cutoff to 3 cm inside dense plantings away from walkways and adds soil, turf and contact shading.
 
@@ -78,7 +78,7 @@ A continuous floor 14 cm below the estimated ground fills gaps with warm-gray gr
 
 The Viewer UI tour uses **Clip** for the main comparison (`greenery_after.png`), the Environment drawer (`greenery_in_app.png`) and the orbit. Compare these with **Original** (`greenery_before.png`), **Overlay** (`greenery_method_overlay.png`) and **Flatten** (`greenery_method_flatten.png`).
 
-Your selection lasts until you leave the site or return Home. While **Preparing ground…** appears, the Viewer waits for stable tiles and estimates ground height from the lawn. If the estimate is unreliable, the original view stays in effect. The planting boundaries are approximate. You may see leftover foliage, gaps or floating roots. **The drone still collides with the original map**, including trees hidden by replacement.
+Your selection lasts until you leave the site or return Home. **Preparing ground…** usually takes a few seconds once local Bryant Park tiles load. The Viewer estimates ground height from the lawn without waiting for distant skyline tiles. If the estimate is unreliable, the original view stays in effect. The planting boundaries are approximate. You may see leftover foliage, gaps or floating roots. **The drone still collides with the original map**, including trees hidden by replacement.
 
 If the Viewer cannot load the required shaders, it keeps **Original** and logs a Greenery warning. Returning Home and reopening Bryant Park retries setup.
 

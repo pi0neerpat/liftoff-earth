@@ -485,11 +485,20 @@ class Greenery(unittest.TestCase):
             self.assertIn(token, SITE)
         self.assertIn("vertices[k] - Vector3.up * (j < 2 ? 0 : skirtDepth)", MESH)
 
+    def test_local_ground_readiness_and_refit(self):
+        candidate = read("Scripts/WorldTiles.cs").split("IsGreeneryGroundCandidate =>", 1)[1].split(";", 1)[0]
+        self.assertNotIn("DynamicLoadingFullRange", candidate)
+        self.assertNotIn("ComputeLoadProgress", candidate)
+        revision = SITE.split("if (_revision != tiles.GreeneryGeometryRevision)", 1)[1].split("}", 1)[0]
+        self.assertIn("if (GroundReady) _refitPending = true;", revision)
+        self.assertNotIn("InvalidateGround(", revision)
+
     def test_ui_ids_and_height(self):
         home = read("Scripts/HomeMenu.cs")
         self.assertIn('GreeneryLabels = { "Original", "Overlay", "Flatten", "Clip" }', home)
         self.assertIn("54f : 391f", home)
         self.assertIn('"pause.env.greenery"', home)
+        self.assertIn('ResearchTileCacheHost.Enabled ? "Turn off Tile cache in Home"', home)
         self.assertIn('idPrefix + "." + index', TOUR)
         self.assertIn('CheckSegments("pause.env.greenery", 4)', TOUR)
         self.assertIn("ScrollPauseEnvironmentForTour", home)

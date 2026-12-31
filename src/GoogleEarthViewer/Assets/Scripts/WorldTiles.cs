@@ -29,8 +29,7 @@ namespace LiftoffPassthru
         internal bool IsGreeneryGroundCandidate => !IsMoon && !HomeMenu.Open && !ResearchTileCacheHost.Enabled &&
             Tileset && Tileset.isActiveAndEnabled && !Tileset.suspendUpdate && !PlaceLoadPending && !Releasing &&
             !SnapshotHoldingGround && !(Link.Instance && Link.Instance.PortalTeleportPending) &&
-            FirstLocalGroundAt >= LoadStartedAt && LoadStartedAt >= 0f && DynamicLoadingFullRange &&
-            Tileset.ComputeLoadProgress() >= 100f;
+            FirstLocalGroundAt >= LoadStartedAt && LoadStartedAt >= 0f;
         internal int GreeneryGeometryRevision { get; private set; }
         internal Camera TourCoverageCamera { get; set; }
         private DistanceTileExcluder _distanceExcluder;

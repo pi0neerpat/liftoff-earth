@@ -1298,7 +1298,8 @@ namespace LiftoffPassthru
             GUI.Label(new Rect(x, greeneryY + 7f, 100f, 22f), "Greenery", HomeSkin.Heading);
             if (!available || !greenery.GroundReady)
                 GUI.Label(new Rect(x + 100f, greeneryY + 7f, width - 100f, 22f),
-                    available ? "Preparing ground…" : "Bryant Park only", HomeSkin.Note);
+                    available ? "Preparing ground…" :
+                    ResearchTileCacheHost.Enabled ? "Turn off Tile cache in Home" : "Bryant Park only", HomeSkin.Note);
             bool enabled = GUI.enabled;
             GUI.enabled = enabled && available;
             int mode = greenery ? (int)greenery.Mode : 0;
