@@ -103,6 +103,8 @@ namespace LiftoffPassthru
         internal bool ShowLoadBar { get; private set; }
         internal float FirstTileAt { get; private set; } = -1f;
         internal float FirstLocalGroundAt { get; private set; } = -1f;
+        internal bool IsGreeneryGroundCandidate => FirstLocalGroundAt >= LoadStartedAt && LoadStartedAt >= 0f;
+        internal uint GreeneryGeometryRevision { get; private set; }
         internal float FirstTileSeconds => FirstTileAt < 0f ? -1f : FirstTileAt - LoadStartedAt;
         internal float FirstLocalGroundSeconds => FirstLocalGroundAt < 0f ? -1f : FirstLocalGroundAt - LoadStartedAt;
 
@@ -367,6 +369,7 @@ namespace LiftoffPassthru
         {
             var tile = _trackedTiles[index];
             tile.Registered = false;
+            if (tile.IsMain) GreeneryGeometryRevision++;
             if (tile.CountedActive) _activeTileCount--;
             if (tile.HasRayMesh)
             {
@@ -401,6 +404,7 @@ namespace LiftoffPassthru
                 if (tile.CountedActive == active) continue;
                 _activeTileCount += active ? 1 : -1;
                 tile.CountedActive = active;
+                if (tile.IsMain) GreeneryGeometryRevision++;
             }
         }
 
@@ -815,6 +819,7 @@ namespace LiftoffPassthru
                     tile.CountedActive = tile.Active;
                     if (tile.CountedActive) _activeTileCount++;
                     _trackedTiles.Add(tile);
+                    if (isMain) GreeneryGeometryRevision++;
                 }
                 MeshFilterBuffer.Clear();
                 _tilesCreatedInWindow++;

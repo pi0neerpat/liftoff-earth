@@ -49,6 +49,7 @@ namespace LiftoffPassthru
         internal Rect PreviewViewportForTour { get; private set; }
         internal void ScrollPreviewByForTour(float logicalDelta) => _previewScroll.y = Mathf.Max(0f, _previewScroll.y + logicalDelta);
         internal int PauseTabForTour => _pauseTab;
+        internal void ScrollPauseEnvironmentToBottomForTour() => _pauseScroll.y = 378f;
         internal int SelectedThumbnailRowForTour => _selected;
         internal void SelectNextPlaceForTour() => MoveSelection(1, _sortedPlaces.Count + 1);
         internal int FirstVisiblePlaceRecentIndexForTour => _sortedPlaces.Count > 0 ? _sortedPlaces[0] : -1;
@@ -98,6 +99,7 @@ namespace LiftoffPassthru
         private PlaceCacheInfo[] _placeCacheInfo = new PlaceCacheInfo[0];
         private List<int> _sortedPlaces = new List<int>();
         private static readonly string[] SortLabels = { "Favorites", "Recent", "A-Z" };
+        private static readonly string[] GreeneryLabels = { "Original", "Overlay", "Clip", "Clip+ExG" };
         private static readonly string[] PauseTabs = { "Flight", "Environment" };
         private static readonly string[] PauseTabIds = { "pause.tab.flight", "pause.tab.environment" };
         private static readonly string[] DetailLabels = { "Slow", "Balanced", "High detail" };
@@ -1125,7 +1127,7 @@ namespace LiftoffPassthru
             y += 42f;
             var view = new Rect(x, y, width, card.yMax - 12f - y);
             float contentHeight = _pauseTab == 0 ? (RaceController.Instance ? 340f : 220f)
-                : WorldTiles.Instance && WorldTiles.Instance.IsMoon ? 54f : 325f;
+                : WorldTiles.Instance && WorldTiles.Instance.IsMoon ? 54f : 378f;
             bool scroll = contentHeight > view.height;
             float contentWidth = width - (scroll ? 12f : 0f);
             var skin = GUI.skin;
@@ -1214,6 +1216,7 @@ namespace LiftoffPassthru
             var env = EnvironmentController.Instance;
             if (!env) return;
 
+            float greeneryY = y + 307f;
             UiControls.InsetCard(new Rect(x, y, width, 185f));
             x += 10f;
             y += 8f;
@@ -1244,6 +1247,18 @@ namespace LiftoffPassthru
             y += 36f;
             if (UiControls.ToggleRow(new Rect(x, y, width, 33f), "Night Headlight", null, env.IsHeadlightActive, "pause.toggle.headlight") != env.IsHeadlightActive)
                 env.ToggleHeadlight();
+
+            var greenery = RegionGreenery.Instance;
+            UiControls.InsetCard(new Rect(x - 10f, greeneryY, width + 20f, 65f));
+            GUI.Label(new Rect(x, greeneryY + 4f, 90f, 19f), "Greenery", HomeSkin.Heading);
+            GUI.Label(new Rect(x + 90f, greeneryY + 4f, width - 90f, 19f),
+                greenery ? greenery.Status : "Greenery unavailable", HomeSkin.Count);
+            var current = greenery ? greenery.Mode : GreeneryMode.Original;
+            var segments = new Rect(x, greeneryY + 25f, width, 32f);
+            UiTourRunner.RecordControl("pause.env.greenery", segments);
+            int mode = UiControls.Segmented(segments, GreeneryLabels, (int)current, "pause.env.greenery",
+                null, out _, greenery && greenery.Ready ? GreeneryLabels.Length : 1);
+            if (greenery && mode != (int)current) greenery.SetMode((GreeneryMode)mode);
         }
 
         private static void DrawHotkeys(Rect hud)

@@ -68,7 +68,7 @@ namespace LiftoffPassthru
         internal static int Segmented(Rect rect, string[] options, int selected, string idPrefix = null) =>
             Segmented(rect, options, selected, idPrefix, null, out _);
 
-        internal static int Segmented(Rect rect, string[] options, int selected, string idPrefix, string[] ids, out bool clicked)
+        internal static int Segmented(Rect rect, string[] options, int selected, string idPrefix, string[] ids, out bool clicked, int enabledCount = int.MaxValue)
         {
             clicked = false;
             if (options == null || options.Length == 0) return selected;
@@ -90,6 +90,8 @@ namespace LiftoffPassthru
                 Content.text = options[i];
                 GUIStyle style = small ? (i == selected ? SegmentSmallSelected : SegmentSmall)
                     : (i == selected ? SegmentSelected : SegmentStyle);
+                bool enabled = GUI.enabled;
+                GUI.enabled = enabled && i < enabledCount;
                 if (ids != null) UiTourRunner.RecordControl(ids[i], item);
                 else if (idPrefix != null) UiTourRunner.RecordSegment(idPrefix, i, item);
                 if (GUI.Button(item, Content, style))
@@ -97,6 +99,7 @@ namespace LiftoffPassthru
                     clicked = true;
                     selected = i;
                 }
+                GUI.enabled = enabled;
                 if (i > 0 && Event.current.type == EventType.Repaint)
                 {
                     Color oldColor = GUI.color;

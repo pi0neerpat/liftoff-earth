@@ -1739,7 +1739,7 @@ class SourceChecks(unittest.TestCase):
             self.assertIn(token, bridge)
         self.assertIn("Version = 2;", (liftoff.parent / "Shared/Wire.cs").read_text())
 
-    custom_shaders = ("CesiumMatteTerrain", "FpvSky", "PortalWindow", "AtmosphereRim")
+    custom_shaders = ("CesiumMatteTerrain", "FpvSky", "PortalWindow", "AtmosphereRim", "GreeneryPlant", "GreeneryPatch")
 
     def test_builtin_packages_and_quality_settings(self):
         project = self.assets.parent

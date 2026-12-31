@@ -44,6 +44,7 @@ namespace LiftoffPassthru
             if (FlightCamera.ViewerDiagnostics) host.AddComponent<ViewerRuntimeDiagnostics>();
             if (!Object.FindObjectOfType<EnvironmentController>()) host.AddComponent<EnvironmentController>();
             host.AddComponent<WorldTiles>();
+            host.AddComponent<RegionGreenery>();
             // Google tiles stream in over the network: Liftoff must wait for ground before launch (contract, ground gate).
             Link.Instance.GroundGate = true;
             host.AddComponent<WorldStream>();

@@ -1,0 +1,1012 @@
+#!/usr/bin/env python3
+"""Build a Liftoff Earth greenery pack from public terrain, canopy and OSM data."""
+import argparse
+import functools
+import json
+import math
+import struct
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+import zlib
+from array import array
+from pathlib import Path
+
+
+_RADIUS = 6378137.0
+_HALF_WORLD = math.pi * _RADIUS
+
+
+_E2 = 0.0066943799901413165
+_K = 1 / (1 - _E2)
+
+
+@functools.lru_cache(maxsize=16)
+def _origin(lat):
+    phi = math.radians(lat)
+    s, c = math.sin(phi), math.cos(phi)
+    return s, c, _RADIUS / math.sqrt(1 - _E2*s*s)
+
+
+def wgs84_to_enu(lat, lon, center_lat, center_lon):
+    # ECEF coordinates rotated around the polar axis to put the origin at longitude zero.
+    s, c, n = _origin(center_lat)
+    sp, cp, np = _origin(lat)
+    delta = math.radians(lon - center_lon)
+    x = np*cp*math.cos(delta) - n*c
+    z = (np*sp - n*s) / _K
+    return np*cp*math.sin(delta), c*z - s*x
+
+
+def enu_to_wgs84(east, north, center_lat, center_lon):
+    s, c, n = _origin(center_lat)
+    # Intersect the local Up line with the WGS84 ellipsoid. Rationalize the
+    # near quadratic root to avoid cancellation at metre-scale offsets.
+    a = c*c + _K*s*s
+    b = n + north*s*c*(_K-1)
+    d = east*east + north*north*(s*s + _K*c*c)
+    up = -d / (b + math.sqrt(b*b - a*d))
+    x = (n + up)*c - north*s
+    z = (n/_K + up)*s + north*c
+    lat = math.degrees(math.atan2(_K*z, math.hypot(x, east)))
+    lon = center_lon + math.degrees(math.atan2(east, x))
+    return lat, math.remainder(lon, 360)
+
+
+def lonlat_to_mercator(lon, lat):
+    return _RADIUS * math.radians(lon), _RADIUS * math.asinh(math.tan(math.radians(lat)))
+
+
+def mercator_to_lonlat(x, y):
+    return math.degrees(x / _RADIUS), math.degrees(math.atan(math.sinh(y / _RADIUS)))
+
+
+def _tile_xy(lat, lon, z):
+    x, y = lonlat_to_mercator(lon, lat)
+    n = 1 << z
+    return tuple(max(0, min(n - 1, int((1 + t / _HALF_WORLD) * n / 2))) for t in (x, -y))
+
+
+def _quadkey(x, y, z):
+    return ''.join(str(((x >> i) & 1) + 2 * ((y >> i) & 1)) for i in reversed(range(z)))
+
+
+def latlon_to_quadkey(lat, lon, z=9):
+    return _quadkey(*_tile_xy(lat, lon, z), z)
+
+
+def bbox_quadkeys(west, south, east, north, z=9):
+    if east < west:
+        return bbox_quadkeys(west, south, 180, north, z) + bbox_quadkeys(-180, south, east, north, z)
+    left, top = _tile_xy(north, west, z)
+    right, bottom = _tile_xy(south, east, z)
+    return [_quadkey(x, y, z) for y in range(top, bottom + 1) for x in range(left, right + 1)]
+
+
+def http_range(url, start, length):
+    end = start + length - 1
+    request = urllib.request.Request(url, headers={'Range': f'bytes={start}-{end}'})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        if response.status != 206 or not response.headers.get('Content-Range', '').startswith(
+                f'bytes {start}-{end}/'):
+            raise ValueError(f'Invalid HTTP Range response for {url}')
+        data = response.read(length + 1)
+        if len(data) != length:
+            raise ValueError('Truncated TIFF range')
+        return data
+
+
+class _Tiff:
+    """Single-band little-endian TIFF. Read array tags lazily for remote BigTIFFs."""
+
+    def __init__(self, read):
+        self.read = read
+        endian, magic, offset = struct.unpack('<2sHI', read(0, 8))
+        if endian != b'II' or magic not in (42, 43):
+            raise ValueError('Expected little-endian TIFF or BigTIFF')
+        if magic == 43:
+            if offset != 8:
+                raise ValueError('Invalid BigTIFF offset size')
+            offset, = struct.unpack('<Q', read(8, 8))
+            count_type, entry, self.pointer = '<Q', '<HHQ8s', '<Q'
+        else:
+            count_type, entry, self.pointer = '<H', '<HHI4s', '<I'
+        size = struct.calcsize(count_type)
+        count, = struct.unpack(count_type, read(offset, size))
+        if not 0 < count <= 4096:
+            raise ValueError('Invalid TIFF directory size')
+        raw = read(offset + size, count * struct.calcsize(entry))
+        self.tags = {key: (kind, n, value) for key, kind, n, value in struct.iter_unpack(entry, raw)}
+        self.width = self.scalar(256)
+        self.height = self.scalar(257)
+        self.bits = self.scalar(258)
+        self.compression = self.scalar(259, 1)
+        self.predictor = self.scalar(317, 1)
+        if (min(self.width, self.height) <= 0 or self.scalar(277, 1) != 1 or
+                (self.bits, self.scalar(339, 1)) not in ((8, 1), (32, 3)) or
+                self.compression not in (1, 8, 32946) or self.predictor not in (1, 2, 3)):
+            raise ValueError('Unsupported TIFF dimensions, sample format, compression or predictor')
+
+    def values(self, tag, start=0, count=None):
+        kind, total, value = self.tags[tag]
+        code = {1: 'B', 2: 's', 3: 'H', 4: 'I', 12: 'd', 16: 'Q'}[kind]
+        size = struct.calcsize('<' + code)
+        if count is None:
+            count = total - start
+        if start < 0 or count < 0 or start + count > total or count * size > 4 << 20:
+            raise ValueError(f'Invalid TIFF tag slice {tag}')
+        if total * size <= len(value):
+            value = value[start * size:(start + count) * size]
+        else:
+            address, = struct.unpack(self.pointer, value)
+            value = self.read(address + start * size, count * size)
+        return struct.unpack(f'<{count}{code}', value)
+
+    def scalar(self, tag, default=None):
+        if tag not in self.tags and default is not None:
+            return default
+        return self.values(tag, 0, 1)[0]
+
+    def georeference(self):
+        dx, dy = self.values(33550, 0, 2)
+        i, j, _, x, y, _ = self.values(33922, 0, 6)
+        if not (dx > 0 and dy > 0):
+            raise ValueError('Invalid GeoTIFF pixel scale')
+        point = False
+        if 42112 in self.tags:
+            xml, = self.values(42112)
+            if xml.strip(b'\x00 '):
+                root = ET.fromstring(xml.rstrip(b'\x00'))
+                point = root.findtext(".//Item[@name='AREA_OR_POINT']") == 'Point'
+        if 34735 in self.tags:
+            keys = self.values(34735)
+            for k in range(4, len(keys)-3, 4):
+                if keys[k:k+3] == (1025, 0, 1):  # GTRasterTypeGeoKey
+                    point = keys[k+3] == 2
+        shift = .5 if point else 0
+        return x - (i+shift)*dx, y + (j+shift)*dy, dx, dy
+
+    def block(self, data, width, height):
+        expected = width * height * (self.bits // 8)
+        if self.compression != 1:
+            inflater = zlib.decompressobj()
+            data = inflater.decompress(data, expected + 1)
+            if not inflater.eof:
+                raise ValueError('Invalid TIFF Deflate stream')
+        if len(data) != expected:
+            raise ValueError('Incorrect TIFF block length')
+        if self.predictor == 2 and self.bits == 32:
+            words = list(struct.unpack(f'<{width * height}I', data))
+            for i in range(len(words)):
+                if i % width:
+                    words[i] = (words[i] + words[i-1]) & 0xffffffff
+            data = struct.pack(f'<{len(words)}I', *words)
+        elif self.predictor != 1:
+            stride = expected // height
+            data = bytearray(data)
+            for start in range(0, expected, stride):
+                for i in range(start + 1, start + stride):
+                    data[i] = (data[i] + data[i-1]) & 255
+                if self.predictor == 3 and self.bits == 32:
+                    # Floating-point predictor stores byte planes most significant first.
+                    row = data[start:start + stride]
+                    for plane in range(4):
+                        data[start+3-plane:start+stride:4] = row[plane*width:(plane+1)*width]
+        if self.bits == 8:
+            return data
+        return struct.unpack(f'<{width * height}f', data)
+
+
+def decode_tiff_bytes(data):
+    """Return (width, height, flat north-first samples) for an in-memory TIFF."""
+    tif = _Tiff(lambda start, length: data[start:start+length])
+    w, h = tif.width, tif.height
+    if 324 in tif.tags:
+        bw, bh, offsets, counts = tif.scalar(322), tif.scalar(323), 324, 325
+    else:
+        bw, bh, offsets, counts = w, min(h, tif.scalar(278, h)), 273, 279
+    if min(bw, bh) <= 0 or max(w*h, bw*bh) > 16_777_216:
+        raise ValueError('Invalid or oversized in-memory TIFF')
+    blocks = math.ceil(w/bw) * math.ceil(h/bh)
+    locations = zip(tif.values(offsets, 0, blocks), tif.values(counts, 0, blocks))
+    samples = [0] * (w*h)
+    for y in range(0, h, bh):
+        rows = min(bh, h-y)
+        for x in range(0, w, bw):
+            offset, size = next(locations)
+            pixels = tif.block(data[offset:offset+size], bw, rows if offsets == 273 else bh)
+            cols = min(bw, w-x)
+            for row in range(rows):
+                start = (y + row)*w + x
+                samples[start:start+cols] = pixels[row*bw:row*bw+cols]
+    return w, h, samples
+
+
+def read_chm_window(url, bounds):
+    """Crop a canopy tile to Mercator bounds plus a one-pixel interpolation halo."""
+    tif = _Tiff(lambda start, length: http_range(url, start, length))
+    if tif.bits != 8 or tif.scalar(278) != 1 or tif.width > 65536 or tif.height > 65536:
+        raise ValueError('Expected a byte canopy raster with one strip per row')
+    west, north, dx, dy = tif.georeference()
+    left, bottom, right, top = bounds
+    x0 = max(0, math.floor((left-west)/dx) - 1)
+    y0 = max(0, math.floor((north-top)/dy) - 1)
+    x1 = min(tif.width, math.ceil((right-west)/dx) + 1)
+    y1 = min(tif.height, math.ceil((north-bottom)/dy) + 1)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    offsets = tif.values(273, y0, y1-y0)
+    sizes = tif.values(279, y0, y1-y0)
+    samples = bytearray()
+    row = 0
+    while row < len(offsets):
+        start = offsets[row]
+        end = start + sizes[row]
+        if not 0 < sizes[row] <= 4 << 20:
+            raise ValueError('Invalid canopy strip length')
+        stop = row + 1
+        while stop < len(offsets) and 0 <= offsets[stop] - end <= 65536:
+            next_end = offsets[stop] + sizes[stop]
+            if next_end - start > 4 << 20:
+                break
+            end = next_end
+            stop += 1
+        chunk = tif.read(start, end-start)
+        for k in range(row, stop):
+            a = offsets[k] - start
+            pixels = tif.block(chunk[a:a+sizes[k]], tif.width, 1)
+            samples.extend(pixels[x0:x1])
+        row = stop
+    samples = samples.replace(b'\xff', b'\x00')
+    return x1-x0, y1-y0, samples, west + x0*dx, north - y0*dy, dx, dy
+
+
+def _project_grid(lat, lon, size, res):
+    """Project each ENU grid vertex, keeping a continuous X across the dateline."""
+    offsets = [i * size / (res - 1) - size/2 for i in range(res)]
+    xs, ys = array('d'), array('d')
+    for north in offsets:
+        for east in offsets:
+            phi, lam = enu_to_wgs84(east, north, lat, lon)
+            x, y = lonlat_to_mercator(lon + math.remainder(lam - lon, 360), phi)
+            xs.append(x)
+            ys.append(y)
+    return xs, ys, (min(xs), min(ys), max(xs), max(ys))
+
+
+def _resample(window, xs, ys, output, clamp=False, shift=0):
+    """Bilinear centre samples. Adjacent CHM tiles add their weights at seams."""
+    w, h, data, west, north, dx, dy = window
+    west -= shift
+    for k, (x, y) in enumerate(zip(xs, ys)):
+        u = (x-west)/dx - .5
+        v = (north-y)/dy - .5
+        if clamp:
+            u = max(0, min(w-1, u))
+            v = max(0, min(h-1, v))
+        elif not (-1 < u < w and -1 < v < h):
+            continue
+        i, j = math.floor(u), math.floor(v)
+        fx, fy = u-i, v-j
+        for row, weight in ((j, 1-fy), (j+1, fy)):
+            if 0 <= row < h:
+                p = row*w + i
+                left = data[p] if i >= 0 else 0
+                right = data[p+1] if i+1 < w else 0
+                output[k] += weight * (left*(1-fx) + right*fx)
+
+
+def _fill_dem(samples, w, h):
+    """Replace voids by the nearest valid original pixel in Euclidean distance."""
+    bad = [i for i, v in enumerate(samples) if not math.isfinite(v) or v == -9999]
+    if not bad:
+        return
+    if len(bad) == len(samples):
+        raise ValueError('USGS returned no valid elevations')
+    # First find the nearest valid column in each row, then compare rows by distance.
+    nearest = []
+    for y in range(h):
+        valid = [x for x in range(w) if math.isfinite(samples[y*w+x]) and samples[y*w+x] != -9999]
+        if not valid:
+            nearest.append(None)
+            continue
+        k = 0
+        row = []
+        for x in range(w):
+            if k+1 < len(valid) and valid[k+1]-x < x-valid[k]:
+                k += 1
+            row.append(valid[k])
+        nearest.append(row)
+    for index in bad:
+        y, x = divmod(index, w)
+        best = math.inf
+        for delta in range(h):
+            if delta*delta >= best:
+                break
+            for r in (y-delta, y+delta):
+                if 0 <= r < h and nearest[r] is not None:
+                    c = nearest[r][x]
+                    dist = delta*delta + (c-x)**2
+                    if dist < best:
+                        best = dist
+                        samples[index] = samples[r*w+c]
+
+
+def fetch_dem(center_lat, center_lon, size_m, dem_res):
+    xs, ys, (west, south, east, north) = _project_grid(center_lat, center_lon, size_m, dem_res)
+    # Extend by half a pixel so outer pixel centres land on the grid bounds.
+    dx, dy = (east-west)/(dem_res-1), (north-south)/(dem_res-1)
+    bounds = west-dx/2, south-dy/2, east+dx/2, north+dy/2
+    query = urllib.parse.urlencode(dict(
+        bbox=','.join(map(str, bounds)), bboxSR=3857, imageSR=3857,
+        size=f'{dem_res},{dem_res}', format='tiff', pixelType='F32',
+        noData=-9999, interpolation='RSP_BilinearInterpolation', f='image'))
+    url = 'https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage?'
+    with urllib.request.urlopen(url + query, timeout=120) as response:
+        raw = response.read()
+    w, h, data = decode_tiff_bytes(raw)
+    tif = _Tiff(lambda start, length: raw[start:start+length])
+    _fill_dem(data, w, h)
+    output = [0.] * dem_res**2
+    if 33550 in tif.tags and 33922 in tif.tags:
+        geo = tif.georeference()
+    else:
+        geo = bounds[0], bounds[3], (bounds[2]-bounds[0])/w, (bounds[3]-bounds[1])/h
+    window = (w, h, data, *geo)
+    _resample(window, xs, ys, output, clamp=True)
+    return output
+
+
+def fetch_chm(center_lat, center_lon, size_m, mask_res):
+    xs, ys, (west, south, east, north) = _project_grid(center_lat, center_lon, size_m, mask_res)
+    margin = 2.0
+    sw = mercator_to_lonlat(west-margin, south-margin)
+    ne = mercator_to_lonlat(east+margin, north+margin)
+    output = [0.] * mask_res**2
+    for key in bbox_quadkeys(math.remainder(sw[0], 360), sw[1], math.remainder(ne[0], 360), ne[1]):
+        # Move this tile's query into its own world copy at the antimeridian.
+        shift = 0
+        if sw[0] < -180 and key[0] in '13':
+            shift = 2 * _HALF_WORLD
+        elif ne[0] > 180 and key[0] in '02':
+            shift = -2 * _HALF_WORLD
+        url = ('https://dataforgood-fb-data.s3.amazonaws.com/forests/v1/'
+               f'alsgedi_global_v6_float/chm/{key}.tif')
+        try:
+            window = read_chm_window(url, (west+shift, south, east+shift, north))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                exc.close()
+                continue
+            raise
+        if window:
+            _resample(window, xs, ys, output, shift=shift)
+    return output
+
+
+def fetch_osm(center_lat, center_lon, size_m):
+    half = size_m / 2 + 25
+    south, west = enu_to_wgs84(-half, -half, center_lat, center_lon)
+    north, east = enu_to_wgs84(half, half, center_lat, center_lon)
+    bbox = f"({south},{west},{north},{east})"
+    filters = ['["building"]', '["building:part"]', '["highway"]', '["railway"]',
+               '["bridge"]', '["man_made"="bridge"]', '["layer"]',
+               '["waterway"]', '["aeroway"]', '["natural"~"^(water|grassland)$"]',
+               '["landuse"~"^(reservoir|grass|meadow)$"]', '["leisure"~"^(pitch|park|garden)$"]']
+    statements = "".join(f"{kind}{f}{bbox};" for kind in ("way", "relation") for f in filters)
+    query = f"[out:json][timeout:90];({statements});out geom;"
+    body = urllib.parse.urlencode({"data": query}).encode()
+    for host in ("overpass-api.de", "overpass.kumi.systems"):
+        request = urllib.request.Request(f"https://{host}/api/interpreter", body,
+                                         {"User-Agent": "LiftoffEarth-Greenery/1.0"})
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(request, timeout=110) as response:
+                    result = json.load(response)
+                if result.get("remark") or not isinstance(result.get("elements"), list):
+                    raise ValueError(result.get("remark", "missing Overpass elements"))
+                return result["elements"]
+            except urllib.error.HTTPError as error:
+                if error.code != 429 and error.code < 500:
+                    raise
+                failure = error
+            except (OSError, ValueError) as error:
+                failure = error
+                break
+            if attempt < 2:
+                time.sleep(2 ** attempt)
+    raise RuntimeError(f"Overpass failed on both servers: {failure}") from failure
+
+
+def stitch_rings(ways):
+    pending = [list(w) for w in ways if len(w) >= 2]
+    rings = []
+    while pending:
+        ring = pending.pop()
+        while ring[0] != ring[-1]:
+            for i, part in enumerate(pending):
+                if ring[-1] == part[0]:
+                    ring.extend(part[1:])
+                elif ring[-1] == part[-1]:
+                    ring.extend(part[-2::-1])
+                else:
+                    continue
+                pending.pop(i)
+                break
+            else:
+                break
+        if len(ring) >= 4 and ring[0] == ring[-1]:
+            rings.append(ring)
+    return rings
+
+
+def _fill_rings(target, rings, size_m, res):
+    scale = (res - 1) / size_m
+    rows = {}
+    for ring in rings:
+        points = [((x + size_m / 2) * scale, (y + size_m / 2) * scale) for x, y in ring]
+        for (x, y), (u, v) in zip(points, points[1:] + points[:1]):
+            if y > v:
+                x, y, u, v = u, v, x, y
+            for row in range(max(0, math.ceil(y)), min(res, math.ceil(v))):
+                rows.setdefault(row, []).append(x + (row - y) * (u - x) / (v - y))
+    for row, xs in rows.items():
+        xs.sort()
+        for left, right in zip(xs[::2], xs[1::2]):
+            a, b = max(0, math.ceil(left)), min(res, math.ceil(right))
+            if a < b:
+                target[row * res + a:row * res + b] = b"\1" * (b - a)
+
+
+def rasterize_polygon_evenodd(rings, size_m, res):
+    mask = bytearray(res * res)
+    _fill_rings(mask, rings, size_m, res)
+    return mask
+
+
+def _stroke(target, path, radius, size_m, res):
+    # Scan only the part of a long diagonal segment near the current row.
+    scale = (res - 1) / size_m
+    r = radius * scale
+    points = [((x + size_m / 2) * scale, (y + size_m / 2) * scale) for x, y in path]
+    for (x, y), (u, v) in zip(points, points[1:]):
+        if y > v:
+            x, y, u, v = u, v, x, y
+        dx, dy = u - x, v - y
+        length2 = dx * dx + dy * dy
+        for row in range(max(0, math.ceil(y - r)), min(res, math.floor(v + r) + 1)):
+            lo = x + dx * max(0, (row - r - y) / dy) if dy else x
+            hi = x + dx * min(1, (row + r - y) / dy) if dy else u
+            for col in range(max(0, math.ceil(min(lo, hi) - r)), min(res, math.floor(max(lo, hi) + r) + 1)):
+                t = min(1, max(0, ((col - x) * dx + (row - y) * dy) / length2)) if length2 else 0
+                if (col - x - dx * t) ** 2 + (row - y - dy * t) ** 2 <= r * r:
+                    target[row * res + col] = 1
+
+
+def _number(value):
+    try:
+        n = float(value)
+        return n if math.isfinite(n) else 0
+    except (ValueError, TypeError):
+        return 0
+
+
+def rasterize_osm_features(elements, center_lat, center_lon, size_m, res):
+    excluded, _, water, soft = _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res)
+    return excluded, water, soft
+
+
+def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res):
+    excluded, clip_excluded, water, soft = (bytearray(res * res) for _ in range(4))
+    # Legacy multipolygons sometimes repeat their area tags on a closed outer way.
+    member_tags = {}
+    for element in sorted(elements, key=lambda item: item.get("type") != "relation"):
+        tags = element.get("tags", {})
+        layer = _number(tags.get("layer"))
+        if layer < 0 and tags.get("tunnel") == "yes":
+            continue
+        relation = element.get("type") == "relation"
+        parts = element.get("members", []) if relation else [element]
+        groups = {"outer": [], "inner": []}
+        for part in parts:
+            if part.get("type") != "way":
+                continue
+            points = []
+            for p in part.get("geometry", []) + [None]:
+                if p:
+                    points.append(wgs84_to_enu(p["lat"], p["lon"], center_lat, center_lon))
+                else:
+                    if len(points) >= 2:
+                        groups["inner" if part.get("role") == "inner" else "outer"].append(points)
+                    points = []
+        paths = groups["outer"] + groups["inner"]
+        rings = stitch_rings(groups["outer"])
+        if rings:
+            rings += stitch_rings(groups["inner"])
+        if relation and rings:
+            for part in parts:
+                if part.get("ref") is not None and part.get("role") in ("", "outer", None):
+                    member_tags.setdefault(part["ref"], set()).update(tags.items())
+        elif element.get("id") in member_tags:
+            duplicates = member_tags[element["id"]]
+            # Replaying a relation's bridge or layer alone would fill its inner rings.
+            if not any(k in ("building", "building:part", "highway", "railway", "aeroway", "waterway",
+                             "natural", "leisure", "landuse", "bridge", "man_made", "layer")
+                       for k, v in tags.items() - duplicates):
+                continue
+            tags = {k: v for k, v in tags.items() if (k, v) not in duplicates
+                    or k in ("width", "layer", "bridge", "man_made", "area")}
+        is_soft = (tags.get("leisure") in ("park", "garden") or tags.get("landuse") in ("grass", "meadow")
+                   or tags.get("natural") == "grassland")
+        if is_soft:
+            _fill_rings(soft, rings, size_m, res)
+        is_water = (tags.get("natural") == "water" or tags.get("landuse") == "reservoir"
+                    or "waterway" in tags)
+        building = (tags.get("building") not in (None, "no") or tags.get("building:part") not in (None, "no"))
+        pitch = tags.get("leisure") == "pitch"
+        air = "aeroway" in tags
+        road = tags.get("highway")
+        rail = "railway" in tags
+        width = 0
+        if road:
+            numeric = _number(tags.get("width"))
+            if numeric > 0:
+                width = numeric / 2 + .5
+            elif road in ("motorway", "trunk"):
+                width = 7
+            elif road in ("primary", "secondary"):
+                width = 5.5
+            elif road in ("footway", "path", "cycleway", "track", "steps", "pedestrian", "bridleway"):
+                width = 2
+            else:
+                width = 3.5
+        if rail:
+            width = max(width, 3.5)
+        bridge = tags.get("bridge") not in (None, "no") or tags.get("man_made") == "bridge"
+        # Buildings keep their own footprint and a layer alone does not turn parkland into a deck.
+        elevated = layer > 0 and (road or rail or not (building or is_soft))
+        if bridge or elevated:
+            width = max(width, 5)
+        area = tags.get("area")
+        if building or pitch:
+            width = max(width, 1)
+        if building and not rings:
+            width = max(width, _number(tags.get("width")) / 2 + 1)
+        water_area = area != "no" and (area == "yes" or tags.get("natural") == "water"
+                     or tags.get("landuse") == "reservoir" or tags.get("waterway") in ("riverbank", "dock", "boatyard"))
+        air_area = air and rings and area != "no" and (area == "yes" or tags.get("aeroway") not in ("runway", "taxiway"))
+        if air:
+            width = max(width, 5 if air_area else 6)
+        if is_water:
+            width = max(width, 2.5)
+            if water_area:
+                _fill_rings(water, rings, size_m, res)
+            for path in paths:
+                _stroke(water, path, 2.5, size_m, res)
+        protected_road = road and road not in ("footway", "path", "track", "steps")
+        protected = building or pitch or air or rail or protected_road or bridge or elevated
+        target = clip_excluded if protected else excluded
+        road_area = road and (area == "yes" or (area != "no" and road == "pedestrian"))
+        if building or pitch or bridge or elevated or (is_water and water_area) or air_area or road_area:
+            _fill_rings(target, rings, size_m, res)
+        if width:
+            for path in paths:
+                _stroke(target, path, width, size_m, res)
+    # Union after drawing so overlapping water or trails can never erase protection.
+    for i, protected in enumerate(clip_excluded):
+        if protected:
+            excluded[i] = 1
+    return excluded, clip_excluded, water, soft
+
+
+def _smooth_heights(values, n):
+    for _ in range(2):
+        rows = [(values[i - (i % n != 0)] + values[i] + values[i + (i % n != n - 1)]) / 3
+                for i in range(n * n)]
+        values = [(rows[i - n if i >= n else i] + rows[i] + rows[i + n if i < n * (n - 1) else i]) / 3
+                  for i in range(n * n)]
+    return values
+
+
+def _disk(x, y, r, n):
+    for row in range(max(0, math.ceil(y - r)), min(n, math.floor(y + r) + 1)):
+        half = math.sqrt(max(0, r * r - (row - y) ** 2))
+        for col in range(max(0, math.ceil(x - half)), min(n, math.floor(x + half) + 1)):
+            yield row * n + col, math.hypot(col - x, row - y)
+
+
+def extract_crowns(chm, exclusions, size_m, res, soft=None):
+    n = res
+    step = size_m / (n - 1)
+    heights = _smooth_heights([0 if blocked else h for h, blocked in zip(chm, exclusions)], n)
+    peaks = []
+    plateau = {}
+    stride = max(1, round(8 / step))
+    for i, h in enumerate(heights):
+        if exclusions[i] or i < n or i >= n * (n - 1) or i % n in (0, n - 1):
+            continue
+        if h >= 1.5 and chm[i] >= 1.5:
+            around = (heights[i-1], heights[i+1], heights[i-n], heights[i+n],
+                      heights[i-n-1], heights[i-n+1], heights[i+n-1], heights[i+n+1])
+            if h < max(around):
+                continue
+            if h == min(around):
+                # One deterministic sample per 8 m cell on flat canopy.
+                cell = (i % n // stride, i // n // stride)
+                candidate = (zlib.crc32(str(i).encode()), i)
+                if cell not in plateau or candidate < plateau[cell]:
+                    plateau[cell] = candidate
+                continue
+            if (chm[i] >= 5) == (h >= 5):
+                peaks.append((h, i))
+        elif soft and soft[i] and chm[i] < 1.5 and max(chm[i-1], chm[i+1], chm[i-n], chm[i+n]) >= 5:
+            if zlib.crc32(str(i).encode()) % 23 == 0:
+                peaks.append((1.5, i))
+    peaks.extend((heights[i], i) for _, i in plateau.values() if (heights[i] >= 5) == (chm[i] >= 5))
+    peaks.sort(key=lambda pair: (-pair[0], pair[1]))
+    trees, shrubs = [], []
+    buckets = {}
+    covered = bytearray(n*n)
+    shrub_covered = bytearray(n*n)
+
+    def place(h, i, tree, fill):
+        y, x = divmod(i, n)
+        east, north = x * step, y * step
+        bx, by = math.floor(east / 16), math.floor(north / 16)
+        mask = covered if tree else shrub_covered
+        if tree:
+            radius = (max(3, min(9.5, 2.4 + .20*h)) if fill else
+                      max(3, min(11, 2.6 + .22*h)))
+            minimum, factor = 3.5, .55 if fill else .62
+        else:
+            h = min(h, 5 - 2**-21)  # Largest float32 below the tree threshold in GRPK.
+            radius = min(4, max(1.3, .8 + .6*h))
+            minimum, factor = 2.6, .72
+
+        clearance = radius
+        canopy = overlap = 0
+        for j, dist in _disk(x, y, radius / step, n):
+            if exclusions[j]:
+                clearance = min(clearance, dist * step)
+            elif chm[j] >= .5*h:
+                canopy += 1
+                overlap += mask[j]
+        # An uncovered center can still duplicate much of a neighboring crown.
+        if overlap > .10 * canopy:
+            return
+        if tree:
+            if clearance < 1:
+                return
+            footprint = math.sqrt(canopy / math.pi) * step
+            # Allow branches to overhang a path while keeping the trunk clear.
+            clearance_cap = max(2.6, clearance)
+            radius = max(2.8, min((radius + clearance_cap) / 2, footprint))
+
+        for u in range(bx-1, bx+2):
+            for v in range(by-1, by+2):
+                for a, b, r, is_tree in buckets.get((u, v), ()):
+                    spacing = max(minimum, factor * (radius+r)) if tree == is_tree else 2
+                    if math.hypot(east-a, north-b) < spacing:
+                        return
+
+        assert not exclusions[i]
+        seed = zlib.crc32(f"{x},{y},{round(h*10)},{int(tree)}".encode())
+        (trees if tree else shrubs).append((x / (n - 1), y / (n - 1), h, radius, seed))
+        buckets.setdefault((bx, by), []).append((east, north, radius, tree))
+        for j, _ in _disk(x, y, (.90 if tree else .95) * radius / step, n):
+            mask[j] = 1
+
+    # Finish the tree pass first so all shrubs respect trunk clearance.
+    for tree, records, mask, stride, limit in ((True, trees, covered, 3, 12000),
+                                                (False, shrubs, shrub_covered, 4, 6000)):
+        for h, i in peaks:
+            if len(records) >= limit:
+                break
+            if (h >= 5) == tree and not mask[i]:
+                place(h, i, tree, False)
+        if len(records) >= limit:
+            continue
+        candidates = [i for y in range(0, n, stride) for i in range(y*n, y*n+n, stride)
+                      if not exclusions[i] and not mask[i] and chm[i] >= 1.5 and (chm[i] >= 5) == tree]
+        # Stable sort preserves ascending pixel index for equal heights.
+        candidates.sort(key=chm.__getitem__, reverse=True)
+        for i in candidates:
+            if len(records) >= limit:
+                break
+            if not mask[i]:
+                place(chm[i], i, tree, True)
+    return trees, shrubs
+
+
+def select_datum_anchors(chm, dem, exclusions, size_m, mask_res, dem_res):
+    # Use DEM vertices so each stored elevation is an actual terrain sample.
+    n = dem_res
+    step = size_m / (n - 1)
+    grid = 9
+    cells = {}
+    for y in range(1, n - 1):
+        for x in range(1, n - 1):
+            mx, my = x * (mask_res - 1) / (n - 1), y * (mask_res - 1) / (n - 1)
+            neighbors = (row*mask_res + col for row in (int(my), math.ceil(my))
+                         for col in (int(mx), math.ceil(mx)))
+            if any(exclusions[j] or chm[j] > .2 for j in neighbors):
+                continue
+            i = y * n + x
+            slope = math.hypot(dem[i + 1] - dem[i - 1], dem[i + n] - dem[i - n]) / (2 * step)
+            if slope >= .08:
+                continue
+            u, v = grid * x / (n - 1), grid * y / (n - 1)
+            cell = (int(u), int(v))
+            score = (u % 1 - .5) ** 2 + (v % 1 - .5) ** 2 + slope
+            point = (x / (n - 1), y / (n - 1), dem[i])
+            cells.setdefault(cell, []).append((score, point))
+    for options in cells.values():
+        options.sort(reverse=True)
+    anchors = []
+    while cells and len(anchors) < 80:
+        for cell in list(cells):
+            options = cells[cell]
+            anchors.append(options.pop()[1])
+            if not options:
+                del cells[cell]
+            if len(anchors) == 80:
+                break
+    return anchors
+
+
+def build_greenery_data(chm, dem, osm_features, center_lat, center_lon, size_m, mask_res, dem_res):
+    n = mask_res
+    if len(chm) != n*n or len(dem) != dem_res*dem_res:
+        raise ValueError("CHM or DEM dimensions do not match resolution")
+    excluded, clip_excluded, water, soft = _rasterize_osm_layers(osm_features, center_lat, center_lon, size_m, n)
+    trees, shrubs = extract_crowns(chm, excluded, size_m, n, soft)
+    anchors = select_datum_anchors(chm, dem, excluded, size_m, n, dem_res)
+    step = size_m / (n - 1)
+    mask = bytearray(b"\0\0\0\xff" * (n*n))
+    canopy = bytes(255 if h >= 2 else 0 for h in chm)
+    # Dilate each row with byte-wide shifts, then OR its span into adjacent rows.
+    reach = min(n - 1, math.ceil(3.5 / step))
+    rows = [int.from_bytes(canopy[i:i+n], "little") for i in range(0, len(canopy), n)]
+    spans = [0] * n
+    limit = (1 << (8*n)) - 1
+    for dy in range(reach + 1):
+        half = math.isqrt(reach*reach - dy*dy)
+        for y, row in enumerate(rows):
+            span = row
+            for dx in range(1, half+1):
+                span |= (row << (8*dx)) | (row >> (8*dx))
+            if y >= dy:
+                spans[y-dy] |= span
+            if y + dy < n:
+                spans[y+dy] |= span
+    red = b"".join((row & limit).to_bytes(n, "little") for row in spans)
+    for i, h in enumerate(chm):
+        if not clip_excluded[i]:
+            mask[4*i] = red[i]
+        if excluded[i]:
+            mask[4*i+1] = 128
+        else:
+            if 1.5 <= h < 5:
+                mask[4*i+1] = 255
+            if soft[i] and h < 2:
+                mask[4*i+2] = 255
+    for u, v, _, radius, _ in trees:
+        x = round(u * (n - 1))
+        y = round(v * (n - 1))
+        r = max(2, min(6, .55 * radius)) / step
+        for i, distance in _disk(x, y, r, n):
+            mask[4*i+3] = min(mask[4*i+3], round(140 + 115 * distance / r))
+    tree_area = sum(h >= 5 and not blocked for h, blocked in zip(chm, excluded)) * step**2
+    stats = dict(trees=len(trees), shrubs=len(shrubs), anchors=len(anchors),
+                 tree_cover_ratio=sum(math.pi*r*r for _, _, _, r, _ in trees) / tree_area if tree_area else 0,
+                 avg_tree_radius_m=sum(r for _, _, _, r, _ in trees) / len(trees) if trees else 0,
+                 excluded_pixels=sum(excluded), clip_excluded_pixels=sum(clip_excluded),
+                 clip_only_pixels=sum(1 for e, c in zip(excluded, clip_excluded) if e and not c),
+                 water_pixels=sum(water), soft_pixels=sum(soft))
+    return dict(mask=bytes(mask), dem=dem, anchors=anchors, trees=trees, shrubs=shrubs,
+                stats=stats, water=water, exclusions=excluded, clip_excluded=clip_excluded, chm=chm,
+                center_lat=center_lat, center_lon=center_lon, size_m=size_m, mask_res=n, dem_res=dem_res)
+
+
+_HEADER = struct.Struct("<4sIddfIIffIIIII")
+_ANCHOR = struct.Struct("<fff")
+_CROWN = struct.Struct("<ffffI")
+
+
+def encode_pack(pack):
+    dem = pack["dem"]
+    low, high = min(dem), max(dem)
+    scale = 65535 / (high - low) if high > low else 0
+    raw = bytearray(pack["mask"])
+    raw += struct.pack(f"<{len(dem)}H", *(round((h - low) * scale) for h in dem))
+    for key, record in (("anchors", _ANCHOR), ("trees", _CROWN), ("shrubs", _CROWN)):
+        for point in pack[key]:
+            raw += record.pack(*point)
+    compressor = zlib.compressobj(level=9, method=zlib.DEFLATED, wbits=-15)
+    payload = compressor.compress(raw) + compressor.flush()
+    return _HEADER.pack(b"GRPK", 1, pack["center_lat"], pack["center_lon"], pack["size_m"],
+                        pack["mask_res"], pack["dem_res"], low, high, len(pack["anchors"]),
+                        len(pack["trees"]), len(pack["shrubs"]), len(raw), len(payload)) + payload
+
+
+def decode_pack(data):
+    if len(data) < _HEADER.size:
+        raise ValueError("truncated GRPK header")
+    (magic, version, lat, lon, size, n, d, low, high, na, nt, ns, raw_len, compressed) = _HEADER.unpack_from(data)
+    if magic != b"GRPK" or version != 1:
+        raise ValueError("unsupported GRPK format")
+    expected = 4*n*n + 2*d*d + _ANCHOR.size*na + _CROWN.size*(nt + ns)
+    if n < 2 or d < 2 or raw_len != expected or compressed != len(data) - _HEADER.size:
+        raise ValueError("inconsistent GRPK sizes")
+    stream = zlib.decompressobj(-15)
+    raw = stream.decompress(data[_HEADER.size:], raw_len + 1)
+    if len(raw) != raw_len or not stream.eof or stream.unused_data:
+        raise ValueError("bad GRPK deflate stream")
+    offset = 4*n*n
+    dem = [low + q * (high - low) / 65535 for q, in struct.iter_unpack("<H", raw[offset:offset+2*d*d])]
+    result = dict(center_lat=lat, center_lon=lon, size_m=size, mask_res=n, dem_res=d,
+                  dem_min_m=low, dem_max_m=high, uncompressed_size=raw_len, compressed_size=compressed,
+                  mask=raw[:offset], dem=dem, stats=dict(trees=nt, shrubs=ns, anchors=na))
+    offset += 2*d*d
+    for key, record, count in (("anchors", _ANCHOR, na), ("trees", _CROWN, nt), ("shrubs", _CROWN, ns)):
+        end = offset + record.size*count
+        result[key] = list(record.iter_unpack(raw[offset:end]))
+        offset = end
+    return result
+
+
+# Seven rows of five bits per glyph, encoded top to bottom.
+_FONT = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:-/+ ",
+    ("0e11111f111111","1e11111e11111e","0f10101010100f","1e11111111111e","1f10101e10101f",
+     "1f10101e101010","0f10101711110f","1111111f111111","0e04040404040e","0702020212120c",
+     "11121418141211","1010101010101f","111b1515111111","11191513111111","0e11111111110e",
+     "1e11111e101010","0e11111115120d","1e11111e141211","0f10100e01011e","1f040404040404",
+     "1111111111110e","11111111110a04","1111111515150a","11110a040a1111","11110a04040404",
+     "1f01020408101f","0e11131519110e","040c040404040e","0e11010204081f","1e01010e01011e",
+     "02060a121f0202","1f10101e01011e","0e10101e11110e","1f010204080808","0e11110e11110e",
+     "0e11110f01010e","00000000000606","00000000060408","00040000040000","0000001f000000",
+     "01010204081010","0004041f040400","00000000000000")))
+
+
+def render_preview_png(pack, compressed_size=None):
+    width = 1024
+    image = bytearray(width * width * 3)
+    n, d, size = pack["mask_res"], pack["dem_res"], pack["size_m"]
+    dem, mask, chm = pack["dem"], pack["mask"], pack["chm"]
+    water, excluded, clip_excluded = pack["water"], pack["exclusions"], pack["clip_excluded"]
+    if compressed_size is None:
+        compressed_size = len(encode_pack(pack)) - _HEADER.size
+    colors = [b"\x2c\x89\xd3", b"\xde\x66\x5b", b"\x9c\xbf\x83", b"\x2d\x67\x43",
+              b"\x62\xf5\x50", b"\xc0\xb9\x48", b"\xff\xd5\x30", b"\xff\x9a\x26"]
+    outline = b"\x15\x26\x21"
+    shade = []
+    for y in range(d):
+        for x in range(d):
+            i = y*d + x
+            dx = (dem[i + (x < d-1)] - dem[i - (x > 0)]) * (d-1) / (2*size)
+            dy = (dem[i + d*(y < d-1)] - dem[i - d*(y > 0)]) * (d-1) / (2*size)
+            light = (.5*dx - .5*dy + math.sqrt(.5)) / math.sqrt(1 + dx*dx + dy*dy)
+            shade.append(round(139 + 66 * light))
+    mx = [round(x*(n-1)/(width-1)) for x in range(width)]
+    dxs = [round(x*(d-1)/(width-1)) for x in range(width)]
+    # Payload rows start at the south edge. PNG scanlines start at the north edge.
+    for y in range(width):
+        sy = width - 1 - y
+        for x in range(width):
+            i = mx[sy]*n + mx[x]
+            value = shade[dxs[sy]*d + dxs[x]]
+            if clip_excluded[i]:
+                rgb = colors[1]
+            elif water[i]:
+                rgb = colors[0]
+            elif excluded[i]:
+                rgb = colors[7]
+            elif mask[4*i]:
+                alpha = min(.88, .28 + chm[i]/40)
+                rgb = bytes(round(value + (c - value)*alpha) for c in colors[3])
+            elif mask[4*i+2]:
+                rgb = bytes(((value+126)//2, (value+205)//2, (value+104)//2))
+            else:
+                rgb = bytes((value, value, value))
+            offset = 3*(y*width + x)
+            image[offset:offset+3] = rgb
+
+    def rect(x, y, w, h, color):
+        left, right = max(0, x), min(width, x+w)
+        if left >= right:
+            return
+        for row in range(max(0, y), min(width, y+h)):
+            start = 3*(row*width + left)
+            image[start:start + 3*(right-left)] = color * (right-left)
+
+    def label(x, y, text, color=b"\xf5\xf8\xf4"):
+        for char in text:
+            for row, bits in enumerate(bytes.fromhex(_FONT[char])):
+                for col in range(5):
+                    if bits & (16 >> col):
+                        rect(x + 2*col, y + 2*row, 2, 2, color)
+            x += 12
+
+    for key, color in (("shrubs", colors[5]), ("trees", colors[4]), ("anchors", colors[6])):
+        for point in pack[key]:
+            x, y = round(point[0]*(width-1)), round((1-point[1])*(width-1))
+            anchor = key == "anchors"
+            radius = 7 if anchor else max(2, min(12, round(point[3]*(width-1)/size*.65)))
+            for i, distance in _disk(x, y, radius, width):
+                if anchor and distance < 3:
+                    continue
+                image[3*i:3*i+3] = outline if distance > radius-1 or (anchor and distance < 4) else color
+            if anchor:
+                for t, c in ((3, outline), (1, color)):
+                    rect(x-9, y-t//2, 19, t, c)
+                    rect(x-t//2, y-9, t, 19, c)
+    rect(0, 930, width, 94, outline)
+    label(18, 942, f"GREENERY   {pack['center_lat']:.6f}, {pack['center_lon']:.6f}   {size:.0f} M   {compressed_size/1024:.1f} KB")
+    label(18, 969, f"DEM {min(dem):.1f} TO {max(dem):.1f} M   TREES {len(pack['trees'])}   SHRUBS {len(pack['shrubs'])}   ANCHORS {len(pack['anchors'])}")
+    for j, name in enumerate(("WATER", "NO CLIP", "LAWN", "CANOPY", "TREE", "SHRUB", "ANCHOR", "CLIP ONLY")):
+        x = 18 + j*124
+        rect(x, 996, 14, 14, colors[j])
+        label(x+21, 996, name)
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    rows = b"".join(b"\0" + image[i:i+3*width] for i in range(0, len(image), 3*width))
+    header = struct.pack(">IIBBBBB", width, width, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Build a GRPK greenery pack where USGS 3DEP terrain is available.")
+    parser.add_argument("--lat", type=float, required=True)
+    parser.add_argument("--lon", type=float, required=True)
+    parser.add_argument("--size-m", type=float, default=1024)
+    parser.add_argument("--mask-res", type=int, default=1024)
+    parser.add_argument("--dem-res", type=int, default=257)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--preview", type=Path)
+    parser.add_argument("--verify", action="store_true", help="Check decoded records and DEM quantization")
+    args = parser.parse_args(argv)
+    if not (-85 < args.lat < 85 and -180 <= args.lon <= 180):
+        parser.error("invalid geographic coordinates for Web Mercator")
+    if not math.isfinite(args.size_m) or args.size_m <= 0 or min(args.mask_res, args.dem_res) < 2:
+        parser.error("size must be positive and resolutions must be at least 2")
+    if args.preview and args.out.resolve() == args.preview.resolve():
+        parser.error("choose different paths for pack and preview")
+    area = args.lat, args.lon, args.size_m
+    try:
+        chm = fetch_chm(*area, args.mask_res)
+        dem = fetch_dem(*area, args.dem_res)
+        osm = fetch_osm(*area)
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.error(str(error))
+    pack = build_greenery_data(chm, dem, osm, *area, args.mask_res, args.dem_res)
+    data = encode_pack(pack)
+    decoded = decode_pack(data)
+    n = args.mask_res
+    for key in ("trees", "shrubs"):
+        for u, v, *_ in decoded[key]:
+            if pack["exclusions"][round(v*(n-1))*n + round(u*(n-1))]:
+                raise ValueError(f"{key} center inside an exclusion")
+    if args.verify:
+        if decoded["mask"] != pack["mask"]:
+            raise ValueError("mask round-trip failed")
+        for key, record in (("anchors", _ANCHOR), ("trees", _CROWN), ("shrubs", _CROWN)):
+            if decoded[key] != [record.unpack(record.pack(*point)) for point in pack[key]]:
+                raise ValueError(f"{key} round-trip failed")
+        tolerance = (max(dem) - min(dem))/65535 + max(1, max(map(abs, dem))) * 1e-7
+        if any(abs(a-b) > tolerance for a, b in zip(dem, decoded["dem"], strict=True)):
+            raise ValueError("DEM round-trip failed")
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_bytes(data)
+    if args.preview:
+        args.preview.parent.mkdir(parents=True, exist_ok=True)
+        args.preview.write_bytes(render_preview_png(pack, decoded["compressed_size"]))
+    print(json.dumps(dict(pack["stats"], compressed_size=decoded["compressed_size"],
+                          uncompressed_size=decoded["uncompressed_size"], excluded_centers=0)))
+
+
+if __name__ == "__main__":
+    main()

@@ -361,7 +361,7 @@ namespace LiftoffPassthru
         }
 
         /// <summary>Moves the map origin to the place and links Liftoff when ready.</summary>
-        internal void GoTo(double lat, double lon, string label, (double Lat, double Lon)? launch = null)
+        internal void GoTo(double lat, double lon, string label, (double Lat, double Lon)? launch = null, bool forTour = false)
         {
             if (IsShuttingDown) return;
             _statusClearAt = 0f;
@@ -387,8 +387,11 @@ namespace LiftoffPassthru
             WorldStream.Instance?.ClearCachedTiles();
             Status = $"{label} ({lat:0.0000}, {lon:0.0000}): loading";
             Debug.Log($"Place: {label} at {lat:0.0000}, {lon:0.0000}");
-            AddRecent(label, lat, lon);
-            StartCoroutine(LookupElevation(lat, lon));
+            if (!(forTour && UiTourRunner.Active))
+            {
+                AddRecent(label, lat, lon);
+                StartCoroutine(LookupElevation(lat, lon));
+            }
             StartPlaceWait(label);
         }
 

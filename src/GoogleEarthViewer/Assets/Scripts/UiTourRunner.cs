@@ -15,6 +15,8 @@ namespace LiftoffPassthru
         internal static int TrackedRecentIndex { get; private set; } = -1;
 
         private static UiTourRunner _instance;
+        private double _tourDeadline;
+        private float RemainingSeconds => (float)(_tourDeadline - Time.realtimeSinceStartupAsDouble);
         private static string _outDir;
         private static Vector2Int _size = new Vector2Int(1280, 720);
         private static bool _prepared;
@@ -74,6 +76,7 @@ namespace LiftoffPassthru
 
         private readonly Report _report = new Report();
         private Step _step;
+        private double _stepStartedAt;
 
         internal static void Prepare()
         {
@@ -419,8 +422,16 @@ namespace LiftoffPassthru
             yield return WaitForInput();
         }
 
+        private void LogStepElapsed()
+        {
+            if (_step != null)
+                Debug.Log($"UI tour step {_step.name} elapsed={Time.realtimeSinceStartupAsDouble - _stepStartedAt:F2}s");
+        }
+
         private void BeginStep(string name, string action, string controlId = "")
         {
+            LogStepElapsed();
+            _stepStartedAt = Time.realtimeSinceStartupAsDouble;
             _inputTrace.Clear();
             _inputPositionMismatch = false;
             _step = new Step
@@ -457,6 +468,7 @@ namespace LiftoffPassthru
             string path = Path.Combine(_outDir, filename);
             if (File.Exists(path)) File.Delete(path);
             yield return new WaitForEndOfFrame();
+            if (_stillValid != null && !_stillValid()) yield break;
             ScreenCapture.CaptureScreenshot(path);
             yield return Frames(2);
             float deadline = Time.realtimeSinceStartup + 8f;
@@ -675,11 +687,14 @@ namespace LiftoffPassthru
 
             public bool PortalPending => _portal.pending;
 
-            public bool Matches(in SettlementState other) =>
+            public bool SameGeometry(in SettlementState other) =>
                 Active == other.Active && MainActive == other.MainActive && Sig == other.Sig &&
-                _cameraId == other._cameraId && _position == other._position && _rotation.Equals(other._rotation) &&
-                _fov == other._fov && _pitch == other._pitch && _origin.Equals(other._origin) &&
-                _portal.Equals(other._portal) && _detail.Equals(other._detail) && _screen.Equals(other._screen);
+                _origin.Equals(other._origin) && _detail.Equals(other._detail) && _screen.Equals(other._screen);
+
+            public bool Matches(in SettlementState other) =>
+                SameGeometry(other) && _cameraId == other._cameraId && _position == other._position &&
+                _rotation.Equals(other._rotation) && _fov == other._fov && _pitch == other._pitch &&
+                _portal.Equals(other._portal);
         }
 
         private string CheckSettlement(out SettlementState state, out float progress, out int createdLastSecond)
@@ -708,6 +723,7 @@ namespace LiftoffPassthru
 
         private IEnumerator WaitForMapFullyLoaded(float timeoutSeconds)
         {
+            timeoutSeconds = Mathf.Min(timeoutSeconds, RemainingSeconds);
             _lastSettledState = null;
             float startedAt = Time.realtimeSinceStartup;
             float stableSince = -1f, progress = 0f;
@@ -784,6 +800,319 @@ namespace LiftoffPassthru
         }
 
         private static int PresetIndex(string preset) => Array.FindIndex(ViewerConfig.Presets, value => value.name == preset);
+
+        private readonly struct GreeneryPose
+        {
+            internal readonly Vector3 Eye, Aim;
+            internal readonly float Fov;
+
+            internal GreeneryPose(Vector3 eye, Vector3 aim, float fov) => (Eye, Aim, Fov) = (eye, aim, fov);
+
+            internal Quaternion Rotation(Matrix4x4 frame) =>
+                Quaternion.LookRotation(frame.MultiplyVector(Aim - Eye), frame.MultiplyVector(Vector3.up));
+
+            internal void Apply(Camera camera, Matrix4x4 frame)
+            {
+                camera.transform.SetPositionAndRotation(frame.MultiplyPoint3x4(Eye), Rotation(frame));
+                camera.fieldOfView = Fov;
+                camera.nearClipPlane = 0.30f;
+            }
+        }
+
+        private static readonly GreeneryPose Wide = new GreeneryPose(
+            new Vector3(122.88f, 302.417f, -368.64f), new Vector3(-30.72f, 100.739f, 20.48f), 65f);
+        private static readonly GreeneryPose Close = new GreeneryPose(
+            new Vector3(133.12f, 97f, -174.08f), new Vector3(106f, 94f, -88f), 68f);
+        private GreeneryPose _greeneryPose;
+        private float _orbitElevation, _orbitAimElevation, _lockedDatum;
+        private Func<bool> _stillValid;
+
+        private GreeneryPose OrbitPose(float angle) => new GreeneryPose(
+            new Vector3(168.96f + 50f * Mathf.Cos(angle), _orbitElevation, -40.96f + 50f * Mathf.Sin(angle)),
+            new Vector3(168.96f, _orbitAimElevation, -40.96f), 68f);
+
+        private void CheckGreeneryView(GreeneryMode mode)
+        {
+            var region = RegionGreenery.Instance;
+            var camera = Camera.main;
+            var env = EnvironmentController.Instance;
+            var world = WorldTiles.Instance;
+            var stats = region.Stats;
+            Require(region.Ready && region.TourDatumLocked && region.Mode == mode && stats.datumOffset == _lockedDatum &&
+                Shader.GetGlobalFloat("_GreeneryMode") == (float)mode, "Greenery fit or mode changed.");
+            Require(mode == GreeneryMode.Original ? stats.drawCalls == 0 : stats.drawCalls > 0 && stats.treesDrawn > 0,
+                "Greenery draws disagree with the selected mode.");
+            var frame = region.FittedRegionToWorld;
+            Require((camera.transform.position - frame.MultiplyPoint3x4(_greeneryPose.Eye)).sqrMagnitude < 1e-6f &&
+                Quaternion.Angle(camera.transform.rotation, _greeneryPose.Rotation(frame)) < 0.1f &&
+                camera.fieldOfView == _greeneryPose.Fov && Mathf.Approximately(camera.nearClipPlane, 0.30f),
+                "Greenery camera pose changed.");
+            Require(env.TimeOfDayHours == 14f && env.Sky == EnvironmentController.SkyPreset.Clear &&
+                env.FogEnabled && !env.HeadlightAuto && !env.HeadlightEnabled &&
+                Screen.width == 1280 && Screen.height == 720 && world.Tileset.maximumScreenSpaceError == 10 &&
+                world.Tileset.showCreditsOnScreen && !ResearchTileCacheHost.Enabled,
+                "Greenery lighting, display, credits or detail changed.");
+        }
+
+        private bool _retryGreenery;
+
+        private bool RetryGreeneryGroup(int firstStep)
+        {
+            if (!_retryGreenery) return false;
+            Debug.Log($"UI tour geometry changed, repeating {_report.steps[firstStep].name}.");
+            for (int i = firstStep; i < _report.steps.Count; i++)
+            {
+                string filename = _report.steps[i].screenshot;
+                if (filename.Length > 0) File.Delete(Path.Combine(_outDir, filename));
+            }
+            _report.steps.RemoveRange(firstStep, _report.steps.Count - firstStep);
+            _retryGreenery = false;
+            return true;
+        }
+
+        private IEnumerator CaptureGreeneryGroup(HomeMenu home, SettlementState baseline,
+            params (GreeneryMode mode, string filename)[] captures)
+        {
+            var region = RegionGreenery.Instance;
+            foreach (var (mode, filename) in captures)
+            {
+                bool inApp = filename == "ggp_in_app.png";
+                if (inApp)
+                {
+                    HomeMenu.SetPaused(true);
+                    yield return Frames(2);
+                    if (home.PauseTabForTour != 1)
+                        yield return Change("Open Greenery", "pause.tab.environment", () => home.PauseTabForTour, 1);
+                    home.ScrollPauseEnvironmentToBottomForTour();
+                    yield return Frames(3);
+                    CheckSegments("pause.env.greenery", 4);
+                    for (int i = 0; i < 4; i++) Target("pause.env.greenery." + i);
+                    yield return Change("Select Clip", "pause.env.greenery.2", () => region.Mode, GreeneryMode.Clip);
+                }
+                else region.SetMode(mode);
+                BeginStep("Golden Gate Park " + filename, "capture");
+                yield return Frames(2);
+                region.LogTelemetryNow(Path.GetFileNameWithoutExtension(filename));
+                bool StillValid()
+                {
+                    if (_retryGreenery || CheckSettlement(out var current, out _, out _) != null || !baseline.Matches(current))
+                    {
+                        _retryGreenery = true;
+                        return false;
+                    }
+                    CheckGreeneryView(mode);
+                    return true;
+                }
+                if (StillValid())
+                {
+                    VerifyMapStillSettled(filename);
+                    _stillValid = StillValid;
+                    yield return Capture(filename);
+                    _stillValid = null;
+                }
+                if (StillValid())
+                {
+                    var stats = region.Stats;
+                    _step.after = $"sig={baseline.Sig:X16} datum={_lockedDatum:F3} trees={stats.treesDrawn} " +
+                        $"shrubs={stats.shrubsDrawn} grass={stats.grassDrawn} draws={stats.drawCalls}";
+                    _step.passed = true;
+                }
+                if (inApp)
+                {
+                    yield return Change("Restore Flight tab", "pause.tab.flight", () => home.PauseTabForTour, 0);
+                    HomeMenu.SetPaused(false);
+                }
+                if (_retryGreenery) yield break;
+            }
+        }
+
+        private IEnumerator CaptureGreeneryOrbit()
+        {
+            BeginStep("Golden Gate Park orbit", "capture");
+            var region = RegionGreenery.Instance;
+            region.SetMode(GreeneryMode.Clip);
+
+            // Sample the settled close-up ground before moving the main camera.
+            var frameToWorld = region.FittedRegionToWorld;
+            float correction = 0f;
+            for (int i = 0; i < 90; i++)
+            {
+                Vector3 eye = frameToWorld.MultiplyPoint3x4(OrbitPose(2f * Mathf.PI * i / 90f).Eye);
+                Require(WorldTiles.GroundAt(eye.x, eye.z, out float ground, out _, float.MaxValue, mainOnly: true)
+                    && !float.IsNaN(ground) && !float.IsInfinity(ground), "Missing ground at orbit eye " + i);
+                correction = Mathf.Max(correction, ground + 5f - eye.y);
+            }
+            if (correction > 0f)
+            {
+                float lift = correction / frameToWorld.m11 + 0.01f;
+                _orbitElevation += lift;
+                _orbitAimElevation += lift;
+                Debug.Log($"UI tour raised all orbit eyes and aim by {lift:F3} m for clearance.");
+            }
+
+            IEnumerator WarmOrbitHeading()
+            {
+                float deadline = Time.realtimeSinceStartup + Mathf.Min(8f, Mathf.Max(1f, RemainingSeconds * 0.12f));
+                yield return Frames(2);
+                while (Time.realtimeSinceStartup < deadline && CheckSettlement(out _, out _, out _) != null)
+                    yield return null;
+            }
+
+            for (int i = 0; i < 4; i++)
+            {
+                _greeneryPose = OrbitPose(i * Mathf.PI * 0.5f);
+                yield return WarmOrbitHeading();
+            }
+            _greeneryPose = OrbitPose(0f);
+            yield return Frames(2);
+            region.LogTelemetryNow("orbit");
+            var world = WorldTiles.Instance;
+            ulong startSig = GeometrySignature(world), previousSig = startSig;
+            int orbitSigChanges = 0;
+            var endOfFrame = new WaitForEndOfFrame();
+            string directory = Path.Combine(_outDir, "orbit");
+            Directory.CreateDirectory(directory);
+            var rgb = new Texture2D(1280, 720, TextureFormat.RGB24, false);
+            try
+            {
+                for (int frame = 0; frame < 90; frame++)
+                {
+                    _greeneryPose = OrbitPose(2f * Mathf.PI * frame / 90f);
+                    yield return endOfFrame;
+                    CheckGreeneryView(GreeneryMode.Clip);
+                    ulong sig = GeometrySignature(world);
+                    if (sig != previousSig) orbitSigChanges++;
+                    previousSig = sig;
+                    Require(!Camera.main.targetTexture, "Orbit needs the composited framebuffer.");
+                    var previousTarget = RenderTexture.active;
+                    try
+                    {
+                        RenderTexture.active = null;
+                        rgb.ReadPixels(new Rect(0, 0, 1280, 720), 0, 0, false);
+                    }
+                    finally { RenderTexture.active = previousTarget; }
+                    File.WriteAllBytes(Path.Combine(directory, $"frame_{frame:0000}.jpg"), rgb.EncodeToJPG(92));
+                }
+                _step.after = $"90 frames sig={startSig:X16} orbit_sig_changes={orbitSigChanges} elevation={_orbitElevation:F3}";
+                Debug.Log("UI tour Golden Gate Park orbit: " + _step.after);
+                _step.passed = true;
+            }
+            finally { Destroy(rgb); }
+        }
+
+        private IEnumerator CaptureGoldenGateGreenery(HomeMenu home)
+        {
+            BeginStep("Golden Gate Park ground fit", "load");
+            var world = WorldTiles.Instance;
+            var region = RegionGreenery.Instance;
+            var camera = Camera.main;
+            var flight = FlightCamera.Instance;
+            var env = EnvironmentController.Instance;
+            Require(world && region && camera && flight && env && Link.Instance && !Link.Instance.LinkRequested &&
+                !ResearchTileCacheHost.Enabled, "Greenery requires an unlinked Earth view with Tile cache off.");
+            Require(region.PackAvailable, "Greenery pack unavailable. Check the Viewer log.");
+            var badge = GetComponent<VersionOverlay>();
+            bool showBadge = badge && badge.enabled, fps = FpsCounter.Visible, stats = StatsOverlay.Visible;
+            int width = Screen.width, height = Screen.height;
+            var window = Screen.fullScreenMode;
+            bool resize = width != 1280 || height != 720;
+            float near = camera.nearClipPlane, fov = camera.fieldOfView, far = camera.farClipPlane;
+            var clear = camera.clearFlags;
+            var position = camera.transform.position;
+            var rotation = camera.transform.rotation;
+            var previous = flight.TourCameraOverride;
+            _greeneryPose = Wide;
+            _orbitElevation = 118f;
+            _orbitAimElevation = 100f;
+            try
+            {
+                Require(HomeMenu.Open && !HomeMenu.Paused, "Start Golden Gate Park from Home.");
+                if (resize) Screen.SetResolution(1280, 720, FullScreenMode.Windowed);
+                while (world.Releasing || Screen.width != 1280 || Screen.height != 720) yield return null;
+                FpsCounter.Visible = StatsOverlay.Visible = false;
+                if (badge) badge.enabled = false;
+                world.SetPreset(1);
+                env.SetTimeOfDay(14f);
+                env.SetSky(EnvironmentController.SkyPreset.Clear);
+                env.SetFogEnabled(true);
+                env.SetHeadlight(false);
+                PlaceController.Instance.GoTo(region.CenterLatitude, region.CenterLongitude, "Golden Gate Park", forTour: true);
+                yield return null;
+                while (world.PlaceLoadPending || world.Releasing) yield return null;
+                Require(region.AtSite && region.PackAvailable, "Greenery unavailable at the pack center.");
+                flight.TourCameraOverride = main =>
+                {
+                    main.clearFlags = CameraClearFlags.Skybox;
+                    main.farClipPlane = 6000f;
+                    _greeneryPose.Apply(main, region.FittedRegionToWorld);
+                };
+                while (!region.Ready)
+                {
+                    Require(region.PackAvailable && region.AtSite, "Lost the greenery pack while fitting ground.");
+                    yield return null;
+                }
+                _step.after = $"datum={region.Stats.datumOffset:F3} inliers={region.Stats.inliers}";
+                _step.passed = true;
+                int firstStep;
+                do
+                {
+                    firstStep = _report.steps.Count;
+                    BeginStep("Settle ggp_before.png", "inspect");
+                    region.TourDatumLocked = false;
+                    yield return null;
+                    do
+                    {
+                        yield return WaitForMapFullyLoaded(RemainingSeconds);
+                    } while (!region.FitCurrent);
+                    var wideSig = _lastSettledState.Value;
+                    region.TourDatumLocked = true;
+                    _lockedDatum = region.Stats.datumOffset;
+                    _step.after = $"sig={wideSig.Sig:X16} datum={_lockedDatum:F3}";
+                    _step.passed = true;
+                    yield return CaptureGreeneryGroup(home, wideSig,
+                        (GreeneryMode.Original, "ggp_before.png"), (GreeneryMode.Clip, "ggp_after_clip.png"),
+                        (GreeneryMode.ClipExG, "ggp_after_exg.png"), (GreeneryMode.Overlay, "ggp_method_overlay.png"),
+                        (GreeneryMode.Clip, "ggp_in_app.png"));
+                } while (RetryGreeneryGroup(firstStep));
+
+                _greeneryPose = Close;
+                do
+                {
+                    firstStep = _report.steps.Count;
+                    BeginStep("Settle ggp_closeup_before.png", "inspect");
+                    yield return null;
+                    yield return WaitForMapFullyLoaded(RemainingSeconds);
+                    var closeupSig = _lastSettledState.Value;
+                    _step.after = $"sig={closeupSig.Sig:X16} datum={_lockedDatum:F3}";
+                    _step.passed = true;
+                    yield return CaptureGreeneryGroup(home, closeupSig,
+                        (GreeneryMode.Original, "ggp_closeup_before.png"), (GreeneryMode.Clip, "ggp_closeup_after.png"),
+                        (GreeneryMode.ClipExG, "ggp_closeup_exg.png"));
+                } while (RetryGreeneryGroup(firstStep));
+
+                yield return CaptureGreeneryOrbit();
+            }
+            finally
+            {
+                _stillValid = null;
+                flight.TourCameraOverride = previous;
+                region.TourDatumLocked = false;
+                region.SetMode(GreeneryMode.Original);
+                if (HomeMenu.Paused) HomeMenu.SetPaused(false);
+                HomeMenu.Open = true;
+                camera.nearClipPlane = near;
+                camera.farClipPlane = far;
+                camera.clearFlags = clear;
+                camera.fieldOfView = fov;
+                camera.transform.SetPositionAndRotation(position, rotation);
+                FpsCounter.Visible = fps;
+                StatsOverlay.Visible = stats;
+                if (badge) badge.enabled = showBadge;
+                if (resize) Screen.SetResolution(width, height, window);
+            }
+            BeginStep("Return Home after Golden Gate Park", "restore");
+            while (Screen.width != width || Screen.height != height || Screen.fullScreenMode != window) yield return null;
+        }
 
         private IEnumerator Tour(HomeMenu home, Action restoreDetail, Action restoreEnvironment)
         {
@@ -953,6 +1282,27 @@ namespace LiftoffPassthru
             yield return Change("Restore map layer", satellite ? "picker.satellite" : "picker.map", () => home.PickerIsSatelliteForTour, satellite);
             yield return Change("Cancel map picker", "picker.cancel", () => home.PickerOpenForTour, false);
 
+            yield return CaptureGoldenGateGreenery(home);
+            restoreDetail();
+            restoreEnvironment();
+            yield return Frames(2);
+            var world = WorldTiles.Instance;
+            while (world.Releasing || world.PlaceLoadPending) yield return null;
+            Require(HomeMenu.Open && !HomeMenu.Paused && home.PauseTabForTour == 0, "Home or Flight tab was not restored.");
+            if (originalIndex >= 0) world.SetPreset(originalIndex);
+            else
+            {
+                // The park created the first tileset. Restore custom detail on it while Home keeps it inactive.
+                var tiles = world.Tileset;
+                var cfg = ViewerKey.Config;
+                tiles.maximumScreenSpaceError = cfg.maximumScreenSpaceError * Mathf.Max(1f, Screen.height / 1080f);
+                tiles.culledScreenSpaceError = cfg.culledScreenSpaceError;
+                tiles.maximumCachedBytes = (long)cfg.maximumCachedMegabytes * 1024 * 1024;
+                tiles.maximumSimultaneousTileLoads = (uint)Mathf.Clamp(cfg.maximumSimultaneousTileLoads, 1, 16);
+                tiles.preloadSiblings = cfg.preloadSiblings;
+            }
+            _step.passed = true;
+
             int targetRecentIndex = -1;
             if (places && places.RecentCount > 0)
             {
@@ -961,6 +1311,7 @@ namespace LiftoffPassthru
                     places.RecentLabel(recentIndex)?.IndexOf("Positano", StringComparison.OrdinalIgnoreCase) >= 0);
                 int targetRow = Mathf.Max(0, preferredRow);
                 targetRecentIndex = preferredRow >= 0 ? sortedPlaces[targetRow] : home.FirstVisiblePlaceRecentIndexForTour;
+                double targetLat = places.RecentLat(targetRecentIndex), targetLon = places.RecentLon(targetRecentIndex);
                 Debug.Log($"UI tour launch place: row={targetRow} preferred=Positano matched={preferredRow >= 0}");
                 if (targetRow == 0) home.ScrollTopForTour();
                 else home.ScrollTrackedPlaceIntoViewForTour(targetRecentIndex);
@@ -968,6 +1319,9 @@ namespace LiftoffPassthru
                 yield return Change("Open preview for Fly Now", "home.place." + targetRow + ".row", () => home.PreviewOpenForTour, true);
                 yield return ScrollPreviewControlIntoView(home, "preview.fly_now");
                 yield return Change("Fly now from preview", "preview.fly_now", () => HomeMenu.Open, false, "05_flight_from_place.png");
+                Require(places.CurrentLat == targetLat && places.CurrentLon == targetLon,
+                    "Fly Now did not load the selected place after Golden Gate Park.");
+                targetRecentIndex = 0; // AddRecent moves the launched place to the front before the race preview.
                 Require(!RaceController.Instance || !RaceController.Instance.IsRacing,
                     "Fly Now started a race instead of Free Flight.");
                 yield return Frames(4);
@@ -1176,7 +1530,19 @@ namespace LiftoffPassthru
 
         private IEnumerator Start()
         {
+            _tourDeadline = Time.realtimeSinceStartupAsDouble + 138.0;
             Application.logMessageReceived += CaptureException;
+            try { yield return RunTour(); }
+            finally
+            {
+                Application.logMessageReceived -= CaptureException;
+                WriteReport();
+            }
+            Application.Quit(_report.passed ? 0 : 1);
+        }
+
+        private IEnumerator RunTour()
+        {
             if (_size.x >= 3840 && _size.y >= 2160)
             {
                 Screen.SetResolution(UnityEngine.Display.main.systemWidth, UnityEngine.Display.main.systemHeight, FullScreenMode.FullScreenWindow);
@@ -1226,6 +1592,12 @@ namespace LiftoffPassthru
                     object current;
                     try
                     {
+                        if (RemainingSeconds <= 0f)
+                        {
+                            string reason = CheckSettlement(out var state, out float progress, out int created);
+                            throw new TimeoutException($"138s tour deadline in {_step?.name}: {reason ?? "settled"} " +
+                                $"progress={progress} created={created} active={state.Active} sig={state.Sig:X16}");
+                        }
                         if (!routine.MoveNext())
                         {
                             stack.Pop();
@@ -1250,6 +1622,7 @@ namespace LiftoffPassthru
             }
             finally
             {
+                LogStepElapsed();
                 while (stack.Count != 0) (stack.Pop() as IDisposable)?.Dispose();
                 _input.Clear();
                 if (HomeMenu.Paused) HomeMenu.SetPaused(false);
@@ -1265,7 +1638,10 @@ namespace LiftoffPassthru
             }
 
             yield return Frames(2);
-            Application.logMessageReceived -= CaptureException;
+        }
+
+        private void WriteReport()
+        {
             _report.passed = _report.exceptions.Count == 0 && _report.steps.TrueForAll(step => step.passed || step.skipped);
             var camera = Camera.main;
             _report.width = Screen.width;
@@ -1285,7 +1661,6 @@ namespace LiftoffPassthru
                 _report.passed = false;
                 Debug.LogError("UI tour report: " + ViewerKey.Mask(e.Message));
             }
-            Application.Quit(_report.passed ? 0 : 1);
         }
     }
 }

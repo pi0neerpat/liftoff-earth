@@ -1,0 +1,740 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using CesiumForUnity;
+using Unity.Mathematics;
+using UnityEngine;
+using UnityEngine.Experimental.Rendering;
+using UnityEngine.Rendering;
+
+namespace LiftoffPassthru
+{
+    internal enum GreeneryMode { Original = 0, Overlay = 1, Clip = 2, ClipExG = 3 }
+
+    internal struct GreeneryStats
+    {
+        internal int treesTotal, treesDrawn, shrubsDrawn, grassDrawn, drawCalls, anchors, inliers;
+        internal float datumOffset, median, mad;
+        internal uint geometryRevision;
+    }
+
+    [DefaultExecutionOrder(200)]
+    internal sealed class RegionGreenery : MonoBehaviour
+    {
+        internal static RegionGreenery Instance { get; private set; }
+        internal GreeneryMode Mode { get; private set; }
+        internal bool AtSite { get; private set; }
+        internal bool Ready { get; private set; }
+        internal bool FitCurrent => Ready && !_refit && _fitRevision == WorldTiles.Instance.GreeneryGeometryRevision;
+        internal bool TourDatumLocked { get; set; }
+        internal GreeneryStats Stats => _stats;
+        internal bool PackAvailable => _pack != null && !_failed;
+        internal double CenterLatitude => _pack.Lat;
+        internal double CenterLongitude => _pack.Lon;
+        internal string Status => ResearchTileCacheHost.Enabled ? "Turn off Tile cache in Home"
+            : _failed ? "Greenery unavailable" : !AtSite ? "Golden Gate Park only"
+            : Ready ? _readyText : "Preparing ground...";
+
+        internal Matrix4x4 FittedRegionToWorld
+        {
+            get
+            {
+                var world = WorldTiles.Instance;
+                if (AtSite && world && world.Georeference) RefreshFrame(world.Georeference);
+                return _fitted;
+            }
+        }
+
+        internal void SetMode(GreeneryMode mode)
+        {
+            if (mode == GreeneryMode.Original || Ready && (uint)mode <= 3) Mode = mode;
+        }
+
+        private const int MaskRes = 1024, DemRes = 257, MaskBytes = MaskRes * MaskRes * 4;
+        private const int MaxAnchors = 80, Side = 16, BatchSize = 1023;
+        private const int GrassSide = 48;
+        private const float GrassRange = 75f;
+        private static readonly string[] PackPaths = { "GreeneryPacks/ggp_1km" };
+        private static readonly int MaskTex = Shader.PropertyToID("_GreeneryMaskTex"),
+            HeightTex = Shader.PropertyToID("_GreeneryHeightTex"), Grid = Shader.PropertyToID("_GreeneryGrid"),
+            HeightScale = Shader.PropertyToID("_GreeneryHeightScale"), ModeId = Shader.PropertyToID("_GreeneryMode"),
+            WorldToRegion = Shader.PropertyToID("_GreeneryWorldToRegion"), RegionToWorld = Shader.PropertyToID("_GreeneryRegionToWorld"),
+            Tint = Shader.PropertyToID("_PlantTint"), SunDir = Shader.PropertyToID("_SunDir");
+
+        private Pack _pack;
+        private RegionFrame _frame;
+        private Matrix4x4 _fitted;
+        private GreeneryStats _stats;
+        private Camera _camera;
+        private string _readyText;
+        private bool _failed;
+        private float _epoch = -1f;
+        private Texture2D _mask, _height;
+        private Mesh _floor;
+        private Material _patch;
+        private readonly List<UnityEngine.Object> _owned = new List<UnityEngine.Object>();
+
+        private T Own<T>(T asset) where T : UnityEngine.Object
+        {
+            _owned.Add(asset);
+            return asset;
+        }
+
+        private static bool Finite(float x) => !float.IsNaN(x) && !float.IsInfinity(x);
+        private static void Require(bool ok, string message)
+        {
+            if (!ok) throw new InvalidDataException(message);
+        }
+
+        private sealed class Pack
+        {
+            internal readonly double Lat, Lon;
+            internal readonly float Size, Min, Range;
+            internal readonly int Trees, Shrubs, AnchorCount;
+            internal readonly double4x4 Basis;
+            internal byte[] Mask;
+            internal float[] Dem;
+            internal Vector3[] Anchors;
+            private readonly byte[] _data;
+            private readonly int _length;
+
+            internal Pack(string path)
+            {
+                var asset = Resources.Load<TextAsset>(path);
+                Require(asset, "Missing " + path);
+                _data = asset.bytes;
+                using var reader = new BinaryReader(new MemoryStream(_data));
+                Require(reader.ReadUInt32() == 0x4B505247 && reader.ReadUInt32() == 1, "Expected GRPK v1");
+                Lat = reader.ReadDouble();
+                Lon = reader.ReadDouble();
+                Size = reader.ReadSingle();
+                Require(Math.Abs(Lat) <= 90 && Math.Abs(Lon) <= 180 && Finite(Size) && Size > 0, "Invalid region");
+                Require(reader.ReadUInt32() == MaskRes && reader.ReadUInt32() == DemRes, "Unsupported grid dimensions");
+                Min = reader.ReadSingle();
+                Range = reader.ReadSingle() - Min;
+                Require(Finite(Min) && Finite(Range) && Range >= 0, "Invalid DEM range");
+                AnchorCount = reader.ReadInt32();
+                Trees = reader.ReadInt32();
+                Shrubs = reader.ReadInt32();
+                _length = reader.ReadInt32();
+                int compressedSize = reader.ReadInt32();
+                Require(AnchorCount > 0 && AnchorCount <= MaxAnchors && Trees >= 0 && Shrubs >= 0 &&
+                    Trees + (long)Shrubs <= 100000, "Invalid record counts");
+                long expected = checked(MaskBytes + 2L * DemRes * DemRes + 12L * AnchorCount + 20L * (Trees + (long)Shrubs));
+                Require(reader.BaseStream.Position == 64 && compressedSize == _data.Length - 64 &&
+                    _length == expected && _length <= 64 * 1024 * 1024, "Invalid GRPK sizes");
+
+                double lat = Lat * Math.PI / 180, lon = Lon * Math.PI / 180;
+                double s = Math.Sin(lat), c = Math.Cos(lat), sl = Math.Sin(lon), cl = Math.Cos(lon);
+                var center = CesiumEllipsoid.WGS84.LongitudeLatitudeHeightToCenteredFixed(new double3(Lon, Lat, 0));
+                Basis = new double4x4(new double4(-sl, cl, 0, 0), new double4(c * cl, c * sl, s, 0),
+                    new double4(-s * cl, -s * sl, c, 0), new double4(center, 1));
+            }
+
+            internal bool Contains(CesiumGeoreference geo)
+            {
+                var center = geo.ellipsoid.LongitudeLatitudeHeightToCenteredFixed(new double3(geo.longitude, geo.latitude, 0));
+                var delta = center - Basis.c3.xyz;
+                return math.dot(center, Basis.c1.xyz) > 0 && Math.Abs(math.dot(delta, Basis.c0.xyz)) <= Size * .5 &&
+                    Math.Abs(math.dot(delta, Basis.c2.xyz)) <= Size * .5;
+            }
+
+            internal byte[] Inflate()
+            {
+                byte[] raw = new byte[_length];
+                using var input = new MemoryStream(_data, 64, _data.Length - 64);
+                using var stream = new DeflateStream(input, CompressionMode.Decompress);
+                for (int n = 0; n < raw.Length;)
+                {
+                    int read = stream.Read(raw, n, raw.Length - n);
+                    Require(read > 0, "Truncated GRPK payload");
+                    n += read;
+                }
+                Require(stream.ReadByte() == -1, "Extra GRPK payload");
+                return raw;
+            }
+
+            internal Vector3 Point(float u, float v, float h)
+            {
+                Require(u >= 0 && u <= 1 && v >= 0 && v <= 1 && Finite(h), "Invalid GRPK point");
+                return new Vector3((u - .5f) * Size, h, (v - .5f) * Size);
+            }
+
+            internal float Sample(float u, float v, int channel = -1)
+            {
+                int res = channel < 0 ? DemRes : MaskRes;
+                float x = u * (res - 1), z = v * (res - 1);
+                int i = Mathf.Min((int)x, res - 2), j = Mathf.Min((int)z, res - 2), a = j * res + i;
+                float Value(int index) => channel < 0 ? Dem[index] : Mask[index * 4 + channel] / 255f;
+                return Mathf.Lerp(Mathf.Lerp(Value(a), Value(a + 1), x - i),
+                    Mathf.Lerp(Value(a + res), Value(a + res + 1), x - i), z - j);
+            }
+        }
+
+        private struct RegionFrame
+        {
+            internal Matrix4x4 ToWorld, ToRegion;
+            private CesiumGeoreference _geo;
+            private double4x4 _ecef;
+            private Matrix4x4 _world;
+
+            internal bool Matches(CesiumGeoreference geo) => geo == _geo &&
+                _ecef.Equals(geo.ecefToLocalMatrix) && _world.Equals(geo.transform.localToWorldMatrix);
+
+            internal RegionFrame(CesiumGeoreference geo, double4x4 basis)
+            {
+                _geo = geo;
+                _ecef = geo.ecefToLocalMatrix;
+                _world = geo.transform.localToWorldMatrix;
+                double4x4 m = math.mul((double4x4)(float4x4)_world, math.mul(_ecef, basis));
+                ToWorld = (float4x4)m;
+                ToRegion = (float4x4)math.inverse(m);
+            }
+        }
+
+        private void Awake()
+        {
+            Instance = this;
+            try
+            {
+                _pack = new Pack(PackPaths[0]);
+                _readyText = _pack.Trees.ToString("N0", CultureInfo.InvariantCulture) + " trees";
+            }
+            catch (Exception e) { Fail(e); }
+        }
+
+        private void Fail(Exception e)
+        {
+            _failed = true;
+            Release();
+            Debug.LogWarning("Greenery unavailable. Check the GRPK pack and rendering support. " + e.Message);
+        }
+
+        private void OnDisable() => Release();
+        private void OnDestroy()
+        {
+            Release();
+            if (Instance == this) Instance = null;
+        }
+
+        private void Release()
+        {
+            Shader.SetGlobalFloat(ModeId, 0);
+            Shader.SetGlobalVector(HeightScale, Vector4.zero);
+            Shader.SetGlobalTexture(MaskTex, null);
+            Shader.SetGlobalTexture(HeightTex, null);
+            Mode = GreeneryMode.Original;
+            Ready = AtSite = TourDatumLocked = false;
+            _stats = default;
+            _frame = default;
+            _stableSince = -1;
+            _nextSample = 0;
+            _refit = true;
+            foreach (var asset in _owned) Destroy(asset);
+            _owned.Clear();
+            _cells = null;
+            _grass = null;
+            _models = null;
+            if (_pack == null) return;
+            _pack.Mask = null;
+            _pack.Dem = null;
+            _pack.Anchors = null;
+        }
+
+        private void LateUpdate()
+        {
+            if (_failed) return;
+            try
+            {
+                var world = WorldTiles.Instance;
+                var geo = world ? world.Georeference : null;
+                bool inside = geo && !world.IsMoon && _pack.Contains(geo);
+                if (!inside || !world.Tileset || ResearchTileCacheHost.Enabled || ViewerBoot.IsQuitting ||
+                    _epoch != world.LoadStartedAt)
+                {
+                    if (_cells != null) Release();
+                    AtSite = inside;
+                    if (!inside || !world.Tileset || ResearchTileCacheHost.Enabled || ViewerBoot.IsQuitting) return;
+                }
+                AtSite = true;
+                if (_cells == null)
+                {
+                    _epoch = world.LoadStartedAt;
+                    Prepare();
+                }
+                RefreshFrame(geo);
+                UpdateFit(world);
+                _stats.treesDrawn = _stats.shrubsDrawn = _stats.grassDrawn = _stats.drawCalls = 0;
+                if (!_camera) _camera = Camera.main;
+                bool active = Ready && Mode != GreeneryMode.Original && _camera && _camera.enabled && !HomeMenu.Open;
+                Shader.SetGlobalFloat(ModeId, active ? (float)Mode : 0);
+                Shader.SetGlobalVector(HeightScale, new Vector4(_pack.Min, _pack.Range, _stats.datumOffset, active ? 1 : 0));
+                if (active) Draw();
+            }
+            catch (Exception e) { Fail(e); }
+        }
+
+        private void RefreshFrame(CesiumGeoreference geo)
+        {
+            if (_frame.Matches(geo)) return;
+            _frame = new RegionFrame(geo, _pack.Basis);
+            Shader.SetGlobalMatrix(WorldToRegion, _frame.ToRegion);
+            Shader.SetGlobalMatrix(RegionToWorld, _frame.ToWorld);
+            Reproject();
+            _refit = true;
+            _stableSince = -1;
+        }
+
+        private readonly float[] _deltas = new float[MaxAnchors], _work = new float[MaxAnchors];
+        private float _nextSample, _candidate, _stableSince = -1, _nextLog;
+        private bool _refit = true;
+
+        private static float Median(float[] values, int n)
+        {
+            Array.Sort(values, 0, n);
+            return .5f * (values[(n - 1) / 2] + values[n / 2]);
+        }
+
+        private void UpdateFit(WorldTiles world)
+        {
+            if (!world.IsGreeneryGroundCandidate || TourDatumLocked && Ready) return;
+            uint revision = world.GreeneryGeometryRevision;
+            float now = Time.unscaledTime;
+            if (Ready && revision != _stats.geometryRevision)
+            {
+                _refit = true;
+                _stableSince = -1;
+                _nextSample = now + .75f;
+            }
+            _stats.geometryRevision = revision;
+            if (!_refit || now < _nextSample) return;
+            _nextSample = now + .25f;
+            int n = 0;
+            foreach (var anchor in _pack.Anchors)
+            {
+                Vector3 p = _fitted.MultiplyPoint3x4(anchor);
+                if (!WorldTiles.GroundAt(p.x, p.z, out float y, out var normal, float.MaxValue, mainOnly: true)
+                    || !Finite(y) || !Finite(normal.y) || normal.y < .85f) continue;
+                p.y = y;
+                float delta = _frame.ToRegion.MultiplyPoint3x4(p).y - anchor.y;
+                if (Finite(delta)) _deltas[n++] = delta;
+            }
+            if (n < 5) { _stableSince = -1; return; }
+            float median = Median(_deltas, n);
+            for (int i = 0; i < n; i++) _work[i] = Mathf.Abs(_deltas[i] - median);
+            float mad = Median(_work, n);
+            float tolerance = Mathf.Clamp(3f * 1.4826f * mad, .50f, 2.50f);
+            int count = 0;
+            for (int i = 0; i < n; i++)
+                if (Mathf.Abs(_deltas[i] - median) <= tolerance) _work[count++] = _deltas[i];
+            if (count < 5) { _stableSince = -1; return; }
+            float candidate = Median(_work, count);
+            if (_stableSince < 0 || Mathf.Abs(candidate - _candidate) > .15f)
+            {
+                _candidate = candidate;
+                _stableSince = now;
+                return;
+            }
+            if (now - _stableSince < .75f) return;
+            _stableSince = -1;
+            _fitRevision = revision;
+            _refit = false;
+            Ready = true;
+            _stats.anchors = n;
+            _stats.inliers = count;
+            _stats.median = median;
+            _stats.mad = mad;
+            if (candidate != _stats.datumOffset)
+            {
+                _stats.datumOffset = candidate;
+                Reproject();
+            }
+            if (now >= _nextLog && (FlightCamera.ViewerDiagnostics || UiTourRunner.Active))
+            {
+                _nextLog = now + 2f;
+                Debug.LogFormat("Greenery anchors={0} inliers={1} median={2:F3} MAD={3:F3} offset={4:F3} trees={5} shrubs={6} grass={7} calls={8}",
+                    n, count, median, mad, candidate, _stats.treesDrawn, _stats.shrubsDrawn, _stats.grassDrawn, _stats.drawCalls);
+            }
+        }
+
+        private uint _fitRevision;
+
+        internal void LogTelemetryNow(string label)
+        {
+            Debug.LogFormat("Greenery label={0} mode={1} treesTotal={2} treesDrawn={3} shrubsDrawn={4} grassDrawn={5} " +
+                "drawCalls={6} datumOffset={7:F3} anchors={8} inliers={9} median={10:F3} mad={11:F3} geometryRevision={12}",
+                label, Mode, _stats.treesTotal, _stats.treesDrawn, _stats.shrubsDrawn, _stats.grassDrawn,
+                _stats.drawCalls, _stats.datumOffset, _stats.anchors, _stats.inliers, _stats.median, _stats.mad, _fitRevision);
+        }
+
+        private static bool Filterable(TextureFormat texture, GraphicsFormat format) =>
+            SystemInfo.SupportsTextureFormat(texture) && SystemInfo.IsFormatSupported(format, FormatUsage.Sample) &&
+            SystemInfo.IsFormatSupported(format, FormatUsage.Linear);
+
+        private Texture2D GridTexture(int size, TextureFormat format) =>
+            Own(new Texture2D(size, size, format, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp });
+
+        private void Prepare()
+        {
+            Require(SystemInfo.supportsInstancing && EnvironmentController.Instance && EnvironmentController.Instance.TerrainMaterial,
+                "Instancing and matte terrain are required");
+            bool r16 = Filterable(TextureFormat.R16, GraphicsFormat.R16_UNorm);
+            Require(r16 || Filterable(TextureFormat.RFloat, GraphicsFormat.R32_SFloat), "No filtered DEM format");
+            byte[] raw = _pack.Inflate();
+            using var reader = new BinaryReader(new MemoryStream(raw));
+            _pack.Mask = reader.ReadBytes(MaskBytes);
+            byte[] heights = reader.ReadBytes(DemRes * DemRes * 2);
+            _pack.Dem = new float[DemRes * DemRes];
+            float[] normalized = r16 ? null : new float[_pack.Dem.Length];
+            for (int i = 0; i < _pack.Dem.Length; i++)
+            {
+                float h = (heights[2 * i] | heights[2 * i + 1] << 8) / 65535f;
+                _pack.Dem[i] = _pack.Min + h * _pack.Range;
+                if (!r16) normalized[i] = h;
+            }
+            _pack.Anchors = new Vector3[_pack.AnchorCount];
+            for (int i = 0; i < _pack.AnchorCount; i++)
+            {
+                var p = _pack.Point(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+                float epsilon = _pack.Range / 65535f;
+                Require(p.y >= _pack.Min - epsilon && p.y <= _pack.Min + _pack.Range + epsilon, "Invalid anchor elevation");
+                _pack.Anchors[i] = p;
+            }
+
+            _mask = GridTexture(MaskRes, TextureFormat.RGBA32);
+            _mask.LoadRawTextureData(_pack.Mask);
+            _mask.Apply(false, true);
+            _height = GridTexture(DemRes, r16 ? TextureFormat.R16 : TextureFormat.RFloat);
+            if (r16) _height.LoadRawTextureData(heights);
+            else _height.SetPixelData(normalized, 0);
+            _height.Apply(false, true);
+            Shader.SetGlobalTexture(MaskTex, _mask);
+            Shader.SetGlobalTexture(HeightTex, _height);
+            Shader.SetGlobalVector(Grid, new Vector4(1f / _pack.Size, MaskRes, DemRes, 0));
+            BuildFloor();
+            BuildPlants(reader);
+            _stats.treesTotal = _pack.Trees;
+        }
+
+        private void BuildFloor()
+        {
+            var shader = Shader.Find("Liftoff/GreeneryPatch");
+            Require(shader && shader.isSupported, "Missing greenery floor shader");
+            _patch = Own(new Material(shader));
+            const int side = DemRes - 1;
+            const int pad = 2 * 4;
+            bool[] selected = new bool[side * side];
+            for (int z = 0; z < side; z++)
+            for (int x = 0; x < side; x++)
+            {
+                int cell = z * side + x;
+                for (int j = Mathf.Max(0, z * 4 - pad); j <= Mathf.Min(MaskRes - 1, z * 4 + 3 + pad) && !selected[cell]; j++)
+                for (int i = Mathf.Max(0, x * 4 - pad); i <= Mathf.Min(MaskRes - 1, x * 4 + 3 + pad); i++)
+                    if (_pack.Mask[4 * (j * MaskRes + i)] != 0) { selected[cell] = true; break; }
+            }
+
+            var vertices = new List<Vector3>(DemRes * DemRes * 2);
+            var indices = new List<int>();
+            for (int i = 0; i < _pack.Dem.Length; i++)
+                vertices.Add(_pack.Point((i % DemRes) / (float)side, (i / DemRes) / (float)side, _pack.Dem[i] - .45f));
+
+            void Quad(int a, int b, int c, int d)
+            {
+                indices.Add(a); indices.Add(b); indices.Add(c);
+                indices.Add(a); indices.Add(c); indices.Add(d);
+            }
+            void Skirt(int a, int b)
+            {
+                int lower = vertices.Count;
+                vertices.Add(vertices[a] + Vector3.down * 1.2f);
+                vertices.Add(vertices[b] + Vector3.down * 1.2f);
+                Quad(b, a, lower, lower + 1);
+            }
+            for (int i = 0; i < selected.Length; i++)
+            {
+                if (!selected[i]) continue;
+                int x = i % side, z = i / side;
+                int a = z * DemRes + x, b = a + DemRes, c = b + 1, d = a + 1;
+                Quad(a, b, c, d);
+                if (x == 0 || !selected[i - 1]) Skirt(a, b);
+                if (z == side - 1 || !selected[i + side]) Skirt(b, c);
+                if (x == side - 1 || !selected[i + 1]) Skirt(c, d);
+                if (z == 0 || !selected[i - side]) Skirt(d, a);
+            }
+            _floor = Own(new Mesh { name = "Greenery floor", indexFormat = IndexFormat.UInt32 });
+            _floor.SetVertices(vertices);
+            _floor.SetTriangles(indices, 0);
+            _floor.UploadMeshData(true);
+        }
+
+        private sealed class Model
+        {
+            internal readonly Mesh Mesh;
+            internal readonly Material Wood, Leaves;
+            internal readonly float Height, Radius, Root;
+            private readonly Matrix4x4[] _matrices = new Matrix4x4[BatchSize];
+            private readonly Vector4[] _tints = new Vector4[BatchSize];
+            private readonly MaterialPropertyBlock _properties = new MaterialPropertyBlock();
+            private int _count;
+
+            internal Model(Mesh mesh, Material wood, Material leaves)
+            {
+                Mesh = mesh;
+                Wood = wood;
+                Leaves = leaves;
+                foreach (var p in mesh.vertices)
+                {
+                    Height = Mathf.Max(Height, p.y);
+                    Root = Mathf.Min(Root, p.y);
+                    Radius = Mathf.Max(Radius, Mathf.Sqrt(p.x * p.x + p.z * p.z));
+                }
+                Require(Radius > 0 && Height > 0, "Empty plant model");
+            }
+
+            internal Matrix4x4 Local(Vector3 point, Quaternion yaw, float h, float radius) =>
+                Matrix4x4.TRS(point, yaw, new Vector3(radius / Radius, h / Height, radius / Radius));
+
+            internal void Add(RegionGreenery owner, Matrix4x4 matrix, float distanceSquared, float fade, float cutoff)
+            {
+                float coverage = distanceSquared <= fade * fade ? 1f :
+                    1f - Mathf.SmoothStep(0, 1, Mathf.InverseLerp(fade, cutoff, Mathf.Sqrt(distanceSquared)));
+                _matrices[_count] = matrix;
+                _tints[_count++] = new Vector4(1, 1, 1, coverage);
+                if (_count == BatchSize) Flush(owner);
+            }
+
+            internal void Flush(RegionGreenery owner)
+            {
+                if (_count == 0) return;
+                _properties.SetVectorArray(Tint, _tints);
+                if (Wood) Submit(owner, 0, Wood);
+                if (Leaves) Submit(owner, Wood ? 1 : 0, Leaves);
+                _count = 0;
+            }
+
+            private void Submit(RegionGreenery owner, int submesh, Material material)
+            {
+                Graphics.DrawMeshInstanced(Mesh, submesh, material, _matrices, _count, _properties,
+                    ShadowCastingMode.Off, false, 0, owner._camera, LightProbeUsage.Off);
+                owner._stats.drawCalls++;
+            }
+        }
+
+        private struct Plant
+        {
+            internal Model Near, Far;
+            internal Matrix4x4 Local, LocalFar, World, WorldFar;
+
+            internal void Project(Matrix4x4 matrix)
+            {
+                World = matrix * Local;
+                if (Far != null) WorldFar = matrix * LocalFar;
+            }
+        }
+
+        private sealed class Cell
+        {
+            internal Bounds Local, World;
+            internal Plant[] Plants;
+            internal int Count, Index = -1;
+        }
+
+        private Cell[] _cells, _grass;
+        private Model[] _models;
+        private Material _wood, _treeLeaves, _shrubLeaves, _blades;
+        private readonly Plane[] _planes = new Plane[6];
+
+        private void BuildPlants(BinaryReader reader)
+        {
+            var source = Resources.Load<Material>("GreeneryPlantInstanced");
+            Require(source && source.enableInstancing && source.shader && source.shader.isSupported, "Missing instanced greenery material");
+            Material Clone(Texture2D texture, float cutoff)
+            {
+                var mat = Own(new Material(source) { mainTexture = texture });
+                mat.SetFloat("_Cutoff", cutoff);
+                return mat;
+            }
+            _wood = Clone(Texture2D.whiteTexture, 0);
+            _treeLeaves = Clone(Own(GreeneryMeshes.BuildCutout(11, true)), .45f);
+            _shrubLeaves = Clone(Own(GreeneryMeshes.BuildCutout(17, false)), .45f);
+            _blades = Clone(Texture2D.whiteTexture, 0);
+            _models = new Model[14];
+            for (int i = 0; i < 4; i++)
+            {
+                _models[i] = new Model(Own(GreeneryMeshes.BuildTree(i)), _wood, _treeLeaves);
+                _models[i + 4] = new Model(Own(GreeneryMeshes.BuildTreeLod(i)), _wood, _treeLeaves);
+            }
+            for (int i = 0; i < 2; i++)
+            {
+                _models[i + 8] = new Model(Own(GreeneryMeshes.BuildShrub(i)), _wood, _shrubLeaves);
+                _models[i + 10] = new Model(Own(GreeneryMeshes.BuildShrubLod(i)), null, _shrubLeaves);
+                _models[i + 12] = new Model(Own(GreeneryMeshes.BuildGrass(i)), _blades, null);
+            }
+            _cells = new Cell[Side * Side];
+            var groups = new List<Plant>[_cells.Length];
+            for (int i = 0; i < _pack.Trees + _pack.Shrubs; i++)
+            {
+                float u = reader.ReadSingle(), v = reader.ReadSingle(), h = reader.ReadSingle(), r = reader.ReadSingle();
+                uint seed = reader.ReadUInt32();
+                Require(Finite(r) && r > 0 && h > 0, "Invalid plant dimensions");
+                Vector3 p = _pack.Point(u, v, h);
+                p.y = _pack.Sample(u, v);
+                int k = Mathf.Min(15, (int)(u * 16)) + Side * Mathf.Min(15, (int)(v * 16));
+                bool tree = i < _pack.Trees;
+                float effectiveRadius = tree ? Mathf.Max(1.35f * r, 0.26f * h) : r;
+                int variant = tree ? (int)(seed % 4) : 8 + (int)(seed % 2);
+                var near = _models[variant];
+                var far = _models[variant + (tree ? 4 : 2)];
+                var yaw = Quaternion.Euler(0, seed % 360, 0);
+                if (_cells[k] == null)
+                {
+                    _cells[k] = new Cell { Local = new Bounds(p, Vector3.zero) };
+                    groups[k] = new List<Plant>();
+                }
+                float root = h * Mathf.Min(near.Root / near.Height, far.Root / far.Height);
+                _cells[k].Local.Encapsulate(p + new Vector3(-effectiveRadius, root, -effectiveRadius));
+                _cells[k].Local.Encapsulate(p + new Vector3(effectiveRadius, h, effectiveRadius));
+                groups[k].Add(new Plant { Near = near, Far = far,
+                    Local = near.Local(p, yaw, h, effectiveRadius), LocalFar = far.Local(p, yaw, h, effectiveRadius) });
+            }
+            for (int i = 0; i < _cells.Length; i++)
+            {
+                if (_cells[i] == null) continue;
+                _cells[i].Plants = groups[i].ToArray();
+                _cells[i].Count = groups[i].Count;
+            }
+            _grass = new Cell[16];
+            for (int i = 0; i < _grass.Length; i++) _grass[i] = new Cell { Plants = new Plant[GrassSide * GrassSide] };
+        }
+
+        private void Reproject()
+        {
+            _fitted = _frame.ToWorld * Matrix4x4.Translate(Vector3.up * _stats.datumOffset);
+            if (_cells == null) return;
+            foreach (var cell in _cells) if (cell != null) Project(cell);
+            foreach (var cell in _grass) if (cell.Index >= 0) Project(cell);
+        }
+
+        private void Project(Cell cell)
+        {
+            Vector3 e = cell.Local.extents;
+            var m = _fitted;
+            var size = new Vector3(
+                Mathf.Abs(m.m00) * e.x + Mathf.Abs(m.m01) * e.y + Mathf.Abs(m.m02) * e.z,
+                Mathf.Abs(m.m10) * e.x + Mathf.Abs(m.m11) * e.y + Mathf.Abs(m.m12) * e.z,
+                Mathf.Abs(m.m20) * e.x + Mathf.Abs(m.m21) * e.y + Mathf.Abs(m.m22) * e.z);
+            cell.World = new Bounds(m.MultiplyPoint3x4(cell.Local.center), 2 * size);
+            for (int i = 0; i < cell.Count; i++) cell.Plants[i].Project(m);
+        }
+
+        private static float Random01(ref uint state)
+        {
+            state = unchecked(state * 1664525u + 1013904223u);
+            return (state >> 8) / 16777216f;
+        }
+
+        private Cell GrassCell(int x, int z)
+        {
+            // Most recent first. A miss reuses the last cell's preallocated plant buffer.
+            int index = z * Side + x;
+            int slot = 0;
+            while (slot < _grass.Length - 1 && _grass[slot].Index != index) slot++;
+            var cell = _grass[slot];
+            for (; slot > 0; slot--) _grass[slot] = _grass[slot - 1];
+            _grass[0] = cell;
+            if (cell.Index != index) FillGrass(cell, x, z);
+            return cell;
+        }
+
+        private void FillGrass(Cell cell, int x, int z)
+        {
+            cell.Index = z * Side + x;
+            cell.Count = 0;
+            uint state = unchecked((uint)(cell.Index + 1) * 2654435761u);
+            for (int i = 0; i < cell.Plants.Length; i++)
+            {
+                float u = (x * GrassSide + i % GrassSide + Random01(ref state)) / (Side * GrassSide);
+                float v = (z * GrassSide + i / GrassSide + Random01(ref state)) / (Side * GrassSide);
+                float yaw = Random01(ref state) * 360f;
+                float scale = .75f + Random01(ref state) * .60f;
+                if (_pack.Sample(u, v, 2) <= .5f || _pack.Sample(u, v, 0) > .5f) continue;
+                int mx = Mathf.FloorToInt(u * (MaskRes - 1) + .5f), mz = Mathf.FloorToInt(v * (MaskRes - 1) + .5f);
+                if (_pack.Mask[4 * (mz * MaskRes + mx) + 1] == 128) continue;
+                Vector3 p = _pack.Point(u, v, _pack.Sample(u, v));
+                if (cell.Count == 0) cell.Local = new Bounds(p, Vector3.zero);
+                else cell.Local.Encapsulate(p);
+                cell.Plants[cell.Count++] = new Plant { Near = _models[12 + (state >> 31)],
+                    Local = Matrix4x4.TRS(p, Quaternion.Euler(0, yaw, 0), Vector3.one * scale) };
+            }
+            cell.Local.Expand(2f);
+            Project(cell);
+        }
+
+        private void Draw()
+        {
+            var sun = RenderSettings.sun;
+            Vector4 light = sun ? -sun.transform.forward : Vector3.up;
+            _wood.SetVector(SunDir, light);
+            _treeLeaves.SetVector(SunDir, light);
+            _shrubLeaves.SetVector(SunDir, light);
+            _blades.SetVector(SunDir, light);
+            if (Mode == GreeneryMode.Clip || Mode == GreeneryMode.ClipExG)
+            {
+                Graphics.DrawMesh(_floor, _fitted, _patch, 0, _camera, 0, null, ShadowCastingMode.Off,
+                    false, null, LightProbeUsage.Off);
+                _stats.drawCalls++;
+            }
+            Vector3 eye = _camera.transform.position;
+            GeometryUtility.CalculateFrustumPlanes(_camera, _planes);
+            foreach (var cell in _cells)
+            {
+                if (cell == null || cell.World.SqrDistance(eye) > 550f * 550f ||
+                    !GeometryUtility.TestPlanesAABB(_planes, cell.World)) continue;
+                for (int i = 0; i < cell.Count; i++)
+                {
+                    ref var plant = ref cell.Plants[i];
+                    Vector3 position = plant.World.GetColumn(3);
+                    float d2 = (position - eye).sqrMagnitude;
+                    bool tree = plant.Near.Leaves == _treeLeaves;
+                    float cutoff = tree ? 550f : 320f;
+                    if (d2 >= cutoff * cutoff) continue;
+                    bool close = d2 < (tree ? 260f * 260f : 130f * 130f);
+                    (close ? plant.Near : plant.Far).Add(this, close ? plant.World : plant.WorldFar,
+                        d2, tree ? 450f : 275f, cutoff);
+                    if (tree) _stats.treesDrawn++;
+                    else _stats.shrubsDrawn++;
+                }
+            }
+
+            Vector3 q = _frame.ToRegion.MultiplyPoint3x4(eye);
+            float cellSize = _pack.Size / Side;
+            float eyeX = q.x + _pack.Size * .5f, eyeZ = q.z + _pack.Size * .5f;
+            int minX = Mathf.Max(0, Mathf.FloorToInt((eyeX - GrassRange) / cellSize));
+            int minZ = Mathf.Max(0, Mathf.FloorToInt((eyeZ - GrassRange) / cellSize));
+            int maxX = Mathf.Min(Side - 1, Mathf.FloorToInt((eyeX + GrassRange) / cellSize));
+            int maxZ = Mathf.Min(Side - 1, Mathf.FloorToInt((eyeZ + GrassRange) / cellSize));
+            for (int z = minZ; z <= maxZ; z++)
+            for (int x = minX; x <= maxX; x++)
+            {
+                float dx = eyeX - Mathf.Clamp(eyeX, x * cellSize, (x + 1) * cellSize);
+                float dz = eyeZ - Mathf.Clamp(eyeZ, z * cellSize, (z + 1) * cellSize);
+                if (dx * dx + dz * dz >= GrassRange * GrassRange) continue;
+                var cell = GrassCell(x, z);
+                if (cell.Count == 0 || cell.World.SqrDistance(eye) >= GrassRange * GrassRange ||
+                    !GeometryUtility.TestPlanesAABB(_planes, cell.World)) continue;
+                for (int i = 0; i < cell.Count; i++)
+                {
+                    ref var plant = ref cell.Plants[i];
+                    Vector3 position = plant.World.GetColumn(3);
+                    float d2 = (position - eye).sqrMagnitude;
+                    if (d2 >= GrassRange * GrassRange) continue;
+                    plant.Near.Add(this, plant.World, d2, 65f, GrassRange);
+                    _stats.grassDrawn++;
+                }
+            }
+            foreach (var model in _models) model.Flush(this);
+        }
+    }
+}
