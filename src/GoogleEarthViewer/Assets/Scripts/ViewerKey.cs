@@ -30,6 +30,10 @@ namespace LiftoffPassthru
         public float uiScale = 2.0f;
         public bool showFps = true;
         public bool showRaceFlightTrack = true;
+        public string mpCallsign = "Pilot";
+        public string mpLastHost = "";
+        public int mpPort = 47640;
+        public bool mpShowNameplates = true;
         /// <summary>Last preset chosen; informational only. <see cref="PresetName"/> says what the values really are.</summary>
         public string tilePreset = "Balanced";
         // Optional single-key overrides (Unity KeyCode names), e.g. "G". Empty keeps the defaults (Insert/L, Home/G, PageUp/R, End/U).
@@ -54,6 +58,10 @@ namespace LiftoffPassthru
         internal void Sanitize()
         {
             var d = new ViewerConfig();
+            mpCallsign = MpProtocol.TruncateUtf8((mpCallsign ?? "").Trim(), 24).Trim();
+            if (mpCallsign.Length == 0) mpCallsign = d.mpCallsign;
+            mpLastHost = (mpLastHost ?? "").Trim();
+            if (!MpProtocol.IsValidGamePort(mpPort)) mpPort = MpProtocol.DefaultHostPort;
             maximumScreenSpaceError = float.IsNaN(maximumScreenSpaceError) ? d.maximumScreenSpaceError : Math.Max(1f, Math.Min(64f, maximumScreenSpaceError));
             culledScreenSpaceError = float.IsNaN(culledScreenSpaceError) ? d.culledScreenSpaceError : Math.Max(1f, Math.Min(256f, culledScreenSpaceError));
             maximumCachedMegabytes = Math.Max(64, Math.Min(8192, maximumCachedMegabytes));

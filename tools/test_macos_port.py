@@ -1739,7 +1739,8 @@ class SourceChecks(unittest.TestCase):
             self.assertIn(token, bridge)
         self.assertIn("Version = 2;", (liftoff.parent / "Shared/Wire.cs").read_text())
 
-    custom_shaders = ("CesiumMatteTerrain", "FpvSky", "PortalWindow", "AtmosphereRim")
+    custom_shaders = ("CesiumMatteTerrain", "FpvSky", "PortalWindow", "AtmosphereRim",
+                      "GreeneryPlant", "GreeneryPatch")
 
     def test_builtin_packages_and_quality_settings(self):
         project = self.assets.parent
@@ -2260,7 +2261,7 @@ class SourceChecks(unittest.TestCase):
         overlay = (self.scripts / "StatsOverlay.cs").read_text()
         tiles = (self.scripts / "WorldTiles.cs").read_text()
         camera = (self.scripts / "FlightCamera.cs").read_text()
-        self.assertIn('PauseTabs = { "Flight", "Environment" };', home)
+        self.assertIn('PauseTabs = { "Flight", "Environment", "Multiplayer" };', home)
         self.assertIn("FpsCounter.Visible = !fps;", home)
         self.assertIn("StatsOverlay.Visible = !stats;", home)
         for source in (ui, overlay):
@@ -3496,7 +3497,7 @@ class SourceChecks(unittest.TestCase):
                       "i + 1 == options.Length ? rect.xMax", "ids[i]", "RecordSegment(idPrefix, i, item)",
                       "GUI.Button(item, Content, style)", "clicked = true", "selected = i"):
             self.assertIn(token, segmented)
-        self.assertIn('PauseTabIds = { "pause.tab.flight", "pause.tab.environment" }', home)
+        self.assertIn('PauseTabIds = { "pause.tab.flight", "pause.tab.environment", "pause.tab.multiplayer" }', home)
         for name in ("pause.detail", "pause.env.time", "pause.env.sky", "home.settings.detail"):
             self.assertIn(f'"{name}"', home)
         self.assertIn('PickerLayerIds = { "picker.satellite", "picker.map" }', (self.scripts / "MapPicker.cs").read_text())

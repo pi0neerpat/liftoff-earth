@@ -22,6 +22,7 @@ namespace LiftoffPassthru
 
         public RaceMode Mode { get; private set; }
         public int SelectedIndex { get; private set; } = -1;
+        public event Action<int, int, float, float> LocalRaceProgressChanged;
         public int CurrentLap { get; private set; }
         public int NextGateIndex { get; private set; } = -1;
         public float LapElapsed { get; private set; }
@@ -111,6 +112,8 @@ namespace LiftoffPassthru
 
         private RacePlaceFile _racePlace;
         private RaceCourseData _course, _pendingBest;
+        private bool _courseIsTransient;
+        private string _savedActiveRaceIdBeforeTransient;
         private Vector3 _anchorOffset;
         private double _placeLat, _placeLon;
         private bool _placeIsMoon;
@@ -218,6 +221,8 @@ namespace LiftoffPassthru
                 foreach (var race in _racePlace.races)
                     foreach (var gate in race.gates) gate.position += offsetChange;
             _course = FindRace(_racePlace.activeRaceId);
+            _courseIsTransient = false;
+            _savedActiveRaceIdBeforeTransient = null;
             SelectedIndex = -1;
             Revision++;
             _noticeUntil = 0f;
@@ -301,6 +306,7 @@ namespace LiftoffPassthru
 
         public void EnterBuilder(bool openManager = true)
         {
+            if (_courseIsTransient) { ShowTransientCourseNotice(); return; }
             if (IsBuilderActive || KeyPrompt.Active) return;
             if (HomeMenu.ReturnToAnchorForRace(RaceMode.Builder)) return;
             EnsureCourse();
@@ -443,6 +449,8 @@ namespace LiftoffPassthru
             if (IsRacing && race.gates.Count < 2) StopRace();
             ClearTestStart();
             _course = race;
+            _courseIsTransient = false;
+            _savedActiveRaceIdBeforeTransient = null;
             _racePlace.activeRaceId = raceId;
             SelectedIndex = GateCount > 0 ? 0 : -1;
             Revision++;
@@ -536,6 +544,8 @@ namespace LiftoffPassthru
             _racePlace.races.Add(race);
             ClearTestStart();
             _course = race;
+            _courseIsTransient = false;
+            _savedActiveRaceIdBeforeTransient = null;
             _racePlace.activeRaceId = race.id;
             SelectedIndex = -1;
             SaveEdit(race, false);
@@ -550,6 +560,7 @@ namespace LiftoffPassthru
 
         internal bool RenameRace(string raceId, string name)
         {
+            if (_courseIsTransient && raceId == ActiveRaceId) { ShowTransientCourseNotice(); return false; }
             var race = FindRace(raceId);
             if (race == null || string.IsNullOrWhiteSpace(name)) return false;
             if (SetRaceName(race, name)) SaveEdit(race, false);
@@ -630,6 +641,7 @@ namespace LiftoffPassthru
 
         public bool SetRaceLapMode(string raceId, bool isLap)
         {
+            if (_courseIsTransient && raceId == ActiveRaceId) { ShowTransientCourseNotice(); return false; }
             var race = FindRace(raceId);
             if (race == null) return false;
             if (race.isLap == isLap) return true;
@@ -666,6 +678,92 @@ namespace LiftoffPassthru
             return RaceCourseStore.SavePlace(unshifted);
         }
 
+        private static RaceCourseData CopyMultiplayerCourse(RaceCourseData source)
+        {
+            var copy = JsonUtility.FromJson<RaceCourseData>(JsonUtility.ToJson(source));
+            copy.bestLapSeconds = 0f;
+            RaceCourseStore.NormalizeRoles(copy.gates);
+            RaceCourseStore.NormalizeMode(copy);
+            return copy;
+        }
+
+        public RaceCourseData ExportActiveCourseSnapshot()
+        {
+            EnsureCourse();
+            var source = GateCount >= 2 ? _course : _racePlace?.races.Find(race => race.gates.Count >= 2);
+            return source == null ? null : CopyMultiplayerCourse(source);
+        }
+
+        public bool LoadTransientOrSavedCourse(RaceCourseData course, double sourceOriginHeight, bool saveToDisk)
+        {
+            if (double.IsNaN(sourceOriginHeight) || double.IsInfinity(sourceOriginHeight) || Math.Abs(sourceOriginHeight) > 100000.0) return false;
+            if (course?.gates == null || course.gates.Count < 2) return false;
+            EnsureCourse();
+            if (_racePlace == null)
+                _racePlace = new RacePlaceFile { lat = _placeLat, lon = _placeLon, isMoon = _placeIsMoon };
+            var copy = CopyMultiplayerCourse(course);
+            var world = WorldTiles.Instance;
+            double localHeight = world && world.Georeference ? world.Georeference.height : 0.0;
+            foreach (var gate in copy.gates) gate.position.y += (float)(sourceOriginHeight - localHeight);
+            copy.lat = _racePlace.lat;
+            copy.lon = _racePlace.lon;
+            copy.isMoon = _racePlace.isMoon;
+            if (string.IsNullOrWhiteSpace(copy.name)) copy.name = "Synced Race";
+            if (saveToDisk)
+            {
+                copy.id = Guid.NewGuid().ToString("N");
+                _racePlace.races.Add(copy);
+                RaceCourseStore.Touch(copy);
+                RaceCourseStore.Sort(_racePlace);
+                Revision++;
+                return SaveLibrary();
+            }
+
+            ExitBuilder();
+            StopRace();
+            ClearTestStart();
+            if (!_courseIsTransient) _savedActiveRaceIdBeforeTransient = _racePlace?.activeRaceId;
+            copy.id = "mp_transient_" + Guid.NewGuid().ToString("N");
+            _courseIsTransient = true;
+            _course = copy;
+            SelectedIndex = copy.gates.Count > 0 ? 0 : -1;
+            Revision++;
+            return true;
+        }
+
+        public void ClearTransientMultiplayerCourse()
+        {
+            if (!_courseIsTransient) return;
+            _courseIsTransient = false;
+            ExitBuilder();
+            StopRace();
+            ClearTestStart();
+            _course = FindRace(_savedActiveRaceIdBeforeTransient) ??
+                (_racePlace.races.Count > 0 ? _racePlace.races[0] : null);
+            _racePlace.activeRaceId = _course?.id;
+            _savedActiveRaceIdBeforeTransient = null;
+            SelectedIndex = -1;
+            Revision++;
+        }
+
+        public void PrepareMultiplayerGridStart(float lateralOffsetMeters)
+        {
+            if (KeyPrompt.Active) return;
+            EnsureCourse();
+            if (GateCount < 2 && !IsBuilderActive)
+            {
+                var runnable = _racePlace?.races.Find(race => race.gates.Count >= 2);
+                if (runnable != null) SelectRace(runnable.id);
+            }
+            if (GateCount < 2) return;
+            if (HomeMenu.Paused) HomeMenu.ClearPause();
+            IsTestFlight = _quickEditReturn = false;
+            PrepareRace(StartGateIndex);
+            PositionDroneAtRaceStart(lateralOffsetMeters);
+            RestartRace(false);
+            RebuildVisuals();
+        }
+
         public void StartRace()
         {
             if (KeyPrompt.Active) return;
@@ -687,6 +785,7 @@ namespace LiftoffPassthru
 
         public void EditCurrentRace()
         {
+            if (_courseIsTransient) { ShowTransientCourseNotice(); return; }
             if (_course == null) return;
             _quickEditReturn = true;
             EnterBuilder(openManager: false);
@@ -758,9 +857,10 @@ namespace LiftoffPassthru
             _pendingPortal = null;
             RefreshMaterials();
             Notice("Fly through the start gate");
+            LocalRaceProgressChanged?.Invoke(CurrentLap, NextGateIndex, 0f, 0f);
         }
 
-        private void PositionDroneAtRaceStart()
+        private void PositionDroneAtRaceStart(float lateralOffsetMeters = 0f)
         {
             if (_course == null || _startGate < 0 || _startGate >= GateCount) return;
             var startGate = GateAt(_startGate);
@@ -788,6 +888,12 @@ namespace LiftoffPassthru
 
             ComputeRaceStartPose(startGate, nextGate, spawnLift, groundProbe, rayProbe,
                 out _raceStartPadPosition, out _raceStartPadYaw);
+            if (Mathf.Abs(lateralOffsetMeters) > 0.001f)
+            {
+                _raceStartPadPosition += Quaternion.Euler(0f, _raceStartPadYaw, 0f) * Vector3.right * lateralOffsetMeters;
+                if (groundProbe != null && groundProbe(_raceStartPadPosition.x, _raceStartPadPosition.z, out float gridGroundY))
+                    _raceStartPadPosition.y = Mathf.Max(_raceStartPadPosition.y, gridGroundY + RaceStartGroundClearance);
+            }
             _hasRaceStartPose = true;
             _raceStartSpawnLift = spawnLift;
             tiles?.SnapGroundCameraTo(_raceStartPadPosition);
@@ -1219,6 +1325,7 @@ namespace LiftoffPassthru
 
         private void AdvanceRace(float afterCrossing)
         {
+            bool lapCompleted = false;
             bool justStarted = !RaceStarted;
             if (justStarted)
             {
@@ -1247,9 +1354,11 @@ namespace LiftoffPassthru
                     NextGateIndex = _startGate;
                     Notice("FINISH");
                     RefreshMaterials();
+                    LocalRaceProgressChanged?.Invoke(CurrentLap, NextGateIndex, LastLapSeconds, TotalRaceSeconds);
                     return;
                 }
 
+                lapCompleted = true;
                 CurrentLap++;
                 LapElapsed = afterCrossing;
                 Notice(best ? "New best lap" : "Lap complete");
@@ -1257,6 +1366,7 @@ namespace LiftoffPassthru
 
             NextGateIndex = (NextGateIndex + 1) % GateCount;
             RefreshMaterials();
+            LocalRaceProgressChanged?.Invoke(CurrentLap, NextGateIndex, lapCompleted ? LastLapSeconds : LapElapsed, TotalRaceSeconds);
         }
 
         internal static bool TryCrossGate(RaceGateData gate, Vector3 from, Vector3 to, out float fraction, out float crossingSign)
@@ -1420,6 +1530,13 @@ namespace LiftoffPassthru
             if (_pendingBest == null) return;
             if (SaveLibrary()) _pendingBest = null;
             else Notice("Could not save best lap");
+        }
+
+        private void ShowTransientCourseNotice()
+        {
+            const string message = "Save a local copy before editing this remote course.";
+            Notice(message);
+            PlaceController.SetTransientStatus(message);
         }
 
         private void Notice(string text)

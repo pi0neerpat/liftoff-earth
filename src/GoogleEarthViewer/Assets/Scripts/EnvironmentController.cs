@@ -281,6 +281,7 @@ namespace LiftoffPassthru
             Shader.SetGlobalColor(EnvTint, terrainTint);
             Shader.SetGlobalFloat(EnvExposure, exposure);
             Shader.SetGlobalFloat(EnvNightAmount, night);
+            Shader.SetGlobalVector(SunDir, sunDirection);
 
             if (_sun)
             {

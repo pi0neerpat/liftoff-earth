@@ -145,6 +145,22 @@ The rule that Liftoff waits for the Viewer to say ground is ready before spawnin
 **Tile detail presets**
 Home Settings choices are **Slow**, **Balanced** (default) and **High detail**. They set screen-space error, simultaneous loads, cache size and sibling preload. The same controls are in the pause menu’s **Flight** tab. All three leave sibling preloading off.
 
+**Selective Greenery Replacement**
+A Bryant Park experiment in Pause → Environment. **Original** (startup default) shows the unmodified tiles. **Overlay** adds staggered double rows of London plane trees, perennial borders and lawn grass. **Clip** (the primary comparison) and **Flatten** also draw a fitted floor and discard tile fragments above the ground fit in two corridors. The cutoff is 1.20 m over walkways, 55 cm in beds (green channel > 0.15) and 85 cm elsewhere. **Clip** keeps the shading of surviving tiles. **Flatten** lowers the cutoff to 3 cm in dense tree or shrub interiors (mask weight ≥ 0.65) outside walkways and adds soil, turf and contact shading. Both exclude the carousel from clipping and reshading. Neither moves tile vertices. `Liftoff/GreeneryPlant` and `Liftoff/GreeneryPatch` draw Viewer-only geometry. Collision streaming and ground queries still use the original Cesium geometry.
+
+The Viewer clones the three plant materials from `Resources/GreeneryPlantInstanced` and enables GPU instancing on each clone. If the resource is missing, it looks up the plant shader by name. If model setup fails, the Viewer keeps Original for that visit and retries on re-entry.
+
+**Park frame and planting mask**
+Local metres around 40.75360, −73.98320. Positive U points toward Fifth Avenue and positive V toward W 42nd Street (29.1° east of north). The 256 × 256 mask spans ±112 m on both axes. Red marks tree ground outside beds, green marks beds, blue marks lawn and alpha stores combined tree and shrub contact light (1 means clear). The lawn spans U = −64…19.5 m and V = −30…26.5 m. Grass placement checks the full blade footprint and the turf mask stops one texel (0.875 m) inside the lawn to prevent filtering onto paving.
+
+Planting leaves 1.5 m around protected features, including the white stage tent, fountain, carousel and library. Three crossings per border exclude shrubs and bed shading while allowing tree crowns overhead. The terrain cut spans U = −80…22 m and V = 25.5…65 m or −62…−31.5 m, excluding the estimated carousel footprint at U = −47…−37 m, V = −51…−40 m.
+
+**Bryant Park fallback floor**
+One continuous quad at 14 cm below the ground fit extends beyond the cut to catch oblique views through missing terrain. It spans U = −95…52 m and V = −79…85 m. Four perimeter skirts reach 2 m below the fit (10 triangles total). The floor uses warm-gray gravel, shaded tree pits, mulch and turf. Lower patches of real paving can fall behind the floor. Check the streets, paths, library frontage and estimated landmark outlines on the physical Mac.
+
+**Bare-earth ground fit**
+A local plane fitted to refined main-tile samples on open lawn after settlement. Outliers are trimmed before refitting. Only a well-supported, nearly flat lawn permits a horizontal median fallback. A changed origin, load or local tile set invalidates the fit. Original remains effective until the fit succeeds.
+
 **Clouds**
 On Earth, the `FpvSky` skybox shader draws procedural clouds on a curved layer. **Partly Cloudy** and **Overcast** use different coverage and shading. **Clear** and **Hazy** have no cloud layer.
 
@@ -189,6 +205,7 @@ Specific to Patrick's setup; not part of the product.
 | Document | Purpose |
 |---|---|
 | `docs/GOOGLE_EARTH_README.md` | Pilot-facing user guide (install, API key, flying, troubleshooting) |
+| `docs/MULTIPLAYER.md` | Viewer multiplayer prototype setup, racing, simulator, and packet reference |
 | `docs/DRONE_CONTRACT.md` | The bridge protocol: ownership, units, wire messages, ground gate |
 | `docs/MACOS_PORT.md` | macOS build, loader, install, review history, open risks |
 | `docs/GOOGLE_EARTH_FLICKER_DIAGNOSIS.md` | VM rendering artifact investigation |
@@ -407,6 +424,20 @@ For anyone reading or changing `src/GoogleEarthViewer/Assets/Scripts`. Class nam
 | **Stats overlay** | `StatsOverlay` | The **Perf Overlay** in Flight |
 | **Self-test** | `SelfTest` | The F10 end-to-end check against a real Liftoff |
 | **Research cache** | `ResearchTileCache`, `ResearchTileCacheHost` | The opt-in on-disk tile cache served through a loopback listener |
+
+**Viewer multiplayer**
+
+| Say | Code | What it does |
+|---|---|---|
+| **Host / Client** | `MultiplayerRole.Host`, `MultiplayerRole.Client` | The Host Viewer manages the room roster, place and race and relays poses. Client Viewers connect to the Host. Each pilot runs a local offline Liftoff free flight. |
+| **Multiplayer session** | `MultiplayerSession` | Manages joining, hosting, peer poses and course transfer. Clients automatically follow the Host's place and discard unsaved remote courses on disconnect. |
+| **Multiplayer protocol** | `MpProtocol` | Viewer-to-Viewer UDP packet format, version 1 with the `PMEL` magic bytes. |
+| **Canonical height** | `ySea` | Pose height sent as Unity y plus the sender's Georeference height. The receiver subtracts its own Georeference height to recover Unity y. |
+| **LAN beacon** | `LanBeacon`-kind `MpLanBeaconPacket` | UDP broadcast that advertises a Host room and game port for LAN discovery. |
+| **Remote drone visual** | `RemoteDroneVisual` | Draws a peer's drone, propellers and trail from sampled poses. |
+| **Remote drone manager** | `RemoteDroneManager` | Maintains each peer's visual and applies sampled poses from the multiplayer session. |
+| **Multiplayer HUD** | `MultiplayerHud` | Draws room controls in the Pause Multiplayer tab and race status during Flight. |
+| **Multiplayer race mode** | `MultiplayerRaceMode` | Coordinates the grid, countdown and pilot progress for a synced race. The Host assigns a `raceId` to distinguish progress from different races. |
 
 **Built-in Render Pipeline (Built-in RP)**
 The Viewer uses Unity’s Built-in RP in Gamma color space. The drone proxy and Home globe use `Standard`. Trails and the map boundary use `Sprites/Default`. The four custom shaders use `UnityCG.cginc` for terrain (`CesiumMatteTerrain`), sky (`FpvSky`), the globe rim (`AtmosphereRim`) and portal views (`PortalWindow`).
@@ -684,8 +715,13 @@ Part of the Self-test: it withholds colliders so the drone must fall through. It
 **Viewer UI tour**
 The Viewer's opt-in `-ui-tour` run waits for Home to draw, clicks through Home and the Flight pause menu, checks state changes, and records screenshots and `report.json`. It checks compact cards, equal-width selectors and the pause-only shortcuts. It exercises Fly now, the place preview and launch pin, the pause drawer and Flight HUD, and the race manager and builder without saving pilot data. It creates and saves a race in memory, starts and restarts it, and launches it again from its preview row. It records control rectangles in window coordinates using the Viewer UI scale and the accumulated origin of scroll views and groups. Synthetic mouse passes bypass native scroll view and group clipping. The tour converts window positions to local coordinates and clips events against the requested pointer position, allowing captured drags and releases to cross clip boundaries. Leaving a clip restores an active parent event from `Ignore`. Repaints use native clipping. Drag deltas are divided by the Viewer UI scale. Failed interactions log the requested window and target-local mouse positions along with mouse capture state in `Player.log`. The tour captures the race manager, race builder, normal Flight HUD and upward views of clouds, including `10b_overcast_clouds.png`. The tour prefers Positano when available. After setting the camera pitch or changing to Overcast, it waits up to 120 seconds for the first cloud capture and up to 15 seconds for each later cloud capture. The active, enabled, unsuspended main tileset must report 100% live progress with current-load ground, full loading range, no place load, release, snapshot ground hold or portal teleport pending, and no tiles created in the last second. Both total and main active counts must reach 40 on Earth or 1 on the Moon. The view, detail settings, counts and geometry signature (`sig`, an order-independent 64-bit FNV-1a hash of active main tile bounds and mesh counts) must stay stable for 2.0 s. The tour rechecks immediately before each cloud capture. Writing each screenshot has a separate 8-second deadline. A timeout or changed state fails the step before the screenshot. The **host harness** (`tools/host_harness.sh`) accepts `tour`, `viewer+tour` and `build+tour` with an optional window size on line two. It stages an existing app in a private host cache and replaces that copy after a successful build. Build output is in `Build/.harness/build.log`, the Viewer log is `Build/.harness/Player.log`, and reports and screenshots go under `Build/.harness/out`.
 
+`UI tour trace` lines in `Player.log` mark startup, the first UI repaint, the first Home screenshot and entry into the Bryant Park tour. The screenshot write deadline starts after the end-of-frame wait, the capture request and two more frames. It cannot time out a stalled render loop.
+
+**Bryant Park tour**
+After the Positano and race checks, the tour loads Bryant Park once at Balanced detail (SSE 10 at 1280 × 720). At one settled overview pose, fit revision and geometry signature it captures Original (`greenery_before.png`), Clip (`greenery_after.png`), Overlay (`greenery_method_overlay.png`) and Flatten (`greenery_method_flatten.png`). The Environment drawer shows Clip selected in `greenery_in_app.png`. The Clip orbit circles (U, V) = (−24, 24) m at a radius of 10.5 m with a 68° vertical field of view. The eye and target sit 7.2 m and 5.4 m above their respective fitted ground heights. The 90 composited frames from `orbit/frame_0000.jpg` through `orbit/frame_0089.jpg` must keep the same geometry and legible live credits. Acceptance requires a 1280 × 720 physical run under 120 seconds, plus inspection for grounding, protected paths, tile seams and attribution. Confirm usage rights before running on Google-backed content.
+
 **Viewer shutdown**
-The Viewer stops the Home map and place preview, cancels place lookups, unlinks Liftoff and disposes Cesium tilesets before stopping the research cache proxy. It then releases the environment resources. `ViewerDiagnostics shutdown phase=` lines record the order and any phase errors. The map picker stops logging when shutdown begins.
+The Viewer stops the Home map and place preview, cancels place lookups, shuts down the multiplayer session, unlinks Liftoff, releases procedural greenery and disposes Cesium tilesets before stopping the research cache proxy. It then releases the environment resources. `ViewerDiagnostics shutdown phase=` lines record the order and any phase errors. The map picker stops logging when shutdown begins.
 
 **Fake peer** (`tools/fakepeer_drone.py`)
 A stand-in for either end of the bridge, used without the real program: it can pretend to be the Viewer (mode `valheim`, a leftover name; it sends a link, tiles or mesh objects, ground reports and the goggles heartbeat), or to be Liftoff (mode `liftoff`, circling a synthetic drone), and it can check a drone model file (`check-model`). Use it for protocol work when one end is unavailable.

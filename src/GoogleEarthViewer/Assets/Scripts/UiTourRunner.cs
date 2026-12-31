@@ -116,6 +116,7 @@ namespace LiftoffPassthru
                 _outDir = Path.GetFullPath(_outDir);
                 Directory.CreateDirectory(_outDir);
                 _instance = host.AddComponent<UiTourRunner>();
+                Debug.Log("UI tour trace: attached");
             }
             catch (Exception e)
             {
@@ -209,6 +210,7 @@ namespace LiftoffPassthru
         private void BeginControlFrame()
         {
             if (_controlFrame == Time.frameCount) return;
+            if (_controlFrame < 0) Debug.Log("UI tour trace: first UI repaint");
             _controlFrame = Time.frameCount;
             _controls.Clear();
         }
@@ -456,8 +458,17 @@ namespace LiftoffPassthru
         {
             string path = Path.Combine(_outDir, filename);
             if (File.Exists(path)) File.Delete(path);
+            bool firstHome = filename == "01_home.png";
+            if (firstHome) Debug.Log("UI tour trace: waiting for Home end of frame");
             yield return new WaitForEndOfFrame();
+            if (firstHome) Debug.Log("UI tour trace: Home end of frame");
+            if (_capturingBryant)
+            {
+                VerifyMapStillSettled(filename);
+                VerifyGreenery(BryantParkGreenery.Instance.Mode);
+            }
             ScreenCapture.CaptureScreenshot(path);
+            if (firstHome) Debug.Log("UI tour trace: Home screenshot requested");
             yield return Frames(2);
             float deadline = Time.realtimeSinceStartup + 8f;
             while (Time.realtimeSinceStartup < deadline && !(File.Exists(path) && new FileInfo(path).Length > 0))
@@ -676,9 +687,12 @@ namespace LiftoffPassthru
             public bool PortalPending => _portal.pending;
 
             public bool Matches(in SettlementState other) =>
+                _position == other._position && _rotation.Equals(other._rotation) &&
+                _fov == other._fov && SameMap(other);
+
+            public bool SameMap(in SettlementState other) =>
                 Active == other.Active && MainActive == other.MainActive && Sig == other.Sig &&
-                _cameraId == other._cameraId && _position == other._position && _rotation.Equals(other._rotation) &&
-                _fov == other._fov && _pitch == other._pitch && _origin.Equals(other._origin) &&
+                _cameraId == other._cameraId && _pitch == other._pitch && _origin.Equals(other._origin) &&
                 _portal.Equals(other._portal) && _detail.Equals(other._detail) && _screen.Equals(other._screen);
         }
 
@@ -785,9 +799,269 @@ namespace LiftoffPassthru
 
         private static int PresetIndex(string preset) => Array.FindIndex(ViewerConfig.Presets, value => value.name == preset);
 
+        private int _greeneryFit;
+        private bool _capturingBryant;
+        private FlightCamera.TourCameraPose _lockedPose;
+        private static float BryantBudget => (float)(138.0 - Time.realtimeSinceStartupAsDouble);
+
+        private const float OrbitEyeHeight = 7.2f, OrbitTargetHeight = 5.4f, OrbitFov = 68f;
+
+        private static FlightCamera.TourCameraPose LookAt(Vector3 eye, Vector3 target, float fov) =>
+            new FlightCamera.TourCameraPose(eye, Quaternion.LookRotation(target - eye, Vector3.up), fov);
+
+        private static FlightCamera.TourCameraPose ComparisonPose(BryantParkGreenery greenery, float? provisional = null)
+        {
+            Vector3 eye = greenery.ParkWorld(-88f, -6f), target = greenery.ParkWorld(-30f, 0f);
+            if (provisional.HasValue) eye.y = target.y = provisional.Value;
+            return LookAt(eye + Vector3.up * 95f, target + Vector3.up * 2f, 58f);
+        }
+
+        private static FlightCamera.TourCameraPose OrbitPose(BryantParkGreenery greenery, int i, int count,
+            float? provisional = null)
+        {
+            var hero = BryantParkGreenery.Hero;
+            const float radius = BryantParkGreenery.OrbitInspectionRadius;
+            float angle = 2f * Mathf.PI * i / count;
+            Vector3 eye = greenery.ParkWorld(hero.x + radius * Mathf.Cos(angle), hero.y + radius * Mathf.Sin(angle));
+            Vector3 target = greenery.ParkWorld(hero.x, hero.y);
+            if (provisional.HasValue) eye.y = target.y = provisional.Value;
+            return LookAt(eye + Vector3.up * OrbitEyeHeight, target + Vector3.up * OrbitTargetHeight, OrbitFov);
+        }
+
+        private static void VerifyPose(Camera camera, FlightCamera.TourCameraPose pose)
+        {
+            Require(camera && (camera.transform.position - pose.Position).sqrMagnitude < 1e-6f &&
+                Mathf.Abs(Quaternion.Dot(camera.transform.rotation, pose.Rotation)) > .999999f &&
+                Mathf.Approximately(camera.fieldOfView, pose.VerticalFov) &&
+                Mathf.Approximately(camera.nearClipPlane, .3f) && Mathf.Approximately(camera.farClipPlane, 6000f),
+                "Greenery camera pose changed.");
+        }
+
+        private void VerifyGreenery(GreeneryMode mode)
+        {
+            var greenery = BryantParkGreenery.Instance;
+            var world = WorldTiles.Instance;
+            var env = EnvironmentController.Instance;
+            Require(greenery.GroundReady && greenery.FitRevision == _greeneryFit && greenery.Mode == mode &&
+                Shader.GetGlobalFloat("_GreeneryMode") == (float)mode, "Greenery fit or mode changed.");
+            Require(env.Sky == EnvironmentController.SkyPreset.Clear && env.TimeOfDayHours == 14f &&
+                env.FogEnabled && !env.IsHeadlightActive &&
+                world.Tileset.maximumScreenSpaceError == ViewerConfig.Presets[1].sse * Mathf.Max(1f, Screen.height / 1080f),
+                "Greenery lighting or tile detail changed.");
+            Require(!ResearchTileCacheHost.Enabled && world.Tileset.showCreditsOnScreen &&
+                CesiumForUnity.CesiumCreditSystem.GetDefaultCreditSystem().gameObject.activeInHierarchy,
+                "Live credits unavailable.");
+        }
+
+        private IEnumerator WaitForGreeneryGround(float timeoutSeconds)
+        {
+            double deadline = Time.realtimeSinceStartupAsDouble + timeoutSeconds;
+            while (!BryantParkGreenery.Instance.GroundReady && Time.realtimeSinceStartupAsDouble < deadline)
+                yield return null;
+            Require(BryantParkGreenery.Instance.GroundReady, "Bryant Park has no supported bare-earth fit.");
+        }
+
+        private IEnumerator CaptureGreeneryMode(GreeneryMode mode, string filename)
+        {
+            BeginStep("Bryant Park " + filename, "capture");
+            if (!HomeMenu.Paused) BryantParkGreenery.Instance.SetMode(mode);
+            yield return Frames(2);
+            VerifyPose(Camera.main, _lockedPose);
+            VerifyGreenery(mode);
+            VerifyMapStillSettled(filename);
+            yield return Capture(filename);
+            VerifyMapStillSettled(filename);
+            VerifyGreenery(mode);
+            VerifyPose(Camera.main, _lockedPose);
+            _step.after = $"fit={_greeneryFit} sig={_lastSettledState.Value.Sig:X16}";
+            _step.passed = true;
+        }
+
+        private void CheckGreenerySelector()
+        {
+            CheckSegments("pause.env.greenery", 4);
+            Rect view = Target("pause.env.viewport"), item = Target("pause.env.greenery.3");
+            Require(item.xMin >= view.xMin && item.xMax <= view.xMax &&
+                item.yMin >= view.yMin && item.yMax <= view.yMax, "Clip is outside the Environment drawer.");
+        }
+
+        private IEnumerator CaptureBryantGreenery(HomeMenu home)
+        {
+            BeginStep("Bryant Park ground and comparison view", "load");
+            Require(BryantBudget > 0, "No time remaining for Bryant Park.");
+            _capturingBryant = true;
+            var world = WorldTiles.Instance;
+            var greenery = BryantParkGreenery.Instance;
+            var flight = FlightCamera.Instance;
+            var camera = Camera.main;
+            var env = EnvironmentController.Instance;
+            Require(world && greenery && flight && camera && env && !Link.Instance.LinkRequested,
+                "Bryant Park requires an unlinked Earth overview.");
+            if (_size.x == 1280 && _size.y == 720)
+                Require(Screen.width == 1280 && Screen.height == 720, "Expected a 1280 × 720 player framebuffer.");
+            var version = GetComponent<VersionOverlay>();
+            bool fps = FpsCounter.Visible, stats = StatsOverlay.Visible, badge = version && version.enabled;
+            var previous = flight.TourCameraPoseOverride;
+            var coverage = new List<Camera>();
+            bool completed = false;
+            void Trace(string stage) => Debug.Log(FormattableString.Invariant(
+                $"UI tour trace: {stage} CaptureBryantGreenery elapsed={Time.realtimeSinceStartupAsDouble:F2}s preset={ViewerKey.Config.PresetName} SSE={world.Tileset?.maximumScreenSpaceError:0.###} ground={greenery.GroundReady} anchors={greenery.AnchorHits}"));
+            Trace("enter");
+            try
+            {
+                if (!HomeMenu.Open)
+                {
+                    HomeMenu.Open = true;
+                    yield return Frames(2);
+                }
+                while (world.Releasing) yield return null;
+                FpsCounter.Visible = StatsOverlay.Visible = false;
+                if (version) version.enabled = false;
+                // PresetName tolerates small SSE differences, but the capture check requires the exact value.
+                if (PresetIndex(ViewerKey.Config.PresetName) != 1 ||
+                    ViewerKey.Config.maximumScreenSpaceError != ViewerConfig.Presets[1].sse)
+                    world.SetPreset(1);
+                env.SetTimeOfDay(14f);
+                env.SetSky(EnvironmentController.SkyPreset.Clear);
+                env.SetFogEnabled(true);
+                env.SetHeadlight(false);
+                PlaceController.Instance.GoTo(40.75360, -73.98320, "Bryant Park", null);
+                greenery.PrepareForTour();
+                Require(greenery.AtSite, "Bryant Park is unavailable.");
+                float ground;
+                while (world.PlaceLoadPending || world.Releasing || !greenery.TryProvisionalGround(out ground))
+                    yield return null;
+                flight.TourCameraPoseOverride = ComparisonPose(greenery, ground);
+
+                // Have Cesium load all four orbit headings during the same traversal as the overview.
+                for (int i = 0; i < 4; i++)
+                {
+                    var view = new GameObject("Greenery coverage").AddComponent<Camera>();
+                    coverage.Add(view);
+                    view.enabled = false;
+                    view.cullingMask = 0;
+                    view.fieldOfView = 72f;
+                    view.aspect = 16f / 9f;
+                    view.farClipPlane = 400f;
+                    var pose = OrbitPose(greenery, i, 4, ground);
+                    view.transform.SetPositionAndRotation(pose.Position, pose.Rotation);
+                    world.RegisterExtraCamera(view);
+                }
+                yield return null;
+                yield return WaitForMapFullyLoaded(BryantBudget);
+                yield return WaitForGreeneryGround(Mathf.Min(8f, BryantBudget));
+                _lockedPose = ComparisonPose(greenery);
+                flight.TourCameraPoseOverride = _lockedPose;
+                yield return null;
+                yield return WaitForMapFullyLoaded(BryantBudget);
+                yield return WaitForGreeneryGround(Mathf.Min(8f, BryantBudget));
+                VerifyPose(camera, _lockedPose);
+                _greeneryFit = greenery.FitRevision;
+                VerifyGreenery(GreeneryMode.Original);
+                Trace("pose locked");
+                _step.passed = true;
+
+                yield return CaptureGreeneryMode(GreeneryMode.Original, "greenery_before.png");
+                yield return CaptureGreeneryMode(GreeneryMode.Clip, "greenery_after.png");
+                yield return CaptureGreeneryMode(GreeneryMode.Overlay, "greenery_method_overlay.png");
+                yield return CaptureGreeneryMode(GreeneryMode.Flatten, "greenery_method_flatten.png");
+                HomeMenu.SetPaused(true);
+                yield return Frames(2);
+                yield return Change("Open Environment", "pause.tab.environment", () => home.PauseTabForTour, 1);
+                home.ScrollPauseEnvironmentForTour();
+                yield return Frames(2);
+                CheckGreenerySelector();
+                yield return Change("Select Clip", "pause.env.greenery.3", () => greenery.Mode, GreeneryMode.Clip);
+                CheckGreenerySelector();
+                yield return CaptureGreeneryMode(GreeneryMode.Clip, "greenery_in_app.png");
+                yield return Change("Resume after greenery", "pause.btn.resume", () => HomeMenu.Paused, false);
+                yield return CaptureGreeneryOrbit(camera);
+                completed = true;
+            }
+            finally
+            {
+                flight.TourCameraPoseOverride = previous;
+                greenery.SetMode(GreeneryMode.Original);
+                foreach (var view in coverage)
+                {
+                    world.UnregisterExtraCamera(view);
+                    Destroy(view.gameObject);
+                }
+                FpsCounter.Visible = fps;
+                StatsOverlay.Visible = stats;
+                if (version) version.enabled = badge;
+                _capturingBryant = false;
+                Trace(completed ? "finished" : "aborted");
+            }
+        }
+
+        private IEnumerator CaptureGreeneryOrbit(Camera camera)
+        {
+            BeginStep("Bryant Park orbit", "capture");
+            var flight = FlightCamera.Instance;
+            var greenery = BryantParkGreenery.Instance;
+            Require(greenery.OrbitIsClear(), "No clear orbit through the generated crowns.");
+            string directory = Path.Combine(_outDir, "orbit");
+            Directory.CreateDirectory(directory);
+            VerifyMapStillSettled("orbit");
+            var baseline = _lastSettledState.Value;
+            var world = WorldTiles.Instance;
+            var manager = CesiumForUnity.CesiumCameraManager.GetOrCreate(world.Georeference.gameObject);
+            bool useMain = manager.useMainCamera;
+            var previous = flight.TourCameraPoseOverride;
+            var pixels = new Texture2D(Screen.width, Screen.height, TextureFormat.RGB24, false, false);
+            var fixedView = new GameObject("Greenery overview coverage").AddComponent<Camera>();
+            try
+            {
+                // Keep the settled overview in Cesium's camera list while the real player camera moves.
+                fixedView.enabled = false;
+                fixedView.cullingMask = 0;
+                fixedView.fieldOfView = camera.fieldOfView;
+                fixedView.aspect = camera.aspect;
+                fixedView.nearClipPlane = camera.nearClipPlane;
+                fixedView.farClipPlane = camera.farClipPlane;
+                fixedView.transform.SetPositionAndRotation(_lockedPose.Position, _lockedPose.Rotation);
+                world.RegisterExtraCamera(fixedView);
+                world.TourCoverageCamera = fixedView;
+                manager.useMainCamera = false;
+                var endOfFrame = new WaitForEndOfFrame();
+                for (int i = 0; i < 90; ++i)
+                {
+                    Require(BryantBudget > 0, "Orbit exceeded the tour deadline.");
+                    var pose = OrbitPose(greenery, i, 90);
+                    flight.TourCameraPoseOverride = pose;
+                    yield return endOfFrame;
+                    VerifyPose(camera, pose);
+                    VerifyGreenery(GreeneryMode.Clip);
+                    string reason = CheckSettlement(out var state, out _, out _);
+                    Require(reason == null && state.Sig == baseline.Sig && state.SameMap(baseline),
+                        $"Orbit frame {i} changed geometry or load state ({reason}, sig={state.Sig:X16}).");
+                    Require(!RenderTexture.active && !camera.targetTexture, "Orbit requires the composited player framebuffer.");
+                    pixels.ReadPixels(new Rect(0, 0, pixels.width, pixels.height), 0, 0, false);
+                    File.WriteAllBytes(Path.Combine(directory, $"frame_{i:D4}.jpg"), pixels.EncodeToJPG(92));
+                    if (i < 89) yield return null;
+                }
+                _step.after = $"90 frames {pixels.width}x{pixels.height} radius={BryantParkGreenery.OrbitInspectionRadius} sig={baseline.Sig:X16}";
+                _step.passed = true;
+            }
+            finally
+            {
+                manager.useMainCamera = useMain;
+                world.TourCoverageCamera = null;
+                world.UnregisterExtraCamera(fixedView);
+                Destroy(fixedView.gameObject);
+                Destroy(pixels);
+                flight.TourCameraPoseOverride = previous;
+                camera.transform.SetPositionAndRotation(_lockedPose.Position, _lockedPose.Rotation);
+                camera.fieldOfView = _lockedPose.VerticalFov;
+            }
+        }
+
         private IEnumerator Tour(HomeMenu home, Action restoreDetail, Action restoreEnvironment)
         {
+            Debug.Log("UI tour trace: enter Tour()");
             string thumbnailFiles = ThumbnailFileState();
+            Debug.Log("UI tour trace: thumbnails scanned");
             BeginStep("Home layout", "inspect");
             float deadline = Time.realtimeSinceStartup + 3f;
             while (!KeyPrompt.Active && (!HomeMenu.Open || !_controls.ContainsKey("home.places.panel")) &&
@@ -795,7 +1069,9 @@ namespace LiftoffPassthru
             Require(!KeyPrompt.Active, "Home is blocked. Configure the Google Maps API key in the Viewer before running the tour.");
             Require(HomeMenu.Open, "Home did not open before the tour timed out.");
             CheckHomeLayout(requireThumbnail: true);
+            Debug.Log("UI tour trace: capturing 01_home.png");
             yield return Capture("01_home.png");
+            Debug.Log("UI tour trace: captured 01_home.png");
             _step.passed = true;
 
             BeginStep("Home thumbnail arrow selection", "inspect");
@@ -1162,6 +1438,8 @@ namespace LiftoffPassthru
                 _step.after = "Earth cloud environment unavailable";
             }
 
+            yield return CaptureBryantGreenery(home);
+
             BeginStep("Thumbnail disk write suppression", "inspect");
             Require(SuppressDiskWrites && ThumbnailFileState() == thumbnailFiles,
                 "The place thumbnail directory changed during the UI tour.");
@@ -1176,6 +1454,7 @@ namespace LiftoffPassthru
 
         private IEnumerator Start()
         {
+            Debug.Log(ViewerKey.Mask($"UI tour trace: start size={_size.x}x{_size.y}"));
             Application.logMessageReceived += CaptureException;
             if (_size.x >= 3840 && _size.y >= 2160)
             {
@@ -1189,7 +1468,9 @@ namespace LiftoffPassthru
             {
                 Screen.SetResolution(_size.x, _size.y, FullScreenMode.Windowed);
             }
+            Debug.Log("UI tour trace: waiting for four startup frames");
             yield return Frames(4);
+            Debug.Log("UI tour trace: startup frames complete");
 
             var cfg = ViewerKey.Config;
             var detail = (cfg.tilePreset, cfg.maximumScreenSpaceError, cfg.culledScreenSpaceError,
@@ -1226,6 +1507,7 @@ namespace LiftoffPassthru
                     object current;
                     try
                     {
+                        if (_capturingBryant) Require(BryantBudget > 0, "Bryant Park exceeded the 138-second tour deadline.");
                         if (!routine.MoveNext())
                         {
                             stack.Pop();
@@ -1266,6 +1548,11 @@ namespace LiftoffPassthru
 
             yield return Frames(2);
             Application.logMessageReceived -= CaptureException;
+            BeginStep("Tour timing", "inspect");
+            double elapsed = Time.realtimeSinceStartupAsDouble;
+            _step.after = FormattableString.Invariant($"{elapsed:0.000}s");
+            _step.passed = elapsed < 120.0;
+            if (!_step.passed) _step.error = "Tour exceeded the 120-second acceptance budget.";
             _report.passed = _report.exceptions.Count == 0 && _report.steps.TrueForAll(step => step.passed || step.skipped);
             var camera = Camera.main;
             _report.width = Screen.width;

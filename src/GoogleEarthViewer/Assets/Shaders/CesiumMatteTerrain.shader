@@ -17,7 +17,7 @@ Shader "Liftoff/CesiumMatteTerrain"
         Pass
         {
             CGPROGRAM
-            #pragma target 3.0
+            #pragma target 3.5
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
@@ -31,6 +31,9 @@ Shader "Liftoff/CesiumMatteTerrain"
             float4 _EnvFogParams;
             half _EnvExposure, _EnvNightAmount;
             float4 _DroneLightPos, _DroneLightDir, _DroneLightParams;
+
+            #define GREENERY_ENV_DECLARED
+            #include "GreeneryCommon.cginc"
 
             struct appdata
             {
@@ -67,22 +70,42 @@ Shader "Liftoff/CesiumMatteTerrain"
             half4 frag(v2f i) : SV_Target
             {
                 half4 albedo = tex2D(_baseColorTexture, i.uv) * _baseColorFactor;
-                half3 lighting = _EnvTint.rgb * _EnvExposure;
-                lighting += half3(0.025h, 0.042h, 0.075h) * _EnvNightAmount;
-                if (_DroneLightParams.z > 0.001)
+                if (_GreeneryMode > 1.5 && _GreeneryGroundPlane.w > 0.5)
                 {
-                    float3 toTile = i.worldPos - _DroneLightPos.xyz;
-                    float distanceToLight = max(length(toTile), 0.001);
-                    float cone = dot(toTile / distanceToLight, _DroneLightDir.xyz);
-                    float beam = smoothstep(_DroneLightParams.y, _DroneLightParams.w, cone);
-                    float reach = saturate(1.0 - distanceToLight / _DroneLightParams.x);
-                    lighting += _DroneLightColor.rgb * (_DroneLightParams.z * beam * reach * reach);
+                    float groundY = GreeneryGroundY(i.worldPos);
+                    float3 projected = float3(i.worldPos.x, groundY, i.worldPos.z);
+                    float2 uv = GreeneryUV(projected);
+                    if (all(uv >= 0.0) && all(uv <= 1.0))
+                    {
+                        float2 park = (uv - 0.5) * 224.0;
+                        float h = i.worldPos.y - groundY;
+                        bool flatten = _GreeneryMode > 1.5 && _GreeneryMode < 2.5;
+                        half4 mask = tex2D(_GreeneryMaskTex, uv);
+                        half canopy = max(mask.r, mask.g);
+                        bool walkway = (park.y >= 25.5 && park.y <= 31.5) ||
+                                       (park.y >= -35.5 && park.y <= -31.5);
+                        bool protectedCarousel = GreeneryInRect(park, _GreeneryCarouselKeep);
+                        bool inside = GreeneryInRemovalFootprint(park) && !protectedCarousel;
+                        float threshold = walkway ? 1.20 : (mask.g > 0.15h ? 0.55 : 0.85);
+                        if (flatten && !walkway && canopy >= 0.65h)
+                            threshold = 0.03;
+                        if (inside && h > threshold)
+                            clip(-1.0);
+
+                        if (flatten && !protectedCarousel)
+                        {
+                            half variation = GreeneryVariation(uv);
+                            albedo.rgb = lerp(albedo.rgb, GreenerySoil(variation), canopy * 0.70h);
+                            half3 turf = half3(0.25h, 0.34h, 0.13h) * variation;
+                            albedo.rgb = lerp(albedo.rgb, turf, mask.b * 0.32h);
+                            albedo.rgb *= mask.a;
+                        }
+                    }
                 }
-                half4 color = half4(albedo.rgb * lighting, 1);
+                half4 color = half4(albedo.rgb * GreeneryLighting(i.worldPos), 1);
                 if (_EnvFogParams.z > 0.0 && _EnvFogParams.y > 0.0)
                 {
-                    float fogStart = lerp(_EnvFogParams.x, _EnvFogParams.x * 0.45, saturate(_EnvFogParams.w));
-                    float fogAmount = smoothstep(fogStart, _EnvFogParams.y, length(i.worldPos - _WorldSpaceCameraPos));
+                    float fogAmount = GreeneryFogAmount(length(i.worldPos - _WorldSpaceCameraPos));
                     color.rgb = lerp(color.rgb, _EnvFogColor.rgb, fogAmount * _EnvFogParams.z);
                 }
                 return color;

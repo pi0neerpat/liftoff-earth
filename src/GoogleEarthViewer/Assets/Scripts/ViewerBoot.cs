@@ -44,6 +44,7 @@ namespace LiftoffPassthru
             if (FlightCamera.ViewerDiagnostics) host.AddComponent<ViewerRuntimeDiagnostics>();
             if (!Object.FindObjectOfType<EnvironmentController>()) host.AddComponent<EnvironmentController>();
             host.AddComponent<WorldTiles>();
+            host.AddComponent<BryantParkGreenery>();
             // Google tiles stream in over the network: Liftoff must wait for ground before launch (contract, ground gate).
             Link.Instance.GroundGate = true;
             host.AddComponent<WorldStream>();
@@ -51,6 +52,9 @@ namespace LiftoffPassthru
             host.AddComponent<PlaceController>();
             if (!Object.FindObjectOfType<RaceController>()) host.AddComponent<RaceController>();
             host.AddComponent<HomeMenu>();
+            host.AddComponent<MultiplayerSession>();
+            host.AddComponent<RemoteDroneManager>();
+            host.AddComponent<MultiplayerHud>();
             host.AddComponent<SelfTest>();
             host.AddComponent<KeyPrompt>();
             UiTourRunner.TryAttach(host);
@@ -75,7 +79,9 @@ namespace LiftoffPassthru
             Debug.Log("ViewerDiagnostics shutdown phase=begin");
             RunShutdownPhase("home_ui", () => { var home = Object.FindObjectOfType<HomeMenu>(); if (home) home.Shutdown(); });
             RunShutdownPhase("place", () => { if (PlaceController.Instance) PlaceController.Instance.Shutdown(); });
+            RunShutdownPhase("multiplayer", () => { if (MultiplayerSession.Instance) MultiplayerSession.Instance.Shutdown(); });
             RunShutdownPhase("link", () => { if (Link.Instance) Link.Instance.Shutdown(); });
+            RunShutdownPhase("greenery", () => { if (BryantParkGreenery.Instance) BryantParkGreenery.Instance.Shutdown(); });
             RunShutdownPhase("world_tiles", () => { if (WorldTiles.Instance) WorldTiles.Instance.Shutdown(); });
             RunShutdownPhase("research_cache", () => ResearchTileCacheHost.Stop(quitting: true));
             RunShutdownPhase("environment", () => { if (EnvironmentController.Instance) EnvironmentController.Instance.Shutdown(); });

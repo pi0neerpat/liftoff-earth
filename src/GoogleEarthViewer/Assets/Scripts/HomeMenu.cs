@@ -14,6 +14,7 @@ namespace LiftoffPassthru
     /// </summary>
     internal sealed class HomeMenu : MonoBehaviour
     {
+        internal static HomeMenu Instance { get; private set; }
         internal enum AppMode { Home, Flight }
         internal static AppMode Mode = AppMode.Home;
         internal static bool Open
@@ -49,6 +50,12 @@ namespace LiftoffPassthru
         internal Rect PreviewViewportForTour { get; private set; }
         internal void ScrollPreviewByForTour(float logicalDelta) => _previewScroll.y = Mathf.Max(0f, _previewScroll.y + logicalDelta);
         internal int PauseTabForTour => _pauseTab;
+        private float _environmentScrollMax;
+
+        internal void ScrollPauseEnvironmentForTour()
+        {
+            if (UiTourRunner.Active && Paused && _pauseTab == 1) _pauseScroll.y = _environmentScrollMax;
+        }
         internal int SelectedThumbnailRowForTour => _selected;
         internal void SelectNextPlaceForTour() => MoveSelection(1, _sortedPlaces.Count + 1);
         internal int FirstVisiblePlaceRecentIndexForTour => _sortedPlaces.Count > 0 ? _sortedPlaces[0] : -1;
@@ -60,7 +67,7 @@ namespace LiftoffPassthru
         }
         internal void ScrollTopForTour() { _scroll = Vector2.zero; }
         private static bool _resumeGoggles;
-        internal static void ClearPause() { Paused = false; _resumeGoggles = false; }
+        internal static void ClearPause() { Paused = false; _resumeGoggles = false; Typing = false; }
         /// <summary>True while a Home text field has the keyboard.</summary>
         internal static bool Typing;
 
@@ -98,8 +105,8 @@ namespace LiftoffPassthru
         private PlaceCacheInfo[] _placeCacheInfo = new PlaceCacheInfo[0];
         private List<int> _sortedPlaces = new List<int>();
         private static readonly string[] SortLabels = { "Favorites", "Recent", "A-Z" };
-        private static readonly string[] PauseTabs = { "Flight", "Environment" };
-        private static readonly string[] PauseTabIds = { "pause.tab.flight", "pause.tab.environment" };
+        private static readonly string[] PauseTabs = { "Flight", "Environment", "Multiplayer" };
+        private static readonly string[] PauseTabIds = { "pause.tab.flight", "pause.tab.environment", "pause.tab.multiplayer" };
         private static readonly string[] DetailLabels = { "Slow", "Balanced", "High detail" };
         private static readonly (string key, string description)[] PauseHotkeys =
         {
@@ -113,6 +120,7 @@ namespace LiftoffPassthru
             ("L / U", "Link / Unlink Liftoff"),
             ("F5", "Reload tileset"),
         };
+        private static readonly string[] GreeneryLabels = { "Original", "Overlay", "Flatten", "Clip" };
         private static readonly string[] SkyLabels = { "Clear", "Partly Cloudy", "Overcast", "Hazy" };
         private static readonly string[] TimeLabels = { "Dawn", "Day", "Golden", "Dusk", "Night" };
         private static int _shownMinute = -1;
@@ -160,6 +168,7 @@ namespace LiftoffPassthru
 
         private void Awake()
         {
+            Instance = this;
             _map = new MapPicker(this);
             _previewMap = new MapPicker(this);
         }
@@ -319,8 +328,24 @@ namespace LiftoffPassthru
             return resume;
         }
 
+        internal void OpenMultiplayerTab()
+        {
+            if (Open || KeyPrompt.Active) return;
+            _pauseTab = 2;
+            _pauseScroll = Vector2.zero;
+            SetPaused(true);
+        }
+
+        internal void ToggleMultiplayerTab()
+        {
+            if (Open || KeyPrompt.Active) return;
+            if (Paused && _pauseTab == 2) SetPaused(false);
+            else OpenMultiplayerTab();
+        }
+
         internal static void SetPaused(bool pause)
         {
+            if (!pause) { Typing = false; GUIUtility.keyboardControl = 0; }
             if (Paused == pause) return;
             Paused = pause;
             var link = Link.Instance;
@@ -334,7 +359,13 @@ namespace LiftoffPassthru
             }
             else
             {
-                if (link && link.LinkRequested) link.SendSettings(("Paused", "0"));
+                bool gridHold = MultiplayerSession.Instance && MultiplayerSession.Instance.RaceMode != null &&
+                    MultiplayerSession.Instance.RaceMode.GridPaused;
+                if (link && link.LinkRequested)
+                {
+                    if (gridHold) link.SendSettings(("Paused", "1"));
+                    else link.SendSettings(("Paused", "0"));
+                }
                 if (ConsumeResumeGoggles()) FlightCamera.RequestAutoGoggles();
             }
         }
@@ -826,6 +857,7 @@ namespace LiftoffPassthru
 
         private void OnDestroy()
         {
+            if (Instance == this) Instance = null;
             Open = false; Typing = false;
             Shutdown();
             EndShiftedFlight();
@@ -1121,18 +1153,32 @@ namespace LiftoffPassthru
 
             y += 48f;
             int tab = UiControls.Segmented(new Rect(x, y, width, 34f), PauseTabs, _pauseTab, null, PauseTabIds, out _);
-            if (tab != _pauseTab) { _pauseTab = tab; _pauseScroll = Vector2.zero; }
+            if (tab != _pauseTab)
+            {
+                _pauseTab = tab;
+                _pauseScroll = Vector2.zero;
+                GUI.FocusControl(null);
+                GUIUtility.keyboardControl = 0;
+                Typing = false;
+            }
             y += 42f;
             var view = new Rect(x, y, width, card.yMax - 12f - y);
             float contentHeight = _pauseTab == 0 ? (RaceController.Instance ? 340f : 220f)
-                : WorldTiles.Instance && WorldTiles.Instance.IsMoon ? 54f : 325f;
+                : _pauseTab == 2 ? Mathf.Max(220f, MultiplayerHud.Instance ? MultiplayerHud.Instance.PauseContentHeight : 220f)
+                : WorldTiles.Instance && WorldTiles.Instance.IsMoon ? 54f : 391f;
+            if (_pauseTab == 1 && UiTourRunner.Active)
+            {
+                _environmentScrollMax = Mathf.Max(0f, contentHeight - view.height);
+                UiTourRunner.RecordControl("pause.env.viewport", view);
+            }
             bool scroll = contentHeight > view.height;
             float contentWidth = width - (scroll ? 12f : 0f);
             var skin = GUI.skin;
             GUI.skin = HomeSkin.Skin;
             _pauseScroll = UiTourRunner.BeginScrollView(view, _pauseScroll, new Rect(0f, 0f, contentWidth, contentHeight), false, scroll);
             if (_pauseTab == 0) DrawPauseFlight(0f, 0f, contentWidth);
-            else DrawPauseEnvironment(0f, 0f, contentWidth);
+            else if (_pauseTab == 1) DrawPauseEnvironment(0f, 0f, contentWidth);
+            else MultiplayerHud.Instance?.DrawPauseTab(contentWidth);
             UiTourRunner.EndScrollView();
             GUI.skin = skin;
         }
@@ -1214,6 +1260,7 @@ namespace LiftoffPassthru
             var env = EnvironmentController.Instance;
             if (!env) return;
 
+            float greeneryY = y + 309f;
             UiControls.InsetCard(new Rect(x, y, width, 185f));
             x += 10f;
             y += 8f;
@@ -1244,6 +1291,22 @@ namespace LiftoffPassthru
             y += 36f;
             if (UiControls.ToggleRow(new Rect(x, y, width, 33f), "Night Headlight", null, env.IsHeadlightActive, "pause.toggle.headlight") != env.IsHeadlightActive)
                 env.ToggleHeadlight();
+
+            var greenery = BryantParkGreenery.Instance;
+            bool available = greenery && greenery.Available;
+            UiControls.InsetCard(new Rect(x - 10f, greeneryY, width + 20f, 72f));
+            GUI.Label(new Rect(x, greeneryY + 7f, 100f, 22f), "Greenery", HomeSkin.Heading);
+            if (!available || !greenery.GroundReady)
+                GUI.Label(new Rect(x + 100f, greeneryY + 7f, width - 100f, 22f),
+                    available ? "Preparing ground…" :
+                    ResearchTileCacheHost.Enabled ? "Turn off Tile cache in Home" : "Bryant Park only", HomeSkin.Note);
+            bool enabled = GUI.enabled;
+            GUI.enabled = enabled && available;
+            int mode = greenery ? (int)greenery.Mode : 0;
+            int choice = UiControls.Segmented(new Rect(x, greeneryY + 33f, width, 32f), GreeneryLabels,
+                mode, "pause.env.greenery");
+            GUI.enabled = enabled;
+            if (available && choice != mode) greenery.SetMode((GreeneryMode)choice);
         }
 
         private static void DrawHotkeys(Rect hud)

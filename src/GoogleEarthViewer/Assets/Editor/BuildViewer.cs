@@ -65,7 +65,8 @@ namespace LiftoffPassthru
 
             // Shaders found by name at run time are stripped from a player build unless forced in.
             foreach (var name in new[] { "Standard", "Sprites/Default", "Unlit/Color", "Liftoff/AtmosphereRim",
-                "Liftoff/CesiumMatteTerrain", "Liftoff/FpvSky", "Liftoff/PortalWindow" }) EnsureShaderIncluded(name);
+                "Liftoff/CesiumMatteTerrain", "Liftoff/FpvSky", "Liftoff/PortalWindow",
+                "Liftoff/GreeneryPlant", "Liftoff/GreeneryPatch" }) EnsureShaderIncluded(name);
 
             PlayerSettings.productName = "Liftoff Earth";
             PlayerSettings.runInBackground = true;               // keep streaming and heartbeating while Liftoff has focus

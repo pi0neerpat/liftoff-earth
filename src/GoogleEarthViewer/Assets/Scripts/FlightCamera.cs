@@ -14,6 +14,21 @@ namespace LiftoffPassthru
     {
         internal static FlightCamera Instance;
         internal float? TourSkyPitchOverride { get; set; }
+        internal readonly struct TourCameraPose
+        {
+            internal readonly Vector3 Position;
+            internal readonly Quaternion Rotation;
+            internal readonly float VerticalFov;
+
+            internal TourCameraPose(Vector3 position, Quaternion rotation, float verticalFov)
+            {
+                Position = position;
+                Rotation = rotation;
+                VerticalFov = verticalFov;
+            }
+        }
+
+        internal TourCameraPose? TourCameraPoseOverride { get; set; }
         internal static bool AutoGogglesPending;
         internal static void RequestAutoGoggles() { AutoGogglesPending = true; }
         internal bool GogglesOn;
@@ -87,6 +102,9 @@ namespace LiftoffPassthru
         private void Update()
         {
             var race = RaceController.Instance;
+            if (!HomeMenu.Open && !KeyPrompt.Active && !HomeMenu.Typing && !(race && race.IsBuilderActive)
+                && Input.GetKeyDown(ViewerSettings.KeyMultiplayer))
+                HomeMenu.Instance?.ToggleMultiplayerTab();
             bool flightInput = !HomeMenu.Open && !HomeMenu.Paused && !KeyPrompt.Active && !HomeMenu.Typing;
             if (flightInput && Input.GetKeyDown(ViewerSettings.KeyRaceBuilder)) race?.ToggleBuilder();
             if (race && race.IsBuilderActive) return;
@@ -215,7 +233,7 @@ namespace LiftoffPassthru
             }
 
             var tiles = WorldTiles.Instance;
-            if (!_cam || !tiles || RaceHud.PointerInRaceHud(mousePos))
+            if (!_cam || !tiles || RaceHud.PointerInRaceHud(mousePos) || MultiplayerHud.PointerInPanel(mousePos))
             {
                 HideTeleportPointer();
                 return;
@@ -420,6 +438,15 @@ namespace LiftoffPassthru
             }
             else _cam.clearFlags = CameraClearFlags.Skybox;
 
+            if (UiTourRunner.Active && !link.Linked && !link.LinkRequested &&
+                TourCameraPoseOverride is TourCameraPose tourPose)
+            {
+                _cam.transform.SetPositionAndRotation(tourPose.Position, tourPose.Rotation);
+                _cam.fieldOfView = tourPose.VerticalFov;
+                _cam.nearClipPlane = 0.3f;
+                return;
+            }
+
             if (GogglesOn && sampled && ViewerSettings.ShowOsd && !KeyPrompt.Active)
                 UpdateTelemetry(link.Latest, link.PadV);
             if (UseFpvCamera)
@@ -584,6 +611,7 @@ namespace LiftoffPassthru
 
         private void OnGUI()
         {
+            if (UiTourRunner.Active && TourCameraPoseOverride.HasValue) return;
             if (HomeMenu.Open || HomeMenu.Paused || KeyPrompt.Active || Event.current.type != EventType.Repaint) return;
             var race = RaceController.Instance;
             if (race && race.IsBuilderActive) return;

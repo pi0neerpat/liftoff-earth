@@ -26,6 +26,12 @@ namespace LiftoffPassthru
         internal bool Releasing => _releasing;
         internal bool SnapshotHoldingGround => _snapshot && _snapshot.gameObject.activeInHierarchy && !_snapshotHandedOff;
         internal bool DynamicLoadingFullRange => !_distanceExcluder || _distanceExcluder.IsFullRange;
+        internal bool IsGreeneryGroundCandidate => !IsMoon && !HomeMenu.Open && !ResearchTileCacheHost.Enabled &&
+            Tileset && Tileset.isActiveAndEnabled && !Tileset.suspendUpdate && !PlaceLoadPending && !Releasing &&
+            !SnapshotHoldingGround && !(Link.Instance && Link.Instance.PortalTeleportPending) &&
+            FirstLocalGroundAt >= LoadStartedAt && LoadStartedAt >= 0f;
+        internal int GreeneryGeometryRevision { get; private set; }
+        internal Camera TourCoverageCamera { get; set; }
         private DistanceTileExcluder _distanceExcluder;
         private Vector3 _lastFocusPos, _loadingFocus;
         private CesiumCameraManager _groundCameraManager;
@@ -67,7 +73,7 @@ namespace LiftoffPassthru
             internal int[] RayTris;
             internal Bounds LocalBounds;
             internal bool HasRayMesh;
-            internal bool IsMain, CountedActive, IsTriangleMesh, Registered = true;
+            internal bool IsMain, CountedActive, InGreenerySite, IsTriangleMesh, Registered = true;
 
             internal bool Alive => Registered && Root && Go && Renderer && MeshFilter;
             internal bool Active => Alive && Go.activeInHierarchy && Renderer.enabled;
@@ -363,9 +369,20 @@ namespace LiftoffPassthru
             tile.HasRayMesh = false;
         }
 
+        private void TrackGreenery(TrackedTile tile)
+        {
+            if (!tile.IsMain || !tile.IsTriangleMesh) return;
+            var greenery = BryantParkGreenery.Instance;
+            bool inside = tile.CountedActive && greenery && greenery.AtSite && greenery.IntersectsSite(tile.Renderer.bounds);
+            if (inside == tile.InGreenerySite) return;
+            tile.InGreenerySite = inside;
+            GreeneryGeometryRevision++;
+        }
+
         private void RemoveTrackedTile(int index)
         {
             var tile = _trackedTiles[index];
+            if (tile.InGreenerySite) GreeneryGeometryRevision++;
             tile.Registered = false;
             if (tile.CountedActive) _activeTileCount--;
             if (tile.HasRayMesh)
@@ -393,14 +410,19 @@ namespace LiftoffPassthru
 
         private void CompactTrackedTiles()
         {
+            bool trackSite = BryantParkGreenery.Instance && BryantParkGreenery.Instance.AtSite;
             for (int i = _trackedTiles.Count - 1; i >= 0; i--)
             {
                 var tile = _trackedTiles[i];
                 if (!tile.Alive) { RemoveTrackedTile(i); continue; }
                 bool active = tile.Active;
-                if (tile.CountedActive == active) continue;
-                _activeTileCount += active ? 1 : -1;
-                tile.CountedActive = active;
+                if (tile.CountedActive != active)
+                {
+                    _activeTileCount += active ? 1 : -1;
+                    tile.CountedActive = active;
+                }
+                if (tile.InGreenerySite || trackSite)
+                    TrackGreenery(tile);
             }
         }
 
@@ -423,6 +445,7 @@ namespace LiftoffPassthru
             var cameras = _groundCameraManager.additionalCameras;
             if (!cameras.Contains(_groundCamera)) cameras.Add(_groundCamera);
             _groundCameraPositioned = false;
+            if (UiTourRunner.Active) Debug.Log("UI tour trace: ground camera registered");
         }
 
         internal void RegisterExtraCamera(Camera camera)
@@ -499,7 +522,7 @@ namespace LiftoffPassthru
         private void UpdateRearCamera()
         {
             if (!_rearCamera || !_mainCamera) return;
-            var view = _mainCamera.transform;
+            var view = (TourCoverageCamera ? TourCoverageCamera : _mainCamera).transform;
             Vector3 position = view.position;
             Quaternion rotation = view.rotation;
             // Unit quaternion dot product is the cosine of half the angle between rotations.
@@ -815,6 +838,7 @@ namespace LiftoffPassthru
                     tile.CountedActive = tile.Active;
                     if (tile.CountedActive) _activeTileCount++;
                     _trackedTiles.Add(tile);
+                    TrackGreenery(tile);
                 }
                 MeshFilterBuffer.Clear();
                 _tilesCreatedInWindow++;
@@ -953,7 +977,7 @@ namespace LiftoffPassthru
                 }
             }
             else if (link && link.LinkRequested) focus = link.PadV;
-            else if (FirstLocalGroundAt >= 0f && _mainCamera) focus = _mainCamera.transform.position;
+            else if (FirstLocalGroundAt >= 0f && _mainCamera) focus = (TourCoverageCamera ? TourCoverageCamera : _mainCamera).transform.position;
             if (link && WorldStream.Instance && WorldStream.Instance.ResetFocus) focus = link.PadV;
             if (link && link.PortalTeleportPending) focus = link.PortalTeleportTarget;
             if (!_releasing)
