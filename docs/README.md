@@ -4,6 +4,7 @@ Start with the **[glossary](GLOSSARY.md)**: it fixes the names used everywhere e
 
 ## For pilots
 - [GOOGLE_EARTH_README.md](GOOGLE_EARTH_README.md): install, API key, controls, troubleshooting.
+- [MULTIPLAYER.md](MULTIPLAYER.md) explains how to host or join a Viewer room and fly or race together.
 
 ## For developers
 - [GLOSSARY.md](GLOSSARY.md): shared vocabulary in four tiers (concepts, bridge protocol, Viewer internals, build and test).
