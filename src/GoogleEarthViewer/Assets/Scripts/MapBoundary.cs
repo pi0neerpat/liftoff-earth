@@ -36,7 +36,7 @@ namespace LiftoffPassthru
 
         private void Awake()
         {
-            var shader = Shader.Find("Liftoff/VertexColorTransparent");
+            var shader = Shader.Find("Sprites/Default");
             if (!shader) { enabled = false; return; }
 
             var width = Vector3.right * HalfExtent;
@@ -113,7 +113,7 @@ namespace LiftoffPassthru
                 if (!visible) continue;
                 wall.Fill.transform.position = normal * HalfExtent + Vector3.up * centerY;
                 float alpha = Mathf.SmoothStep(0f, 1f, 1f - distance / ShowDistance);
-                wall.Material.SetColor("_BaseColor", new Color(1f, 0.52f, 0.12f, alpha));
+                wall.Material.color = new Color(1f, 0.52f, 0.12f, alpha);
             }
         }
 

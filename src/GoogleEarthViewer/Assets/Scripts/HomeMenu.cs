@@ -60,17 +60,15 @@ namespace LiftoffPassthru
         }
         internal void ScrollTopForTour() { _scroll = Vector2.zero; }
         private static bool _resumeGoggles;
-        internal static void ClearPause() { Paused = false; _resumeGoggles = false; _graphicsDebugOpen = false; }
+        internal static void ClearPause() { Paused = false; _resumeGoggles = false; }
         /// <summary>True while a Home text field has the keyboard.</summary>
         internal static bool Typing;
 
-        internal const int GlobeLayer = 30;
+        private const int GlobeLayer = 30;
         private static readonly Color Accent = new Color(0.20f, 0.62f, 1f, 1f);
 
         private int _selected, _confirmRemove = -1;
         private int _pauseTab;
-        private static bool _graphicsDebugOpen;
-        private static Vector2 _graphicsDebugScroll;
         private string _pausePlaceLabel, _pausePlaceName = "";
         private bool _picker, _keyWasRequired, _wasOpen, _scrollToSelected, _settingsOpen;
         private bool _moonPanel, _changeMoonToken;
@@ -119,10 +117,6 @@ namespace LiftoffPassthru
         private static readonly string[] TimeLabels = { "Dawn", "Day", "Golden", "Dusk", "Night" };
         private static int _shownMinute = -1;
         private static string _clockText;
-        private static int _shownQuality = -1, _shownContrast = -1;
-        private static string _graphicsQualityText = "100%", _contrastText = "103%";
-        private static float _shownExposure = float.NaN, _shownSharpness = float.NaN, _shownSaturation = float.NaN;
-        private static string _exposureText = "+0.0", _sharpnessText = "22%", _saturationText = "104%";
 
         // ---------- cards (strings rebuilt only when the list or the stats change) ----------
 
@@ -145,7 +139,6 @@ namespace LiftoffPassthru
         // ---------- globe backdrop ----------
 
         private Camera _cam, _globeCamera;
-        private Light _homeSun;
         private bool _globe;
         private CameraClearFlags _clear;
         private Color _bg;
@@ -552,36 +545,6 @@ namespace LiftoffPassthru
             }
             var env = EnvironmentController.Instance;
             if (env) ClockText(env.TimeOfDayHours);
-            var post = FlightPostProcess.Instance;
-            if (!post) return;
-            int quality = Mathf.RoundToInt(post.GraphicsQuality * 100f);
-            if (quality != _shownQuality)
-            {
-                _shownQuality = quality;
-                _graphicsQualityText = quality == 0 ? "Off" : quality + "%";
-            }
-            int contrast = Mathf.RoundToInt(post.Contrast * 100f);
-            if (contrast != _shownContrast)
-            {
-                _shownContrast = contrast;
-                _contrastText = contrast + "%";
-            }
-            float exposureEv = post.ExposureEv, sharpness = post.Sharpness, saturation = post.Saturation;
-            if (!Mathf.Approximately(exposureEv, _shownExposure))
-            {
-                _shownExposure = exposureEv;
-                _exposureText = string.Format(CultureInfo.InvariantCulture, "{0:+0.0;-0.0;+0.0}", exposureEv);
-            }
-            if (!Mathf.Approximately(sharpness, _shownSharpness))
-            {
-                _shownSharpness = sharpness;
-                _sharpnessText = string.Format(CultureInfo.InvariantCulture, "{0:0}%", sharpness * 100f);
-            }
-            if (!Mathf.Approximately(saturation, _shownSaturation))
-            {
-                _shownSaturation = saturation;
-                _saturationText = string.Format(CultureInfo.InvariantCulture, "{0:0}%", saturation * 100f);
-            }
         }
 
         private static void ClockText(float hours)
@@ -679,12 +642,9 @@ namespace LiftoffPassthru
                 _globeCamera.nearClipPlane = 0.05f;
                 _globeCamera.farClipPlane = 20f;
                 _globeCamera.allowHDR = true;
-                FlightCamera.ConfigureBaseCamera(_globeCamera);
                 _globeCamera.transform.SetParent(transform, false);
             }
-            EnvironmentController.Instance?.SuppressWorldSun(true);
             _globeRoot.gameObject.SetActive(true);
-            _homeSun.enabled = true;
             _globeCamera.enabled = true;
             if (_drone) _drone.gameObject.SetActive(true);
         }
@@ -692,10 +652,8 @@ namespace LiftoffPassthru
         private void EndGlobe()
         {
             _globeHoveredPlace = -1;
-            if (_homeSun) _homeSun.enabled = false;
             if (_globeRoot) _globeRoot.gameObject.SetActive(false);
             if (_globeCamera) _globeCamera.enabled = false;
-            EnvironmentController.Instance?.SuppressWorldSun(false);
             if (!_globe || !_cam) { _globe = false; return; }
             _globe = false;
             _cam.clearFlags = _clear; _cam.backgroundColor = _bg; _cam.nearClipPlane = _near; _cam.farClipPlane = _far; _cam.fieldOfView = _fov; _cam.cullingMask = _cullingMask;
@@ -727,21 +685,6 @@ namespace LiftoffPassthru
             for (int i = 0; i < _props.Length; i++) _props[i].localRotation = Quaternion.Euler(0f, t * 1500f * (i % 2 == 0 ? 1f : -1f), 0f);
         }
 
-        private static Material GlobeMaterial(Color color, bool lit = false)
-        {
-            var material = new Material(lit ? Shader.Find("Liftoff/SimpleLit") : Shader.Find("Universal Render Pipeline/Unlit"));
-            material.SetColor("_BaseColor", color);
-            if (lit)
-            {
-                material.SetFloat("_Smoothness", 0.18f);
-                material.SetFloat("_Metallic", 0f);
-                material.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.One);
-                material.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.Zero);
-                material.SetInt("_ZWrite", 1);
-            }
-            return material;
-        }
-
         private void BuildGlobe()
         {
             _globeRoot = new GameObject("HomeGlobe").transform;
@@ -751,27 +694,25 @@ namespace LiftoffPassthru
             _earthMesh = BuildSphere(64, 32); earth.AddComponent<MeshFilter>().sharedMesh = _earthMesh;
             var renderer = earth.AddComponent<MeshRenderer>();
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; renderer.receiveShadows = false;
-            _earthMaterial = GlobeMaterial(Color.white, lit: true);
-            _earthMaterial.SetTexture("_BaseMap", Resources.Load<Texture2D>("Earth"));
+            var shader = Shader.Find("Standard");
+            _earthMaterial = new Material(shader) { mainTexture = Resources.Load<Texture2D>("Earth"), color = Color.white };
+            _earthMaterial.SetFloat("_Glossiness", 0.18f);
             renderer.sharedMaterial = _earthMaterial;
             var sunGo = new GameObject("HomeSun"); sunGo.layer = GlobeLayer; sunGo.transform.SetParent(_globeRoot, false); sunGo.transform.rotation = Quaternion.Euler(25f, -35f, 0f);
-            _homeSun = sunGo.AddComponent<Light>();
-            _homeSun.enabled = false;
-            _homeSun.type = LightType.Directional;
-            _homeSun.intensity = 1.35f;
-            _homeSun.color = new Color(0.80f, 0.89f, 1f);
-            _homeSun.cullingMask = 1 << GlobeLayer;
+            var sun = sunGo.AddComponent<Light>(); sun.type = LightType.Directional; sun.intensity = 1.35f; sun.color = new Color(0.80f, 0.89f, 1f); sun.cullingMask = 1 << GlobeLayer;
+            // The scene's own sun (ViewerBoot, soft shadows) would light the night side and render shadow maps for the globe.
+            foreach (var other in FindObjectsOfType<Light>()) if (other != sun) other.cullingMask &= ~(1 << GlobeLayer);
             var stars = new GameObject("HomeStars"); stars.layer = GlobeLayer; stars.transform.SetParent(_globeRoot, false);
             _starsMesh = BuildStars(); stars.AddComponent<MeshFilter>().sharedMesh = _starsMesh;
-            _starMaterial = GlobeMaterial(new Color(0.72f, 0.82f, 1f));
-            stars.AddComponent<MeshRenderer>().sharedMaterial = _starMaterial;
+            _starMaterial = new Material(Shader.Find("Unlit/Color")); _starMaterial.color = new Color(0.72f, 0.82f, 1f); stars.AddComponent<MeshRenderer>().sharedMaterial = _starMaterial;
             // A shell of the unit Earth mesh (Unity's primitive sphere has radius 0.5 and would sit inside the Earth).
             var atmosphere = new GameObject("EarthAtmosphere"); atmosphere.layer = GlobeLayer; atmosphere.transform.SetParent(_globeRoot, false); atmosphere.transform.localScale = Vector3.one * 1.035f;
             atmosphere.AddComponent<MeshFilter>().sharedMesh = _earthMesh;
             _rimMaterial = new Material(Shader.Find("Liftoff/AtmosphereRim")); var rim = atmosphere.AddComponent<MeshRenderer>(); rim.sharedMaterial = _rimMaterial; rim.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            var pinShader = Shader.Find("Unlit/Color");
             _globePinMesh = BuildSphere(12, 8);
-            _globePinMaterial = GlobeMaterial(HomeSkin.Signal);
-            _globeFavoriteMaterial = GlobeMaterial(HomeSkin.Arm);
+            _globePinMaterial = new Material(pinShader) { color = HomeSkin.Signal };
+            _globeFavoriteMaterial = new Material(pinShader) { color = HomeSkin.Arm };
             BuildDrone();
         }
 
@@ -872,20 +813,12 @@ namespace LiftoffPassthru
         private Transform Part(PrimitiveType type, Vector3 pos, Vector3 scale, Color c, int mat)
         {
             var go = GameObject.CreatePrimitive(type); go.layer = GlobeLayer; Destroy(go.GetComponent<Collider>()); var r = go.GetComponent<Renderer>();
-            if (_materials[mat] == null) _materials[mat] = GlobeMaterial(c, lit: true);
+            if (_materials[mat] == null) { _materials[mat] = new Material(Shader.Find("Standard")); _materials[mat].color = c; }
             r.sharedMaterial = _materials[mat]; r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; go.transform.SetParent(_drone, false); go.transform.localPosition = pos; go.transform.localScale = scale; return go.transform;
-        }
-
-        private void OnDisable() => EndGlobe();
-
-        private void OnEnable()
-        {
-            if (_wasOpen && Open) BeginGlobe();
         }
 
         internal void Shutdown()
         {
-            EndGlobe();
             StopAllCoroutines();
             _map?.Shutdown();
             _previewMap?.Shutdown();
@@ -1149,8 +1082,6 @@ namespace LiftoffPassthru
             var layout = ArrangePause(w, h);
             UiTourRunner.RecordControl("pause.hotkeys", layout.Hotkeys);
             DrawHotkeys(layout.Hotkeys);
-            if (Paused && _graphicsDebugOpen && !(WorldTiles.Instance && WorldTiles.Instance.IsMoon)
-                && DrawGraphicsDebug(layout, w, h)) return;
             Rect card = layout.Drawer;
             UiTourRunner.RecordControl("pause.drawer", card);
             UiControls.SectionCard(card);
@@ -1193,13 +1124,12 @@ namespace LiftoffPassthru
             if (tab != _pauseTab) { _pauseTab = tab; _pauseScroll = Vector2.zero; }
             y += 42f;
             var view = new Rect(x, y, width, card.yMax - 12f - y);
-            float contentHeight = _pauseTab == 0 ? (RaceController.Instance ? 382f : 258f)
-                : WorldTiles.Instance && WorldTiles.Instance.IsMoon ? 54f : 415f;
+            float contentHeight = _pauseTab == 0 ? (RaceController.Instance ? 340f : 220f)
+                : WorldTiles.Instance && WorldTiles.Instance.IsMoon ? 54f : 325f;
             bool scroll = contentHeight > view.height;
             float contentWidth = width - (scroll ? 12f : 0f);
             var skin = GUI.skin;
             GUI.skin = HomeSkin.Skin;
-            if (scroll && UiTourRunner.Targeting("pause.toggle.graphics_debug")) _pauseScroll.y = contentHeight - view.height;
             _pauseScroll = UiTourRunner.BeginScrollView(view, _pauseScroll, new Rect(0f, 0f, contentWidth, contentHeight), false, scroll);
             if (_pauseTab == 0) DrawPauseFlight(0f, 0f, contentWidth);
             else DrawPauseEnvironment(0f, 0f, contentWidth);
@@ -1218,7 +1148,7 @@ namespace LiftoffPassthru
 
         private static void DrawPauseFlight(float x, float y, float width)
         {
-            UiControls.InsetCard(new Rect(x, y, width, 250f));
+            UiControls.InsetCard(new Rect(x, y, width, 211f));
             x += 10f;
             y += 8f;
             width -= 20f;
@@ -1242,14 +1172,10 @@ namespace LiftoffPassthru
             int selected = SelectedDetail();
             int detail = UiControls.Segmented(new Rect(x, y, width, 38f), DetailLabels, selected, "pause.detail");
             if (detail != selected) WorldTiles.Instance?.SetPreset(detail);
-            y += 42f;
-            bool nativeSse = ViewerKey.Config.nativeSse;
-            if (UiControls.ToggleRow(new Rect(x, y, width, 33f), "Native SSE (HiDPI)", null, nativeSse, "pause.toggle.native_sse") != nativeSse)
-                WorldTiles.Instance?.SetNativeSse(!nativeSse);
 
             var race = RaceController.Instance;
             if (!race) return;
-            y += 52f;
+            y += 56f;
             UiControls.InsetCard(new Rect(x - 10f, y, width + 20f, 114f));
             GUI.Label(new Rect(x, y + 5f, width, 24f), "Race", HomeSkin.Heading);
             y += 31f;
@@ -1318,102 +1244,6 @@ namespace LiftoffPassthru
             y += 36f;
             if (UiControls.ToggleRow(new Rect(x, y, width, 33f), "Night Headlight", null, env.IsHeadlightActive, "pause.toggle.headlight") != env.IsHeadlightActive)
                 env.ToggleHeadlight();
-
-            var post = FlightPostProcess.Instance;
-            if (!post) return;
-            y += 52f;
-            UiControls.InsetCard(new Rect(x - 10f, y, width + 20f, 106f));
-            GUI.Label(new Rect(x, y + 7f, width, 22f), "Graphics", HomeSkin.Heading);
-            float quality = GraphicsSlider(x, y + 30f, width, "Visual Quality", _graphicsQualityText,
-                post.GraphicsQuality, 0f, 1f, "pause.env.graphics_quality");
-            if (quality != post.GraphicsQuality) post.SetGraphicsQuality(quality);
-            if (GraphicsButton(new Rect(x, y + 64f, width, 32f), "Graphics Debug", "pause.toggle.graphics_debug"))
-                _graphicsDebugOpen = !_graphicsDebugOpen;
-        }
-
-        private static bool GraphicsButton(Rect rect, string label, string id)
-        {
-            UiTourRunner.RecordControl(id, rect);
-            return UiControls.Secondary(rect, label);
-        }
-
-        private static float GraphicsSlider(float x, float y, float width, string label, string text,
-            float value, float min, float max, string id)
-        {
-            GUI.Label(new Rect(x, y, 98f, 24f), label, HomeSkin.Note);
-            GUI.Label(new Rect(x + width - 46f, y, 46f, 24f), text, HomeSkin.Mono);
-            return UiControls.Slider(new Rect(x + 100f, y, width - 160f, 24f), value, min, max, id);
-        }
-
-        // On very small screens Close returns to the drawer instead of squeezing two panels side by side.
-        private static bool DrawGraphicsDebug(PauseLayout layout, float w, float h)
-        {
-            var env = EnvironmentController.Instance;
-            var post = FlightPostProcess.Instance;
-            if (!env || !post) return false;
-
-            const float gap = 12f, contentHeight = 424f;
-            float width = Mathf.Min(340f, w - layout.Drawer.xMax - 2f * gap);
-            float top = layout.Drawer.y;
-            float bottom = Mathf.Min(h - gap, layout.Hotkeys.yMin - gap);
-            if (StatsOverlay.Visible)
-            {
-                Rect perf = StatsOverlay.ComputePanelRect(w, h, StatsOverlay.PanelHeight);
-                if (perf.xMax + gap > w - gap - width) top = Mathf.Max(top, perf.yMax + gap);
-            }
-            bool replaceDrawer = width < 292f || bottom - top < 132f;
-            Rect panel = replaceDrawer ? layout.Drawer :
-                new Rect(w - gap - width, top, width, Mathf.Min(contentHeight + 62f, bottom - top));
-            UiControls.SectionCard(panel);
-            GUI.Label(new Rect(panel.x + gap, panel.y + 10f, panel.width - 106f, 30f), "Graphics Debug", HomeSkin.Heading);
-            if (GraphicsButton(new Rect(panel.xMax - 84f, panel.y + 10f, 72f, 30f), "Close", "debug.gfx.close"))
-                _graphicsDebugOpen = false;
-
-            var view = new Rect(panel.x + gap, panel.y + 50f, panel.width - 2f * gap, panel.height - 62f);
-            bool scroll = view.height < contentHeight;
-            width = view.width - (scroll ? 12f : 0f);
-            var skin = GUI.skin;
-            GUI.skin = HomeSkin.Skin;
-            if (scroll && UiTourRunner.Targeting("debug.gfx.classic")) _graphicsDebugScroll.y = contentHeight - view.height;
-            _graphicsDebugScroll = UiTourRunner.BeginScrollView(view, _graphicsDebugScroll,
-                new Rect(0f, 0f, width, contentHeight), false, scroll);
-
-            bool clarity = UiControls.ToggleRow(new Rect(0f, 0f, width, 30f), "Terrain Clarity", null, env.TerrainClarityEnabled, "debug.gfx.clarity");
-            bool detail = UiControls.ToggleRow(new Rect(0f, 34f, width, 30f), "Triplanar Detail", null, env.TriplanarDetailEnabled, "debug.gfx.triplanar");
-            bool water = UiControls.ToggleRow(new Rect(0f, 68f, width, 30f), "Water Reflections", null, env.WaterReflectionsEnabled, "debug.gfx.water");
-            bool fog = UiControls.ToggleRow(new Rect(0f, 102f, width, 30f), "Height Fog + Mie", null, env.HeightFogEnabled, "debug.gfx.height_fog");
-            if (clarity != env.TerrainClarityEnabled || detail != env.TriplanarDetailEnabled ||
-                water != env.WaterReflectionsEnabled || fog != env.HeightFogEnabled)
-            {
-                env.TerrainClarityEnabled = clarity;
-                env.TriplanarDetailEnabled = detail;
-                env.WaterReflectionsEnabled = water;
-                env.HeightFogEnabled = fog;
-                env.ApplyTerrainEnhancements();
-            }
-
-            bool master = UiControls.ToggleRow(new Rect(0f, 140f, width, 30f), "Post-Processing", null, post.Enabled, "debug.gfx.postprocess");
-            if (master != post.Enabled) post.SetEnabled(master);
-            post.FxaaEnabled = UiControls.ToggleRow(new Rect(0f, 174f, width, 30f), "FXAA", null, post.FxaaEnabled, "debug.gfx.fxaa");
-            post.CasEnabled = UiControls.ToggleRow(new Rect(0f, 208f, width, 30f), "CAS Sharpening", null, post.CasEnabled, "debug.gfx.cas");
-            post.FilmicEnabled = UiControls.ToggleRow(new Rect(0f, 242f, width, 30f), "Filmic Tone & Color", null, post.FilmicEnabled, "debug.gfx.filmic");
-
-            float exposure = GraphicsSlider(0f, 278f, width, "Exposure", _exposureText, post.ExposureEv, -1.5f, 1.5f, "debug.gfx.exposure");
-            if (exposure != post.ExposureEv) post.SetExposureEv(exposure);
-            float sharpness = GraphicsSlider(0f, 306f, width, "Sharpness", _sharpnessText, post.Sharpness, 0f, 1f, "debug.gfx.sharpness");
-            if (sharpness != post.Sharpness) post.SetSharpness(sharpness);
-            float contrast = GraphicsSlider(0f, 334f, width, "Contrast", _contrastText, post.Contrast, 0.8f, 1.35f, "debug.gfx.contrast");
-            if (contrast != post.Contrast) post.SetContrast(contrast);
-            float saturation = GraphicsSlider(0f, 362f, width, "Saturation", _saturationText, post.Saturation, 0.5f, 1.5f, "debug.gfx.saturation");
-            if (saturation != post.Saturation) post.SetSaturation(saturation);
-
-            float bw = (width - 12f) / 3f;
-            if (GraphicsButton(new Rect(0f, 392f, bw, 32f), "Classic", "debug.gfx.classic")) post.ApplyClassicOff();
-            if (GraphicsButton(new Rect(bw + 6f, 392f, bw, 32f), "Enhanced", "debug.gfx.enhanced")) post.ApplyEnhancedAll();
-            if (GraphicsButton(new Rect(2f * (bw + 6f), 392f, bw, 32f), "Reset", "debug.gfx.reset")) post.ResetAdjustments();
-            UiTourRunner.EndScrollView();
-            GUI.skin = skin;
-            return replaceDrawer;
         }
 
         private static void DrawHotkeys(Rect hud)

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using UnityEngine;
-using UnityEngine.Rendering.Universal;
 
 namespace LiftoffPassthru
 {
@@ -68,16 +67,6 @@ namespace LiftoffPassthru
         private Material _teleportMaterial;
         private const float TeleportArrowTop = 1.65f;
 
-        internal static void ConfigureBaseCamera(Camera camera)
-        {
-            camera.allowMSAA = false;
-            var data = camera.GetUniversalAdditionalCameraData();
-            data.renderType = CameraRenderType.Base;
-            data.renderPostProcessing = false;
-            data.antialiasing = AntialiasingMode.None;
-            data.renderShadows = false;
-        }
-
         private void Awake()
         {
             Instance = this;
@@ -92,8 +81,7 @@ namespace LiftoffPassthru
                 _cam.transform.position = new Vector3(0f, 1.7f, -2f);
             }
             _cam.allowHDR = false;
-            ConfigureBaseCamera(_cam);
-            if (!_cam.GetComponent<FlightPostProcess>()) _cam.gameObject.AddComponent<FlightPostProcess>();
+            _cam.allowMSAA = false;
         }
 
         private void Update()
@@ -272,10 +260,10 @@ namespace LiftoffPassthru
         {
             if (!_teleportArrowGo)
             {
-                var shader = Shader.Find("Universal Render Pipeline/Unlit");
+                var shader = Shader.Find("Unlit/Color");
+                if (!shader) shader = Shader.Find("Sprites/Default");
                 if (!shader) return;
-                _teleportMaterial = new Material(shader);
-                _teleportMaterial.SetColor("_BaseColor", new Color(0.22f, 0.95f, 1f));
+                _teleportMaterial = new Material(shader) { color = new Color(0.22f, 0.95f, 1f) };
                 _teleportArrowGo = new GameObject("Teleport pointer");
                 _teleportArrowMesh = BuildTeleportMesh((0f, 0.12f), (0.38f, 0.72f),
                     (0.13f, 0.72f), (0.13f, TeleportArrowTop), (0f, TeleportArrowTop));

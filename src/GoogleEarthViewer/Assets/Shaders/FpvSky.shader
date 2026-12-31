@@ -19,25 +19,23 @@ Shader "Liftoff/FpvSky"
     }
     SubShader
     {
-        Tags { "Queue"="Background" "RenderType"="Background" "PreviewType"="Skybox" "RenderPipeline"="UniversalPipeline" }
+        Tags { "Queue"="Background" "RenderType"="Background" "PreviewType"="Skybox" }
         Cull Off
         ZWrite Off
 
         Pass
         {
-            HLSLPROGRAM
+            CGPROGRAM
             #pragma target 3.0
             #pragma vertex vert
             #pragma fragment frag
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "UnityCG.cginc"
 
-            CBUFFER_START(UnityPerMaterial)
-                float4 _ZenithColor, _HorizonColor, _GroundColor, _SunColor, _MoonColor;
-                float4 _SunDir;
-                float _HorizonExponent, _SunSize, _StarIntensity, _HazeAmount;
-                float _CloudCoverage, _CloudSoftness;
-                float4 _CloudColor, _CloudShadowColor;
-            CBUFFER_END
+            float4 _ZenithColor, _HorizonColor, _GroundColor, _SunColor, _MoonColor;
+            float4 _SunDir;
+            float _HorizonExponent, _SunSize, _StarIntensity, _HazeAmount;
+            float _CloudCoverage, _CloudSoftness;
+            float4 _CloudColor, _CloudShadowColor;
 
             struct v2f
             {
@@ -48,7 +46,7 @@ Shader "Liftoff/FpvSky"
             v2f vert(float4 modelPosition : POSITION)
             {
                 v2f o;
-                o.pos = TransformObjectToHClip(modelPosition.xyz);
+                o.pos = UnityObjectToClipPos(modelPosition);
                 o.direction = modelPosition.xyz;
                 return o;
             }
@@ -128,7 +126,7 @@ Shader "Liftoff/FpvSky"
                 }
                 return float4(color, 1);
             }
-            ENDHLSL
+            ENDCG
         }
     }
     Fallback Off

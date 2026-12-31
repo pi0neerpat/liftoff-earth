@@ -177,7 +177,7 @@ namespace LiftoffPassthru
                         var blur = new Material(r.sharedMaterial);
                         r.sharedMaterial = blur;
                         _owned.Add(blur);
-                        _blur.Add((k, r, blur.GetColor("_BaseColor")));
+                        _blur.Add((k, r, r.sharedMaterial.HasProperty("_Color") ? r.sharedMaterial.color : Color.white));
                     }
             Debug.Log($"Drone model {hash:X8} '{f.DroneName}' loaded: {f.Nodes.Count} nodes, {f.Meshes.Count} meshes, {f.Props.Count} props, " +
                 $"{f.Renderers.Count} renderers, {vertices} vertices, {triangles} triangles, {f.Materials.Count} materials\n" + log);
@@ -195,16 +195,27 @@ namespace LiftoffPassthru
             _owned.Clear();
         }
 
-        private static Shader _lit;
+        private static Material _base;
 
         // Unity 6 also has a ReadOnlySpan overload that net48 can't name, so the byte[] one is picked explicitly.
         private static readonly System.Reflection.MethodInfo LoadImage = typeof(ImageConversion).GetMethod("LoadImage",
             new[] { typeof(Texture2D), typeof(byte[]), typeof(bool) });
 
+        /// <summary>
+        /// Opaque parts use Standard.
+        /// Prop blur discs and other see-through parts use Sprites/Default.
+        /// </summary>
         private static Material MakeMaterial(ModelFile.Mat m, string dir, Dictionary<string, Texture2D> textures, StringBuilder log)
         {
-            if (!_lit) _lit = Shader.Find("Liftoff/SimpleLit");
-            if (!_lit || !_lit.isSupported) throw new InvalidOperationException("Drone Liftoff/SimpleLit shader unavailable");
+            if (_base == null)
+            {
+                var lit = Shader.Find("Standard");
+                // A player build only has the shaders it was told to include: fall back rather than fail to draw the drone.
+                if (!lit || !lit.isSupported) lit = Shader.Find("Sprites/Default");
+                if (!lit || !lit.isSupported) lit = Shader.Find("Unlit/Texture");
+                if (!lit || !lit.isSupported) throw new System.InvalidOperationException("No usable shader in this build (Standard, Sprites/Default and Unlit/Texture are all missing)");
+                _base = new Material(lit);
+            }
             Texture2D tex = null;
             if (!string.IsNullOrEmpty(m.Texture) && !textures.TryGetValue(m.Texture, out tex))
             {
@@ -228,34 +239,60 @@ namespace LiftoffPassthru
                 textures[m.Texture] = tex;
             }
 
-            var mat = new Material(_lit) { name = "LiftoffDrone_" + m.Name };
-            bool cutout = m.Blend == 1, transparent = m.Blend == 2;
-            mat.SetFloat("_Surface", transparent ? 1f : 0f);
-            mat.SetFloat("_Blend", 0f);
-            mat.SetFloat("_AlphaClip", cutout ? 1f : 0f);
-            mat.SetFloat("_Cutoff", 0.5f);
-            mat.SetInt("_SrcBlend", (int)(transparent ? BlendMode.SrcAlpha : BlendMode.One));
-            mat.SetInt("_DstBlend", (int)(transparent ? BlendMode.OneMinusSrcAlpha : BlendMode.Zero));
-            mat.SetInt("_ZWrite", transparent ? 0 : 1);
-            mat.renderQueue = (int)(transparent ? RenderQueue.Transparent : cutout ? RenderQueue.AlphaTest : RenderQueue.Geometry);
-            mat.SetOverrideTag("RenderType", transparent ? "Transparent" : cutout ? "TransparentCutout" : "Opaque");
-            if (cutout) mat.EnableKeyword("_ALPHATEST_ON");
-            else mat.DisableKeyword("_ALPHATEST_ON");
-            if (transparent) mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            else mat.DisableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            mat.SetFloat("_Metallic", 0f);
-            mat.SetFloat("_Smoothness", 0.35f);
-            mat.SetTexture("_BaseMap", tex ? tex : Texture2D.whiteTexture);
-            mat.SetTextureScale("_BaseMap", m.Tiling);
-            mat.SetTextureOffset("_BaseMap", m.Offset);
+            Material mat;
+            var sprite = m.Blend == 2 ? Shader.Find("Sprites/Default") : null;
+            if (sprite && sprite.isSupported)
+            {
+                mat = new Material(sprite);
+            }
+            else
+            {
+                mat = new Material(_base);
+                foreach (var prop in mat.GetTexturePropertyNames()) mat.SetTexture(prop, null);
+                MakeMatte(mat);
+                if (m.Blend == 1 && mat.HasProperty("_Cutoff"))
+                {
+                    mat.SetFloat("_Cutoff", 0.5f);
+                    mat.EnableKeyword("_ALPHATEST_ON");
+                    mat.SetOverrideTag("RenderType", "TransparentCutout");
+                    mat.renderQueue = (int)RenderQueue.AlphaTest;
+                }
+                if (m.Blend == 2) log.AppendLine($"  material={m.Name} fallback=opaque (Sprites/Default unavailable)");
+            }
+            mat.name = "LiftoffDrone_" + m.Name;
+            mat.mainTexture = tex ? tex : Texture2D.whiteTexture;
+            mat.mainTextureScale = m.Tiling;
+            mat.mainTextureOffset = m.Offset;
             var color = m.Color;
             // Keep a low source tint alpha from clipping every pixel of a textured cutout.
             if (m.Blend == 0 || (m.Blend == 1 && tex && color.a < 0.5f)) color.a = 1f;
-            mat.SetColor("_BaseColor", color);
-            mat.SetColor("_EmissionColor", m.Emission);
-            if (m.Emission.maxColorComponent > 0.01f) mat.EnableKeyword("_EMISSION");
-            else mat.DisableKeyword("_EMISSION");
+            if (mat.HasProperty("_Color")) mat.color = color;
+            if (m.Emission.maxColorComponent > 0.01f && mat.HasProperty("_EmissionColor"))
+            {
+                mat.EnableKeyword("_EMISSION");
+                mat.SetColor("_EmissionColor", m.Emission);
+            }
             return mat;
+        }
+
+        // The Cart material is wet wood; drone parts are plastic and carbon.
+        private static void MakeMatte(Material mat)
+        {
+            var shader = mat.shader;
+            for (int i = 0; i < shader.GetPropertyCount(); i++)
+            {
+                string n = shader.GetPropertyName(i), lower = n.ToLowerInvariant();
+                var type = shader.GetPropertyType(i);
+                bool metal = lower.Contains("metal") || lower.Contains("reflect");
+                bool gloss = lower.Contains("gloss") || lower.Contains("smooth") || lower.Contains("spec");
+                if (type == ShaderPropertyType.Float || type == ShaderPropertyType.Range)
+                {
+                    if (metal) mat.SetFloat(n, 0f);
+                    else if (gloss) mat.SetFloat(n, 0.35f);
+                }
+            }
+            if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.black);
+            mat.DisableKeyword("_EMISSION");
         }
 
         internal void SetVisible(bool on)
@@ -323,9 +360,9 @@ namespace LiftoffPassthru
             // Disc opacity follows the real rpm (inferred look: invisible at idle, solid-ish at full throttle).
             foreach (var (k, r, c) in _blur)
             {
-                if (k >= s.Rpm.Length || !r || !r.sharedMaterial) continue;
+                if (k >= s.Rpm.Length || !r.sharedMaterial.HasProperty("_Color")) continue;
                 float a = Mathf.Clamp01((s.Rpm[k] - 2000f) / 14000f) * 0.75f;
-                r.sharedMaterial.SetColor("_BaseColor", new Color(c.r, c.g, c.b, c.a * a));
+                r.sharedMaterial.color = new Color(c.r, c.g, c.b, c.a * a);
             }
             if (firstPose) _skipTrailEmission = true;
         }

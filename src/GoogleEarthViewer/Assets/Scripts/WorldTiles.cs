@@ -723,7 +723,7 @@ namespace LiftoffPassthru
         {
             var c = ViewerKey.Config;
             _lastSseHeight = Screen.height;
-            float scale = c.nativeSse ? 1f : Mathf.Max(1f, _lastSseHeight / 1080f);
+            float scale = Mathf.Max(1f, _lastSseHeight / 1080f);
             float effectiveSse = c.maximumScreenSpaceError * scale;
             bool sseChanged = ts.maximumScreenSpaceError != effectiveSse;
             bool changed = sseChanged ||
@@ -741,7 +741,7 @@ namespace LiftoffPassthru
             if (sseChanged)
             {
                 ts.maximumScreenSpaceError = effectiveSse;
-                Debug.Log(FormattableString.Invariant($"WorldTiles: SSE base={c.maximumScreenSpaceError:0.###} height={_lastSseHeight} scale={scale:0.###} effective={effectiveSse:0.###} native={c.nativeSse}"));
+                Debug.Log(FormattableString.Invariant($"WorldTiles: SSE base={c.maximumScreenSpaceError:0.###} height={_lastSseHeight} scale={scale:0.###} effective={effectiveSse:0.###}"));
             }
             ts.preloadAncestors = false;
             ts.enableFrustumCulling = true;
@@ -768,16 +768,6 @@ namespace LiftoffPassthru
             if (Tileset) { restarted = ApplyDetail(Tileset, true); if (restarted) MarkLoadStarted(); }
             bool saved = ViewerKey.SaveConfig();
             PlaceController.Status = !saved ? $"{c.tilePreset} active for this session; not saved: {ViewerKey.SaveError}" : restarted ? $"{c.tilePreset} tiles; loading restarted" : $"{c.tilePreset} selected; tile settings were already active";
-        }
-
-        internal void SetNativeSse(bool enabled)
-        {
-            var c = ViewerKey.Config;
-            if (c.nativeSse == enabled) return;
-            CancelAutoRecovery();
-            c.nativeSse = enabled;
-            if (Tileset && ApplyDetail(Tileset, true) && !HomeMenu.Open) MarkLoadStarted();
-            ViewerKey.SaveConfig();
         }
 
         /// <summary>Adjusts tile detail, rebuilding the tileset once if its settings change.</summary>

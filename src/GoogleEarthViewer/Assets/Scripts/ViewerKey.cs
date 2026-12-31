@@ -30,13 +30,6 @@ namespace LiftoffPassthru
         public float uiScale = 2.0f;
         public bool showFps = true;
         public bool showRaceFlightTrack = true;
-        public bool nativeSse = false;
-        public float graphicsQuality = 1f;
-        public bool postProcessing = true;
-        public float exposureOffset = 0f;
-        public float contrast = 1.03f;
-        public float saturation = 1.04f;
-        public float sharpness = 0.22f;
         /// <summary>Last preset chosen; informational only. <see cref="PresetName"/> says what the values really are.</summary>
         public string tilePreset = "Balanced";
         // Optional single-key overrides (Unity KeyCode names), e.g. "G". Empty keeps the defaults (Insert/L, Home/G, PageUp/R, End/U).
@@ -68,12 +61,6 @@ namespace LiftoffPassthru
             uiScale = float.IsNaN(uiScale) || float.IsInfinity(uiScale) ? d.uiScale : Math.Max(1f, Math.Min(2.25f, uiScale));
             cameraAngleOffset = float.IsNaN(cameraAngleOffset) || float.IsInfinity(cameraAngleOffset) ? 0f : Math.Max(-45f, Math.Min(60f, cameraAngleOffset));
             researchTileCacheMaxGb = float.IsNaN(researchTileCacheMaxGb) || float.IsInfinity(researchTileCacheMaxGb) ? 20f : Math.Max(1f, Math.Min(500f, researchTileCacheMaxGb));
-            exposureOffset = float.IsNaN(exposureOffset) || float.IsInfinity(exposureOffset) ? d.exposureOffset : Math.Max(-1.5f, Math.Min(1.5f, exposureOffset));
-            contrast = float.IsNaN(contrast) || float.IsInfinity(contrast) ? d.contrast : Math.Max(0.8f, Math.Min(1.35f, contrast));
-            saturation = float.IsNaN(saturation) || float.IsInfinity(saturation) ? d.saturation : Math.Max(0.5f, Math.Min(1.5f, saturation));
-            graphicsQuality = float.IsNaN(graphicsQuality) || float.IsInfinity(graphicsQuality)
-                ? d.graphicsQuality : Math.Max(0f, Math.Min(1f, graphicsQuality));
-            sharpness = float.IsNaN(sharpness) || float.IsInfinity(sharpness) ? d.sharpness : Math.Max(0f, Math.Min(1f, sharpness));
         }
 
         /// <summary>The preset these values match, or "Custom" (a hand edit or F6/F7).</summary>

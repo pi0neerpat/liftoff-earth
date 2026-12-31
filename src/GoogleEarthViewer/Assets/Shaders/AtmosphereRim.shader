@@ -3,41 +3,22 @@ Shader "Liftoff/AtmosphereRim"
     Properties { _Color ("Rim", Color) = (0.12, 0.48, 1, 1) }
     SubShader
     {
-        Tags { "Queue"="Transparent" "RenderType"="Transparent" "RenderPipeline"="UniversalPipeline" }
+        Tags { "Queue"="Transparent" "RenderType"="Transparent" }
         Blend SrcAlpha One
         ZWrite Off
         Cull Back
         Pass
         {
-            Name "UniversalForward"
-            Tags { "LightMode"="UniversalForward" }
-            HLSLPROGRAM
-            #pragma target 3.0
+            CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
-            CBUFFER_START(UnityPerMaterial)
-                half4 _Color;
-            CBUFFER_END
-
-            struct appdata { float4 positionOS : POSITION; float3 normalOS : NORMAL; };
-            struct v2f { float4 pos : SV_POSITION; float3 normalWS : TEXCOORD0; float3 viewWS : TEXCOORD1; };
-
-            v2f vert(appdata v)
-            {
-                v2f result;
-                result.pos = TransformObjectToHClip(v.positionOS.xyz);
-                result.normalWS = TransformObjectToWorldNormal(v.normalOS);
-                result.viewWS = GetWorldSpaceViewDir(TransformObjectToWorld(v.positionOS.xyz));
-                return result;
-            }
-
-            half4 frag(v2f i) : SV_Target
-            {
-                float fresnel = pow(1.0 - saturate(dot(normalize(i.normalWS), normalize(i.viewWS))), 3.0);
-                return half4(_Color.rgb, fresnel * _Color.a * 0.8h);
-            }
-            ENDHLSL
+            #include "UnityCG.cginc"
+            fixed4 _Color;
+            struct appdata { float4 position : POSITION; float3 normal : NORMAL; };
+            struct v2f { float4 pos : SV_POSITION; float3 normal : TEXCOORD0; float3 view : TEXCOORD1; };
+            v2f vert(appdata v) { v2f o; o.pos = UnityObjectToClipPos(v.position); o.normal = UnityObjectToWorldNormal(v.normal); o.view = WorldSpaceViewDir(v.position); return o; }
+            fixed4 frag(v2f i) : SV_Target { float fresnel = pow(1 - saturate(dot(normalize(i.normal), normalize(i.view))), 3); return fixed4(_Color.rgb, fresnel * _Color.a * 0.8); }
+            ENDCG
         }
     }
 }
