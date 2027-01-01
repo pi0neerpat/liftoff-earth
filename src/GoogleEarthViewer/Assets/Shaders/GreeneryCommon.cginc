@@ -135,16 +135,6 @@ bool GreeneryExG(float3 c, float heightAboveGround)
     return green || shadow || fadedCanopy;
 }
 
-bool GreeneryStrictGreen(float3 albedo)
-{
-    float3 c = albedo;
-#ifndef UNITY_COLORSPACE_GAMMA
-    c = LinearToGammaSpace(saturate(albedo));
-#endif
-    float exg = 2.0 * c.g - c.r - c.b;
-    return exg >= 0.06 && c.g >= max(c.r, c.b) * 1.02;
-}
-
 void GreeneryClip(float3 worldPos, float3 albedo, float3 worldN)
 {
     if (_GreeneryHeightScale.w < 0.5 || _GreeneryMode < 1.5)
@@ -171,33 +161,16 @@ void GreeneryClip(float3 worldPos, float3 albedo, float3 worldN)
         }
         if (arenaFade <= 0.0) return;
 
-        float4 arenaMask = tex2D(_ArenaMaskTex, GridUV(uv, _GreeneryGrid.y));
-        float d_bldg = ArenaDistance(arenaMask.g);
-        float chm = arenaMask.a * 32.0;
-        float dem = tex2D(_GreeneryHeightTex, GridUV(uv, _GreeneryGrid.z)).r;
-        float dh = q.y - (_GreeneryHeightScale.x + dem * _GreeneryHeightScale.y + _GreeneryHeightScale.z);
+        float surface = ArenaMaskPoint(uv).r * 255.0;
+        float d_bldg = ArenaDistance(tex2D(_ArenaMaskTex, GridUV(uv, _GreeneryGrid.y)).g);
         float4 arenaExtra = tex2D(_ArenaExtraTex, GridUV(uv, _GreeneryGrid.y));
+        float maskB = tex2D(_GreeneryMaskTex, GridUV(uv, _GreeneryGrid.y)).b;
         bool hasExtra = _ArenaExtraParams.x > 0.5;
-        float chmDilated = hasExtra ? arenaExtra.r * _ArenaExtraParams.y : chm;
-        float ny = abs(worldN.y);
-        bool strictGreen = GreeneryStrictGreen(albedo);
-
-        bool shouldClip;
-        if (d_bldg > 2.5)
-        {
-            shouldClip = true;
-        }
-        else if (d_bldg > 0.35)
-        {
-            bool isVerticalWall = (ny <= 0.55) && (dh > 0.45);
-            bool flatShelf = (dh <= 1.6 && ny > 0.60) || (dh <= 0.45);
-            bool overhangGreen = (chmDilated >= 2.0 && strictGreen) || (dh > 2.0 && strictGreen);
-            shouldClip = (!isVerticalWall && flatShelf) || overhangGreen;
-        }
-        else
-        {
-            shouldClip = false;
-        }
+        bool isPark = hasExtra ? (arenaExtra.a > 0.5) : (maskB > 0.5);
+        bool isWater = (surface >= 236.0);
+        bool isPath = (surface >= 112.0 && surface < 152.0) && (!hasExtra || isPark);
+        bool isRoad = (surface >= 196.0 && surface < 236.0) && (d_bldg > 2.5);
+        bool shouldClip = (d_bldg > 2.5) && (isPark || isWater || isPath || isRoad);
         if (shouldClip && GreeneryDither(q.xz) < arenaFade) clip(-1);
         return;
     }

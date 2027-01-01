@@ -633,7 +633,7 @@ def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res, arena=N
     excluded, clip_excluded, water, soft = (bytearray(res * res) for _ in range(4))
     # Legacy multipolygons sometimes repeat their area tags on a closed outer way.
     member_tags = {}
-    for element in sorted(elements, key=lambda item: item.get("type") != "relation"):
+    for way_id, element in enumerate(sorted(elements, key=lambda item: item.get("type") != "relation")):
         tags = element.get("tags", {})
         layer = _number(tags.get("layer"))
         if layer < 0 and tags.get("tunnel") == "yes":
@@ -663,7 +663,7 @@ def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res, arena=N
             for path in paths:
                 area = path[0] == path[-1] and (tags.get("area") == "yes" or
                        (road == "pedestrian" and tags.get("area") != "no"))
-                _add_road(arena, path, tags, radius, major, trail, area, size_m)
+                _add_road(arena, path, tags, radius, major, trail, area, size_m, way_id)
         if relation and rings:
             for part in parts:
                 if part.get("ref") is not None and part.get("role") in ("", "outer", None):
@@ -1145,7 +1145,7 @@ def extract_buildings(features, dem, d, size_m):
     return records
 
 
-def _extra_texture(chm, layers, n, size_m):
+def _extra_texture(chm, layers, n, size_m, soft=None):
     radius = 2*(n-1)/size_m
     reach = min(n-1, int(radius))
     offsets = [(x, y) for y in range(-reach, reach+1) for x in range(-reach, reach+1)
@@ -1164,10 +1164,12 @@ def _extra_texture(chm, layers, n, size_m):
             src = source[max(0, -dy):min(n, n-dy), max(0, -dx):min(n, n-dx)]
             np.maximum(dest, src, out=dest)
         red = np.rint(np.clip(peaks/32, 0, 1)*255).astype("uint8").tobytes()
-    texture = bytearray(b"\0\0\0\xff"*(n*n))
+    texture = bytearray(4*n*n)
     texture[::4] = red
     texture[1::4] = layers["heights"]
     texture[2::4] = bytes(255 if b else 0 for b in layers["footprint"])
+    if soft is not None:
+        texture[3::4] = bytes(255 if b else 0 for b in soft)
     return bytes(texture)
 
 
@@ -1231,7 +1233,7 @@ def _simplify_path(path):
     return [path[i] for i in sorted(keep)]
 
 
-def _add_road(layers, path, tags, radius, major, trail, closed_area, size_m):
+def _add_road(layers, path, tags, radius, major, trail, closed_area, size_m, way_id):
     road = tags["highway"]
     surface = _enum(_SURFACES, tags.get("surface"))
     try:
@@ -1248,13 +1250,26 @@ def _add_road(layers, path, tags, radius, major, trail, closed_area, size_m):
     oneway = tags.get("oneway") in ("yes", "1", "true", "-1")
     bridge = tags.get("bridge") not in (None, "no") or tags.get("man_made") == "bridge"
     flags = oneway | bridge << 1 | major << 2 | (sidewalk > 0) << 3 | closed_area << 4
+    if not trail and not closed_area:
+        # Count arms on original vertices, before clipping invents endpoints or simplification drops junctions.
+        pts = [p for i, p in enumerate(path) if not i or p != path[i-1]]
+        if len(pts) < 2:
+            return
+        closed = len(pts) >= 3 and pts[0] == pts[-1]
+        for i, (x, y) in enumerate(pts[:-1] if closed else pts):
+            if max(abs(x), abs(y)) > size_m/2:
+                continue
+            arms = 2 if closed or 0 < i < len(pts)-1 else 1
+            group = layers["endpoints"].setdefault((round(x/1.5), round(y/1.5)), {})
+            if way_id in group:
+                px, py, previous = group[way_id]
+                x, y = min((px, py), (x, y))
+                arms = max(arms, previous)
+            group[way_id] = (x, y, arms)
     for run in _clip_paths(path, size_m/2):
         points = _simplify_path(run)
         if len(points) == 2 and points[0] == points[1]:
             continue
-        if not trail:
-            for x, y in (points[0], points[-1]):
-                layers["endpoints"].setdefault((round(x/1.5), round(y/1.5)), []).append((x, y))
         for i in range(0, len(points)-1, 65534):
             layers["roads"].append((_enum(_HIGHWAYS, road), lanes, flags, surface,
                                     2*radius, sidewalk, points[i:i+65535]))
@@ -1269,8 +1284,11 @@ def _crosswalks(elements, lat, lon, size_m, roads, endpoints, project_fn=None):
             if max(map(abs, p)) <= size_m/2:
                 candidates.append((p, 1 if highway == "crossing" else 2, 0))
     for group in endpoints.values():
-        if len(group) >= 3:
-            candidates.append((tuple(math.fsum(axis)/len(group) for axis in zip(*group)), 0, min(255, len(group))))
+        degree = sum(arms for _, _, arms in group.values())
+        if len(group) >= 2 and degree >= 3:
+            points = sorted((x, y) for x, y, _ in group.values())
+            center = tuple(math.fsum(axis)/len(points) for axis in zip(*points))
+            candidates.append((center, 0, min(255, degree)))
     if not candidates:
         return []
     segments = [(a, b) for *_, points in roads for a, b in zip(points, points[1:]) if a != b]
@@ -1348,7 +1366,7 @@ def rasterize_arena(chm, elements, lat, lon, size_m, n, extra=None, project_fn=N
     if extra is not None:
         layers.update(heights=bytearray(n*n), roads=[], endpoints={})
     masks = _rasterize_osm_layers(elements, lat, lon, size_m, n, layers, project_fn)
-    excluded, _, water, _ = masks
+    excluded, _, water, soft = masks
     buildings, edge = layers["footprint"], layers["edge"]
     road, street = layers["road"], layers["street"]
 
@@ -1383,7 +1401,7 @@ def rasterize_arena(chm, elements, lat, lon, size_m, n, extra=None, project_fn=N
         texture[4*i+3] = round(min(1, max(0, chm[i]/32))*255)
     if extra is not None:
         roads = sorted(layers["roads"])
-        extra.update(arena_extra_rgba=_extra_texture(chm, layers, n, size_m),
+        extra.update(arena_extra_rgba=_extra_texture(chm, layers, n, size_m, soft),
                      roads=roads, crosswalks=_crosswalks(elements, lat, lon, size_m, roads, layers["endpoints"], project_fn))
     return bytes(texture), corridor, layers["features"], masks
 
@@ -1468,7 +1486,8 @@ def build_greenery_data(chm, dem, osm_features, center_lat, center_lon, size_m, 
 # v2/v3 append ARN2/ARN3, building count, flags, SDF range; then arena RGBA8 and
 # buildings (height,base,seed,vertex count + ENU float pairs). Flag bit 0 = smoothed DEM.
 # v3 then appends in flag order: bit 1 extra RGBA8 (2m max CHM/32, roof height/128,
-# footprint, opaque), bit 2 RDS3 + road/crosswalk counts, roads then crossings,
+# footprint, A = OSM soft ground including canopy: 255 inside, 0 outside),
+# bit 2 RDS3 + road/crosswalk counts, roads then crossings,
 # bit 3 BIO3 + default biome, reserved zero, species/tree/shrub counts, uint16-length
 # UTF-8 species names, then tree and shrub metadata in crown order.
 _HEADER = struct.Struct("<4sIddfIIffIIIII")
