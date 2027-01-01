@@ -1,0 +1,443 @@
+{
+  "zoom": 16,
+  "center_tile": [
+    10472,
+    25331
+  ],
+  "grid": [
+    3,
+    3
+  ],
+  "tiles": [
+    {
+      "x": 10471,
+      "y": 25330,
+      "filename": "z16_10471_25330.bytes",
+      "center_lat": 37.77722770873696,
+      "center_lon": -122.47833251953125,
+      "mercator_bounds": [
+        -13634531.357396599,
+        4547697.434854846,
+        -13633919.861170318,
+        4548308.931081127
+      ],
+      "wgs84_bounds": [
+        37.77505678240508,
+        -122.4810791015625,
+        37.779398571318765,
+        -122.4755859375
+      ],
+      "size_east_m": 483.9339828009143,
+      "size_north_m": 481.9049869703675,
+      "mask_res": 512,
+      "dem_res": 129,
+      "stats": {
+        "trees": 58,
+        "shrubs": 165,
+        "anchors": 80,
+        "tree_cover_ratio": 1.0136938695075675,
+        "avg_tree_radius_m": 3.8576186929793663,
+        "excluded_pixels": 183880,
+        "clip_excluded_pixels": 143622,
+        "clip_only_pixels": 40258,
+        "water_pixels": 0,
+        "soft_pixels": 1774,
+        "roads": 199,
+        "crosswalks": 42,
+        "species": 0,
+        "anchor_road_count": 76,
+        "anchor_park_count": 4,
+        "anchor_other_count": 0
+      },
+      "compressed_size": 267961,
+      "uncompressed_size": 3258904
+    },
+    {
+      "x": 10472,
+      "y": 25330,
+      "filename": "z16_10472_25330.bytes",
+      "center_lat": 37.77722770873696,
+      "center_lon": -122.47283935546876,
+      "mercator_bounds": [
+        -13633919.861170318,
+        4547697.434854846,
+        -13633308.364944037,
+        4548308.931081127
+      ],
+      "wgs84_bounds": [
+        37.77505678240508,
+        -122.4755859375,
+        37.779398571318765,
+        -122.47009277343751
+      ],
+      "size_east_m": 483.9339827996623,
+      "size_north_m": 481.9049869703675,
+      "mask_res": 512,
+      "dem_res": 129,
+      "stats": {
+        "trees": 240,
+        "shrubs": 322,
+        "anchors": 80,
+        "tree_cover_ratio": 0.8980345685550509,
+        "avg_tree_radius_m": 3.8740049923048705,
+        "excluded_pixels": 182245,
+        "clip_excluded_pixels": 136490,
+        "clip_only_pixels": 45755,
+        "water_pixels": 0,
+        "soft_pixels": 51049,
+        "roads": 250,
+        "crosswalks": 66,
+        "species": 0,
+        "anchor_road_count": 63,
+        "anchor_park_count": 17,
+        "anchor_other_count": 0
+      },
+      "compressed_size": 363863,
+      "uncompressed_size": 3256030
+    },
+    {
+      "x": 10473,
+      "y": 25330,
+      "filename": "z16_10473_25330.bytes",
+      "center_lat": 37.77722770873696,
+      "center_lon": -122.46734619140626,
+      "mercator_bounds": [
+        -13633308.364944037,
+        4547697.434854846,
+        -13632696.868717756,
+        4548308.931081127
+      ],
+      "wgs84_bounds": [
+        37.77505678240508,
+        -122.47009277343751,
+        37.779398571318765,
+        -122.46459960937503
+      ],
+      "size_east_m": 483.9339827996623,
+      "size_north_m": 481.9049869703675,
+      "mask_res": 512,
+      "dem_res": 129,
+      "stats": {
+        "trees": 103,
+        "shrubs": 274,
+        "anchors": 80,
+        "tree_cover_ratio": 0.9347019790221054,
+        "avg_tree_radius_m": 3.9089465151439162,
+        "excluded_pixels": 189915,
+        "clip_excluded_pixels": 145265,
+        "clip_only_pixels": 44650,
+        "water_pixels": 0,
+        "soft_pixels": 0,
+        "roads": 270,
+        "crosswalks": 62,
+        "species": 0,
+        "anchor_road_count": 80,
+        "anchor_park_count": 0,
+        "anchor_other_count": 0
+      },
+      "compressed_size": 332831,
+      "uncompressed_size": 3260618
+    },
+    {
+      "x": 10471,
+      "y": 25331,
+      "filename": "z16_10471_25331.bytes",
+      "center_lat": 37.772885792324374,
+      "center_lon": -122.47833251953125,
+      "mercator_bounds": [
+        -13634531.357396599,
+        4547085.9386285655,
+        -13633919.861170318,
+        4547697.434854846
+      ],
+      "wgs84_bounds": [
+        37.770714738496096,
+        -122.4810791015625,
+        37.77505678240508,
+        -122.4755859375
+      ],
+      "size_east_m": 483.9622852956047,
+      "size_north_m": 481.9329334529932,
+      "mask_res": 512,
+      "dem_res": 129,
+      "stats": {
+        "trees": 661,
+        "shrubs": 459,
+        "anchors": 80,
+        "tree_cover_ratio": 0.8935088194259991,
+        "avg_tree_radius_m": 4.278311839877576,
+        "excluded_pixels": 150205,
+        "clip_excluded_pixels": 103960,
+        "clip_only_pixels": 46245,
+        "water_pixels": 1813,
+        "soft_pixels": 122825,
+        "roads": 216,
+        "crosswalks": 52,
+        "species": 0,
+        "anchor_road_count": 49,
+        "anchor_park_count": 31,
+        "anchor_other_count": 0
+      },
+      "compressed_size": 364176,
+      "uncompressed_size": 3253750
+    },
+    {
+      "x": 10472,
+      "y": 25331,
+      "filename": "z16_10472_25331.bytes",
+      "center_lat": 37.772885792324374,
+      "center_lon": -122.47283935546876,
+      "mercator_bounds": [
+        -13633919.861170318,
+        4547085.9386285655,
+        -13633308.364944037,
+        4547697.434854846
+      ],
+      "wgs84_bounds": [
+        37.770714738496096,
+        -122.4755859375,
+        37.77505678240508,
+        -122.47009277343751
+      ],
+      "size_east_m": 483.9622852943527,
+      "size_north_m": 481.9329334529932,
+      "mask_res": 512,
+      "dem_res": 129,
+      "stats": {
+        "trees": 698,
+        "shrubs": 516,
+        "anchors": 80,
+        "tree_cover_ratio": 0.8890728867582879,
+        "avg_tree_radius_m": 4.546358773592258,
+        "excluded_pixels": 121241,
+        "clip_excluded_pixels": 82023,
+        "clip_only_pixels": 39218,
+        "water_pixels": 186,
+        "soft_pixels": 161912,
+        "roads": 193,
+        "crosswalks": 52,
+        "species": 0,
+        "anchor_road_count": 39,
+        "anchor_park_count": 41,
+        "anchor_other_count": 0
+      },
+      "compressed_size": 382590,
+      "uncompressed_size": 3244824
+    },
+    {
+      "x": 10473,
+      "y": 25331,
+      "filename": "z16_10473_25331.bytes",
+      "center_lat": 37.772885792324374,
+      "center_lon": -122.46734619140626,
+      "mercator_bounds": [
+        -13633308.364944037,
+        4547085.9386285655,
+        -13632696.868717756,
+        4547697.434854846
+      ],
+      "wgs84_bounds": [
+        37.770714738496096,
+        -122.47009277343751,
+        37.77505678240508,
+        -122.46459960937503
+      ],
+      "size_east_m": 483.9622852943527,
+      "size_north_m": 481.9329334529932,
+      "mask_res": 512,
+      "dem_res": 129,
+      "stats": {
+        "trees": 585,
+        "shrubs": 577,
+        "anchors": 80,
+        "tree_cover_ratio": 0.9082405775306638,
+        "avg_tree_radius_m": 4.341546553984069,
+        "excluded_pixels": 129960,
+        "clip_excluded_pixels": 84941,
+        "clip_only_pixels": 45019,
+        "water_pixels": 255,
+        "soft_pixels": 153228,
+        "roads": 254,
+        "crosswalks": 40,
+        "species": 0,
+        "anchor_road_count": 37,
+        "anchor_park_count": 43,
+        "anchor_other_count": 0
+      },
+      "compressed_size": 373230,
+      "uncompressed_size": 3248122
+    },
+    {
+      "x": 10471,
+      "y": 25332,
+      "filename": "z16_10471_25332.bytes",
+      "center_lat": 37.76854362092148,
+      "center_lon": -122.47833251953125,
+      "mercator_bounds": [
+        -13634531.357396599,
+        4546474.442402283,
+        -13633919.861170318,
+        4547085.9386285655
+      ],
+      "wgs84_bounds": [
+        37.76637243960178,
+        -122.4810791015625,
+        37.770714738496096,
+        -122.4755859375
+      ],
+      "size_east_m": 483.99058666367426,
+      "size_north_m": 481.9608787804678,
+      "mask_res": 512,
+      "dem_res": 129,
+      "stats": {
+        "trees": 1097,
+        "shrubs": 788,
+        "anchors": 80,
+        "tree_cover_ratio": 0.9022857618676738,
+        "avg_tree_radius_m": 4.413388811350492,
+        "excluded_pixels": 93965,
+        "clip_excluded_pixels": 30130,
+        "clip_only_pixels": 63835,
+        "water_pixels": 29904,
+        "soft_pixels": 262144,
+        "roads": 93,
+        "crosswalks": 9,
+        "species": 0,
+        "anchor_road_count": 40,
+        "anchor_park_count": 40,
+        "anchor_other_count": 0
+      },
+      "compressed_size": 426026,
+      "uncompressed_size": 3231992
+    },
+    {
+      "x": 10472,
+      "y": 25332,
+      "filename": "z16_10472_25332.bytes",
+      "center_lat": 37.76854362092148,
+      "center_lon": -122.47283935546876,
+      "mercator_bounds": [
+        -13633919.861170318,
+        4546474.442402283,
+        -13633308.364944037,
+        4547085.9386285655
+      ],
+      "wgs84_bounds": [
+        37.76637243960178,
+        -122.4755859375,
+        37.770714738496096,
+        -122.47009277343751
+      ],
+      "size_east_m": 483.9905866624222,
+      "size_north_m": 481.9608787804678,
+      "mask_res": 512,
+      "dem_res": 129,
+      "stats": {
+        "trees": 991,
+        "shrubs": 893,
+        "anchors": 80,
+        "tree_cover_ratio": 0.9088308057137604,
+        "avg_tree_radius_m": 4.1379194252350775,
+        "excluded_pixels": 104883,
+        "clip_excluded_pixels": 15955,
+        "clip_only_pixels": 88928,
+        "water_pixels": 40881,
+        "soft_pixels": 262144,
+        "roads": 240,
+        "crosswalks": 7,
+        "species": 3,
+        "anchor_road_count": 26,
+        "anchor_park_count": 54,
+        "anchor_other_count": 0
+      },
+      "compressed_size": 442799,
+      "uncompressed_size": 3242473
+    },
+    {
+      "x": 10473,
+      "y": 25332,
+      "filename": "z16_10473_25332.bytes",
+      "center_lat": 37.76854362092148,
+      "center_lon": -122.46734619140626,
+      "mercator_bounds": [
+        -13633308.364944037,
+        4546474.442402283,
+        -13632696.868717756,
+        4547085.9386285655
+      ],
+      "wgs84_bounds": [
+        37.76637243960178,
+        -122.47009277343751,
+        37.770714738496096,
+        -122.46459960937503
+      ],
+      "size_east_m": 483.9905866624222,
+      "size_north_m": 481.9608787804678,
+      "mask_res": 512,
+      "dem_res": 129,
+      "stats": {
+        "trees": 657,
+        "shrubs": 711,
+        "anchors": 80,
+        "tree_cover_ratio": 0.899689425896233,
+        "avg_tree_radius_m": 4.10598146415947,
+        "excluded_pixels": 118383,
+        "clip_excluded_pixels": 60203,
+        "clip_only_pixels": 58180,
+        "water_pixels": 4932,
+        "soft_pixels": 262144,
+        "roads": 398,
+        "crosswalks": 29,
+        "species": 3,
+        "anchor_road_count": 37,
+        "anchor_park_count": 43,
+        "anchor_other_count": 0
+      },
+      "compressed_size": 391175,
+      "uncompressed_size": 3236053
+    },
+    {
+      "x": 10470,
+      "y": 25331,
+      "filename": "z16_10470_25331.bytes",
+      "center_lat": 37.772885792324374,
+      "center_lon": -122.48382568359374,
+      "mercator_bounds": [
+        -13635142.85362288,
+        4547085.9386285655,
+        -13634531.357396599,
+        4547697.434854846
+      ],
+      "wgs84_bounds": [
+        37.770714738496096,
+        -122.48657226562499,
+        37.77505678240508,
+        -122.4810791015625
+      ],
+      "size_east_m": 483.9622852943527,
+      "size_north_m": 481.9329334529932,
+      "mask_res": 512,
+      "dem_res": 129,
+      "stats": {
+        "trees": 574,
+        "shrubs": 482,
+        "anchors": 80,
+        "tree_cover_ratio": 0.8964582177412629,
+        "avg_tree_radius_m": 4.6759043068004535,
+        "excluded_pixels": 137400,
+        "clip_excluded_pixels": 98992,
+        "clip_only_pixels": 38408,
+        "water_pixels": 2149,
+        "soft_pixels": 107983,
+        "roads": 180,
+        "crosswalks": 54,
+        "species": 0,
+        "anchor_road_count": 49,
+        "anchor_park_count": 31,
+        "anchor_other_count": 0
+      },
+      "compressed_size": 360809,
+      "uncompressed_size": 3253862
+    }
+  ]
+}
