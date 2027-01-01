@@ -113,6 +113,9 @@ namespace LiftoffPassthru
                 var road = roads[i];
                 if ((road.Flags & 16) != 0 || road.Points == null || road.Points.Length < 2 ||
                     !(road.WidthM > 0 && road.WidthM <= size) || !(road.SidewalkWidthM <= size)) continue;
+                bool isVehicleRoad = (road.HighwayClass >= 1 && road.HighwayClass <= 9) ||
+                    (road.HighwayClass == 0 && road.WidthM >= 5.0f);
+                if (!isVehicleRoad) continue;
                 paths[i] = Smooth(road.Points);
                 foreach (var p in paths[i])
                     for (int j = 0; j < intersections.Count; j++)
@@ -392,7 +395,14 @@ namespace LiftoffPassthru
         {
             float half = road.WidthM * .5f, walk = (road.Flags & 8) != 0 ? Mathf.Max(0, road.SidewalkWidthM) : 0;
             bool major = (road.Flags & 4) != 0, oneWay = (road.Flags & 1) != 0;
-            var info = new Vector2(road.WidthM, Mathf.Max(1, (int)road.Lanes) + (major ? .5f : 0));
+            int lanes = Mathf.Max(1, (int)road.Lanes);
+            if (road.HighwayClass == 8 || road.HighwayClass == 9 || road.WidthM < 5.5f)
+            {
+                walk = 0;
+                lanes = 1;
+                major = false;
+            }
+            var info = new Vector2(road.WidthM, lanes + (major ? .5f : 0));
             float hash = Mathf.Repeat(seed * .618034f, 1), arc = 0;
             int strips = Mathf.Max(2, Mathf.CeilToInt(road.WidthM / 1.5f));
             Vector2 Side(int i) => Right((path[Math.Min(path.Length-1,i+1)] - path[Math.Max(0,i-1)]).normalized);
@@ -460,16 +470,26 @@ namespace LiftoffPassthru
                         chunk.Quad(walk > 0 ? 2 : 1,Point(outerP,.19f),Point(outerQ,.19f),
                             Point(outerQ+r*.04f,-.12f),Point(outerP+s*.04f,-.12f),
                             new Vector2(arc,0),new Vector2(arc+length,.31f),info,Color.white,Color.white,sign<0,.65f);
-                        if (db < trim) continue;
-                        Vector2 curb = b+r*half, park = backQ+r*(wq+1);
-                        bool atCrossing = false;
-                        if (crossings != null)
-                            foreach (var node in crossings)
-                                if (node.Kind != 0 && (node.Position-b).sqrMagnitude < 25) { atCrossing = true; break; }
-                        if (atCrossing) continue;
-                        byte surface = SampleSurface(park.x,park.y);
-                        anchors.Add(new CurbAnchor(Point(curb,.19f),Flat(t),Flat(r),road.WidthM,wq,
-                            Distance(curb,out _),major,surface == 0 || surface == 64,wq > 0,seed));
+                        float segLen = Vector2.Distance(p, q);
+                        if (segLen < 1f) continue;
+                        // Smooth splits streets into ~3.5 m spans. Keep the 6 m grid continuous across them.
+                        float first = Mathf.Repeat(3f - (arc + length * start), 6f);
+                        for (float dist = first; dist < segLen; dist += 6f)
+                        {
+                            float f = dist / segLen;
+                            Vector2 center = Vector2.Lerp(p,q,f);
+                            bool atCrossing = false;
+                            if (crossings != null)
+                                foreach (var node in crossings)
+                                    if (node.Kind != 0 && (node.Position-center).sqrMagnitude < 25) { atCrossing = true; break; }
+                            if (atCrossing) continue;
+                            Vector2 outward = Vector2.Lerp(s,r,f).normalized;
+                            float width = Mathf.Lerp(wp,wq,f);
+                            Vector2 curb = center + outward*half, park = curb + outward*(width+1.2f);
+                            byte surface = SampleSurface(park.x,park.y);
+                            anchors.Add(new CurbAnchor(Point(curb,.19f),Flat(t),Flat(outward),road.WidthM,width,
+                                Distance(curb,out _),major,surface == 0 || surface == 64,width > 0,seed));
+                        }
                     }
                 }
                 arc += length;

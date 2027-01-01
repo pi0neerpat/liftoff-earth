@@ -113,16 +113,17 @@ bool GreeneryExG(float3 c, float heightAboveGround)
     return green || shadow || fadedCanopy;
 }
 
-bool GreeneryHaloFoliage(float3 albedo, float dh)
+bool GreeneryHaloFoliage(float3 albedo, float dh, bool allowDark)
 {
-    if (GreeneryExG(albedo, dh)) return true;
     float3 c = albedo;
 #ifndef UNITY_COLORSPACE_GAMMA
     c = LinearToGammaSpace(saturate(c));
 #endif
     float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
     bool bark = c.r >= c.g * 0.90 && c.g >= c.b * 0.85 && c.r - c.b >= 0.04 && luma < 0.45;
-    return luma < 0.22 || bark;
+    if (luma < 0.22)
+        return bark || allowDark || (c.g >= c.b * 0.96 && c.g >= c.r * 0.92);
+    return bark || GreeneryExG(albedo, dh);
 }
 
 void GreeneryClip(float3 worldPos, float3 albedo)
@@ -161,8 +162,9 @@ void GreeneryClip(float3 worldPos, float3 albedo)
         bool roofKnown = hasExtra && arenaExtra.b > 0.5;
         float margin = lerp(0.4, 0.70, smoothstep(0.8, 3.5, dh));
         bool overhangAboveRoof = roofKnown && chmDilated >= 2.0 && dh > expectedRoofH + 1.5;
-        bool isFoliageInHalo = chmDilated >= 2.0 && (d_bldg > 0.2 || overhangAboveRoof) && GreeneryHaloFoliage(albedo, dh);
-        bool insideCore = d_bldg <= 0.4 && !(overhangAboveRoof && GreeneryHaloFoliage(albedo, dh));
+        bool foliage = GreeneryHaloFoliage(albedo, dh, overhangAboveRoof || d_bldg > 0.55);
+        bool isFoliageInHalo = chmDilated >= 2.0 && (d_bldg > 0.2 || overhangAboveRoof) && foliage;
+        bool insideCore = d_bldg <= 0.4 && !(overhangAboveRoof && foliage);
         bool inOverhangHalo = d_bldg <= margin && dh > 0.8;
         bool keep = insideCore || (inOverhangHalo && !isFoliageInHalo);
         if (!keep && GreeneryDither(q.xz) < arenaFade) clip(-1);

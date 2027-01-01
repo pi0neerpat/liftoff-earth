@@ -871,15 +871,27 @@ class ResearchTileCacheFixtures(unittest.TestCase):
         self.assertIn("FogEnabled ? 1f : 0f", environment)
         self.assertIn("_EnvFogColor", terrain)
         self.assertIn("_EnvFogParams", terrain)
+        lighting = (viewer / "Assets/Shaders/ArenaLighting.cginc").read_text()
         for prop in re.findall(r'Shader\.PropertyToID\("([^"]+)"\)', environment):
-            self.assertTrue(prop in terrain or prop in sky, prop)
+            self.assertTrue(prop in terrain or prop in sky or prop in lighting, prop)
         self.assertIn('Tags { "Queue"="Geometry" "RenderType"="Opaque" }', terrain)
         self.assertIn("Cull Back", terrain)
         self.assertNotIn("clip(albedo.a", terrain)
         for symbol in ("multi_compile_fog", "UNITY_FOG_COORDS", "UNITY_TRANSFER_FOG", "UNITY_APPLY_FOG"):
             self.assertNotIn(symbol, terrain)
         self.assertIn("length(i.worldPos - _WorldSpaceCameraPos)", terrain)
-        self.assertIn("fogAmount * _EnvFogParams.z", terrain)
+        self.assertIn("ArenaApplyAerialPerspective(color.rgb, length(i.worldPos - _WorldSpaceCameraPos),", terrain)
+        self.assertIn("_EnvFogColor.rgb, _EnvFogParams", terrain)
+        self.assertIn("lerp(color, fogColor, t * fogParams.z)", lighting)
+        self.assertIn("fogParams.x * 0.45", lighting)
+        for name in ("ArenaTerrain", "ArenaRoad", "ArenaFoliage"):
+            source = (viewer / f"Assets/Shaders/{name}.shader").read_text()
+            self.assertIn('#include "ArenaLighting.cginc"', source)
+            for helper in ("ArenaTonemap", "ArenaEvalHemisphere", "ArenaEvalSkyIbl",
+                           "ArenaApplyAerialPerspective", "ArenaNightFill", "ArenaHeadlight"):
+                self.assertIn(helper + "(", source, name)
+            self.assertNotIn("_ArenaPbrFlags.y", source)
+            self.assertNotRegex(source, r"\bpow\((?!max\(1e-5,)")
         self.assertEqual(2, environment.count("Shader.SetGlobalVector(EnvFogParams, Vector4.zero);"))
         self.assertNotIn("_Time", sky)
         self.assertIn("if (_StarIntensity > 0.001 && dir.y > 0.0)", sky)
@@ -922,6 +934,12 @@ class ResearchTileCacheFixtures(unittest.TestCase):
         for shader_path in shaders.glob("*.shader"):
             source = re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/', " ", shader_path.read_text())
             source = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
+            # AutoLight's shadow macros require appdata.vertex, including Unity's appdata_full.
+            if "TRANSFER_SHADOW" in source:
+                source = re.sub(r"(\bstruct\s+appdata\s*\{[^{}]*?)\bfloat4\s+vertex\s*:\s*POSITION\s*;",
+                                r"\1", source)
+                source = re.sub(r"(\bappdata(?:_full|_base)?\s+v\s*[,)]\s*[^{}]*\{)([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}",
+                                lambda m: m[1] + re.sub(r"\bv\.vertex\b", "v.pos", m[2]) + "}", source)
             self.assertIsNone(reserved.search(source), shader_path.name)
 
     def test_tile_camera_budgets_and_tracking_cadence(self):

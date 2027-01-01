@@ -179,10 +179,41 @@ class ArenaTests(unittest.TestCase):
                       "Percentile(_deltas, n, 0.25f)", "Percentile(_work, count, 0.25f)",
                       "Shader.SetGlobalVector(ArenaExtraParams, Vector4.zero)"):
             self.assertIn(token, runtime)
-        for token in ("sampler2D _ArenaExtraTex", "float4 _ArenaExtraParams", "GreeneryHaloFoliage(albedo, dh)",
+        for token in ("sampler2D _ArenaExtraTex", "float4 _ArenaExtraParams", "GreeneryHaloFoliage(albedo, dh, overhangAboveRoof || d_bldg > 0.55)",
                       "lerp(0.4, 0.70, smoothstep(0.8, 3.5, dh))", "dh > expectedRoofH + 1.5",
                       "chmDilated >= 2.0", "roofKnown &&", "d_bldg > 0.2 || overhangAboveRoof"):
             self.assertIn(token, common)
+
+    def test_fulton_street_rendering(self):
+        assets = Path(__file__).resolve().parents[1]/"src/GoogleEarthViewer/Assets"
+        runtime = (assets/"Scripts/RegionGreenery.cs").read_text()
+        self.assertRegex(runtime, r"now - world.FirstLocalGroundAt < 8f\) &&\s*\(world.TilesCreatedLastSecond > 0")
+        roads = (assets/"Scripts/ArenaRoads.cs").read_text()
+        self.assertIn("road.HighwayClass <= 9", roads)
+        self.assertIn("road.WidthM < 5.5f", roads)
+        self.assertIn("Mathf.Repeat(3f - (arc + length * start), 6f)", roads)
+        self.assertIn("dist += 6f", roads)
+        self.assertIn("lanes < 2 ? 0", (assets/"Shaders/ArenaRoad.shader").read_text())
+        self.assertNotIn(" + offset", (assets/"Shaders/ArenaTerrain.shader").read_text())
+        self.assertIn("fwidth(texSample.a)", (assets/"Shaders/ArenaFoliage.shader").read_text())
+
+    def test_arena_prop_instancing_and_terrain_sampling(self):
+        assets = Path(__file__).resolve().parents[1]/"src/GoogleEarthViewer/Assets"
+        mat = (assets/"Resources/ArenaPropInstanced.mat").read_text()
+        guid = (assets/"Shaders/ArenaRoad.shader.meta").read_text().split("guid: ")[1].splitlines()[0]
+        self.assertIn("guid: " + guid, mat)
+        self.assertIn("m_EnableInstancingVariants: 1", mat)
+        self.assertIn("_SurfaceKind: 4", mat)
+        self.assertIn('Resources.Load<Material>("ArenaPropInstanced")', (assets/"Scripts/ArenaProps.cs").read_text())
+        terrain = (assets/"Shaders/ArenaTerrain.shader").read_text()
+        for edge in (32, 96, 152, 196, 236):
+            self.assertIn(f"step({edge}.0, codes)", terrain)
+        self.assertIn("total = max(total, 1e-4);", terrain)
+        self.assertNotIn("UNITY_SAMPLE_TEX2D_SAMPLER", terrain)
+        self.assertEqual(11, terrain.count("sampler2D _Arena"))
+        for surface in ("Grass", "Woodland", "Gravel", "Sidewalk", "Asphalt"):
+            for suffix in ("Tex", "Norm"):
+                self.assertEqual(2, terrain.count(f"tex2Dgrad(_Arena{surface}{suffix},"))
 
     def test_edt_and_signed_distance(self):
         mask = bytearray(17**2)

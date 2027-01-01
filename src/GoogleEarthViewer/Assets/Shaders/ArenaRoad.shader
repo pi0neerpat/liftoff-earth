@@ -46,41 +46,8 @@ Shader "Liftoff/ArenaRoad"
             #pragma multi_compile_fwdbase
             #pragma multi_compile_instancing
             #include "AutoLight.cginc"
-            // Matches ArenaLighting.cginc. Standalone packs use a coastal daylight palette.
-            half4 _ArenaPbrFlags, _ArenaLightingFlags, _ArenaSkyColor, _ArenaHorizonColor;
-            half4 _ArenaGroundBounce, _ArenaSunDir, _ArenaSunColor;
-
-            float3 SunDirection()
-            {
-                float3 s = dot(_ArenaSunDir.xyz,_ArenaSunDir.xyz) > .001 ? _ArenaSunDir.xyz : _SunDir.xyz;
-                return normalize(dot(s,s) > .001 ? s : float3(.34,.81,-.48));
-            }
-
-            half3 Palette(half4 value, half3 fallback)
-            {
-                return value.a > 0 && dot(value.rgb,value.rgb) > .0001 ? value.rgb : fallback;
-            }
-
-            half3 SkyLight(float3 ray)
-            {
-                half3 sky = Palette(_ArenaSkyColor,half3(.39,.59,.86));
-                half3 horizon = Palette(_ArenaHorizonColor,half3(.77,.81,.85));
-                half3 ground = Palette(_ArenaGroundBounce,half3(.22,.20,.18));
-                return lerp(lerp(horizon,ground,saturate(-ray.y)),sky,saturate(ray.y));
-            }
-
-            half3 Filmic(half3 c)
-            {
-                if (max(_ArenaPbrFlags.y,_ArenaLightingFlags.x) < .5) return c;
-                #ifdef UNITY_COLORSPACE_GAMMA
-                    c = GammaToLinearSpace(c);
-                #endif
-                c = saturate(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14));
-                #ifdef UNITY_COLORSPACE_GAMMA
-                    c = LinearToGammaSpace(c);
-                #endif
-                return c;
-            }
+            #include "ArenaLighting.cginc"
+            half4 _ArenaPbrFlags;
 
             sampler2D _ArenaAsphaltTex, _ArenaAsphaltNorm, _ArenaAsphaltRough;
             sampler2D _ArenaSidewalkTex, _ArenaSidewalkNorm, _ArenaSidewalkRough;
@@ -110,7 +77,9 @@ Shader "Liftoff/ArenaRoad"
                 o.worldPos = mul(unity_ObjectToWorld,v.vertex).xyz;
                 o.region = mul(_GreeneryWorldToRegion,float4(o.worldPos,1)).xz;
                 o.normal = UnityObjectToWorldNormal(v.normal);
-                o.tangent = float4(UnityObjectToWorldDir(v.tangent.xyz),v.tangent.w*unity_WorldTransformParams.w);
+                o.tangent = float4(1,0,0,1);
+                if (dot(v.tangent.xyz, v.tangent.xyz) > 1e-6)
+                    o.tangent = float4(UnityObjectToWorldDir(v.tangent.xyz),v.tangent.w*unity_WorldTransformParams.w);
                 o.road = float4(v.uv,v.data);
                 o.color = v.color;
                 TRANSFER_SHADOW(o);
@@ -185,7 +154,7 @@ Shader "Liftoff/ArenaRoad"
                         float aa = max(.008,fwidth(across)*.6);
                         float dash = 1-smoothstep(.34,.36,frac(uv.x/8));
                         bool major = frac(i.road.w) > .25 || lanes >= 4;
-                        float yellow = major ? Stripe(abs(across)-.145,aa) : Stripe(across,aa)*dash;
+                        float yellow = lanes < 2 ? 0 : major ? Stripe(abs(across)-.145,aa) : Stripe(across,aa)*dash;
                         float white = Stripe(abs(across)-width*.5+.26,aa);
                         if (lanes >= 4) white = max(white,Stripe(abs(across)-width*.25,aa)*dash);
                         baseColor = lerp(baseColor,Working(half3(.97,.74,.18)),yellow*i.color.g);
@@ -229,7 +198,7 @@ Shader "Liftoff/ArenaRoad"
                     baseColor = GammaToLinearSpace(baseColor);
                 #endif
                 rough = clamp(rough,.08,1);
-                float3 l = SunDirection(), h = normalize(l+view);
+                float3 l = _ArenaSunDir.xyz, h = normalize(l+view);
                 float nl = saturate(dot(n,l)), nv = saturate(dot(n,view)), nh = saturate(dot(n,h));
                 float a2 = rough*rough*rough*rough;
                 float den = nh*nh*(a2-1)+1;
@@ -237,20 +206,15 @@ Shader "Liftoff/ArenaRoad"
                 float3 f0 = lerp(float3(.04,.04,.04),baseColor,metal);
                 float3 f = f0+(1-f0)*pow(max(1e-5, 1-saturate(dot(view,h))),5);
                 float3 spec = f*a2/(4*UNITY_PI*den*den*lerp(nv,1,k)*lerp(nl,1,k));
-                half3 sun = Palette(_ArenaSunColor,half3(1,.94,.85))*(1-saturate(_EnvNightAmount));
-                float3 diffuse = baseColor*(1-metal);
-                float3 lit = diffuse*SkyLight(n)*.69 + (diffuse+spec)*sun*nl*sunVisibility;
-                if (max(_ArenaPbrFlags.z,_ArenaLightingFlags.y) > .5)
-                    lit += SkyLight(reflect(-view,n))*(f0+(1-f0)*pow(max(1e-5, 1-nv),5))*(1-.8*rough);
-                lit *= ao;
-                #ifdef UNITY_COLORSPACE_GAMMA
-                    lit = LinearToGammaSpace(lit);
-                    baseColor = LinearToGammaSpace(baseColor);
-                #endif
-                half3 c = Filmic(lit*GreeneryLighting(i.worldPos)+baseColor*emission);
-                if (_EnvFogParams.z > 0 && _EnvFogParams.y > 0)
-                    c = lerp(c,_EnvFogColor.rgb,GreeneryFogAmount(distance(i.worldPos,_WorldSpaceCameraPos))*_EnvFogParams.z);
-                return half4(c,1);
+                float3 diffuse = baseColor * (1 - metal);
+                float3 lit = diffuse * ArenaEvalHemisphere(n) * .69
+                    + (diffuse + spec) * _ArenaSunColor.rgb * nl * sunVisibility
+                    + ArenaEvalSkyIbl(n, view, rough);
+                half3 c = lit * ao * _EnvTint.rgb * _EnvExposure
+                    + baseColor * (ArenaNightFill(_EnvNightAmount) + ArenaHeadlight(i.worldPos) + emission);
+                c = ArenaApplyAerialPerspective(c, distance(i.worldPos, _WorldSpaceCameraPos),
+                    _EnvFogColor.rgb, _EnvFogParams);
+                return half4(ArenaTonemap(c), 1);
             }
             ENDCG
         }

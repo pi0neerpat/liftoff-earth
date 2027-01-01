@@ -1792,7 +1792,7 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("Version = 2;", (liftoff.parent / "Shared/Wire.cs").read_text())
 
     custom_shaders = ("CesiumMatteTerrain", "FpvSky", "PortalWindow", "AtmosphereRim", "GreeneryPlant", "GreeneryPatch",
-                      "ArenaTerrain", "ArenaBuilding")
+                      "ArenaTerrain", "ArenaBuilding", "ArenaRoad", "ArenaFoliage")
 
     def test_builtin_packages_and_quality_settings(self):
         project = self.assets.parent
@@ -1810,7 +1810,7 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual(len(tiers), 6)
         for tier in tiers:
             self.assertRegex(tier, r"(?m)^    customRenderPipeline: \{fileID: 0\}$")
-        self.assertRegex((settings / "ProjectSettings.asset").read_text(), r"(?m)^  m_ActiveColorSpace: 0$")
+        self.assertRegex((settings / "ProjectSettings.asset").read_text(), r"(?m)^  m_ActiveColorSpace: 1$")
 
     def test_builtin_build_and_required_shaders(self):
         build = (self.assets / "Editor/BuildViewer.cs").read_text()
@@ -1830,9 +1830,11 @@ class SourceChecks(unittest.TestCase):
         environment = (self.scripts / "EnvironmentController.cs").read_text()
         uniforms = re.findall(r'Shader\.PropertyToID\("([^"]+)"\)', environment)
         self.assertTrue(uniforms)
+        shaders.append((self.assets / "Shaders/ArenaLighting.cginc").read_text())
         shader_tokens = set(re.findall(r"\w+", "\n".join(shaders)))
         self.assertEqual(set(), set(uniforms) - shader_tokens)
-        self.assertIn("RenderSettings.reflectionIntensity = 0f;", (self.scripts / "ViewerBoot.cs").read_text())
+        for value in ("0f", "0.85f", "_originalReflectionIntensity"):
+            self.assertIn(f"RenderSettings.reflectionIntensity = {value};", environment)
 
     def test_builtin_shaders(self):
         for name in self.custom_shaders:
@@ -2034,6 +2036,7 @@ class SourceChecks(unittest.TestCase):
             previous_start, previous_end = start, end
         skybox = (self.assets / "Shaders/FpvSky.shader").read_text()
         shaders = skybox + "\n" + (self.assets / "Shaders/CesiumMatteTerrain.shader").read_text()
+        shaders += "\n" + (self.assets / "Shaders/ArenaLighting.cginc").read_text()
         ids = set(re.findall(r'Shader\.PropertyToID\("(\w+)"\)', env))
         skybox_ids = {"_HazeAmount", "_CloudCoverage", "_CloudSoftness", "_CloudColor", "_CloudShadowColor"}
         self.assertLessEqual(skybox_ids, ids)
@@ -2354,7 +2357,22 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("bool compact = hud.height <= HotkeysCompactHeight;", pause)
         for key in ("Esc", "R", "T", "P", "B", "↑ / ↓", "G", "L / U", "F5"):
             self.assertIn(f'("{key}",', home)
-        self.assertEqual(9, len(re.findall(r'\("[^"]+", "[^"]+"\)', home.split("PauseHotkeys =", 1)[1].split("};", 1)[0])))
+        self.assertIn('("F8", "Debug / Perf menu")', home.split("PauseHotkeys =", 1)[1].split("};", 1)[0])
+        self.assertEqual(10, len(re.findall(r'\("[^"]+", "[^"]+"\)', home.split("PauseHotkeys =", 1)[1].split("};", 1)[0])))
+
+    def test_fulton_sweep_isolates_hybrid_settings(self):
+        runner = (self.scripts / "UiTourRunner.cs").read_text()
+        fulton = runner.split("private IEnumerator CaptureFultonViews", 1)[1].split("private IEnumerator Tour(", 1)[0]
+        self.assertLess(fulton.index('Capture("fulton_debug_menu.png")'), fulton.index("yield return SweepArena"))
+        for token in ('_controls.ContainsKey("debug.menu.panel")', "OnScreen(panel)",
+                      "panel.yMax <= Screen.height - 72f * ViewerUi.Scale", "ArenaDebugConfig.RestoreState(snapshot)",
+                      'bool capture = toggle == "" || _arenaSweep;', "const int sampleCount = 10;"):
+            self.assertIn(token, fulton)
+        sweep = fulton.split("private IEnumerator SweepArena", 1)[1]
+        self.assertEqual(15, len(set(re.findall(r'\("([A-Za-z0-9_]+)", \(\) => ArenaDebugConfig', sweep))))
+        loop = sweep.split("foreach (var (name, set) in toggles)", 1)[1]
+        self.assertLess(loop.index("ResetDefaults()"), loop.index("ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid"))
+        self.assertLess(loop.index("ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid"), loop.index("set();"))
 
     def test_tour_checks_pause_hotkeys_position_and_segmented_widths(self):
         runner = (self.scripts / "UiTourRunner.cs").read_text()
@@ -3120,7 +3138,7 @@ class SourceChecks(unittest.TestCase):
         body = bottom - y
         out["footer"] = footer
         side_w = clamp(w * 0.26, 272, 340) if wide else bar[2]
-        hotkeys_h = 180 if wide and side_w < 300 else 104
+        hotkeys_h = 199 if wide and side_w < 300 else 110
         settings_h = 0 if picker else (236 if settings_open else 48)
         if wide:
             left_w = w - 2 * margin - 16 - side_w
@@ -3145,7 +3163,7 @@ class SourceChecks(unittest.TestCase):
         home = (self.scripts / "HomeMenu.cs").read_text()
         for line in ("float m = w < 640f ? 16f : 24f, y = 12f;", "float sideW = Mathf.Clamp(w * 0.26f, 272f, 340f);",
                      "internal const float SettingsClosedH = 48f, SettingsOpenH = 236f;",
-                     "CardH = 92f", "Row = CardH + 8f;", "HotkeysHeight = 180f, HotkeysCompactHeight = 104f;",
+                     "CardH = 92f", "Row = CardH + 8f;", "HotkeysHeight = 199f, HotkeysCompactHeight = 110f;",
                      "l.Wide = w >= 640f;", "float header = 36f;", "bool stackSort = sortW < 156f;",
                      "float sideLimit = Mathf.Min(body * 0.6f, Mathf.Max(0f, body - Gap - 36f - (Row - 4f)));",
                      "if (l.Side.x - l.Places.xMax >= 300f) l.GlobeX", "proj[0, 2] = -_globeShift;"):

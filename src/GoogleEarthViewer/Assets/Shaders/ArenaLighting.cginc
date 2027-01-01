@@ -36,9 +36,9 @@ half3 ArenaEvalSkyIbl(float3 N, float3 V, float roughness)
     if (_ArenaLightingFlags.y <= 0.5) return half3(0, 0, 0);
     float3 R = reflect(-V, N);
     float gloss = saturate(1.0 - roughness);
-    float sun = pow(max(saturate(dot(R, _ArenaSunDir.xyz)), 0.0001), lerp(8.0, 96.0, gloss));
+    float sun = pow(max(1e-5, saturate(dot(R, _ArenaSunDir.xyz))), lerp(8.0, 96.0, gloss));
     half3 sky = ArenaEvalHemisphere(R) + _ArenaSunColor.rgb * (sun * gloss * _ArenaSunDir.w * 0.35);
-    float fresnel = 0.04 + 0.96 * pow(max(1.0 - saturate(dot(N, V)), 0.0001), 5.0);
+    float fresnel = 0.04 + 0.96 * pow(max(1e-5, 1.0 - saturate(dot(N, V))), 5.0);
     return sky * (fresnel * gloss);
 }
 

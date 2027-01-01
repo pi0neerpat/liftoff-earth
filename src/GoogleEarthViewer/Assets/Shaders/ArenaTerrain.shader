@@ -10,74 +10,28 @@ Shader "Liftoff/ArenaTerrain"
         {
             Tags { "LightMode"="ForwardBase" }
             CGPROGRAM
-            #pragma target 3.0
+            #pragma target 3.5
             #pragma vertex vert
             #pragma fragment frag
             #pragma multi_compile_fwdbase
             #include "UnityCG.cginc"
             #include "AutoLight.cginc"
-            half4 _EnvTint, _DroneLightColor, _EnvFogColor;
-            half _EnvExposure, _EnvNightAmount;
-            float4 _EnvFogParams, _DroneLightPos, _DroneLightDir, _DroneLightParams;
-            #define GREENERY_ENV_DECLARED
             #include "GreeneryCommon.cginc"
 
-            // Matches ArenaLighting.cginc. Standalone packs use a coastal daylight palette.
-            half4 _ArenaPbrFlags, _ArenaLightingFlags, _ArenaSkyColor, _ArenaHorizonColor;
-            half4 _ArenaGroundBounce, _ArenaSunDir, _ArenaSunColor;
+            #include "ArenaLighting.cginc"
+            half4 _ArenaPbrFlags;
 
-            float3 SunDirection()
-            {
-                float3 s = dot(_ArenaSunDir.xyz,_ArenaSunDir.xyz) > .001 ? _ArenaSunDir.xyz : _SunDir.xyz;
-                return normalize(dot(s,s) > .001 ? s : float3(.34,.81,-.48));
-            }
-
-            half3 Palette(half4 value, half3 fallback)
-            {
-                return value.a > 0 && dot(value.rgb,value.rgb) > .0001 ? value.rgb : fallback;
-            }
-
-            half3 SkyLight(float3 ray)
-            {
-                half3 sky = Palette(_ArenaSkyColor,half3(.39,.59,.86));
-                half3 horizon = Palette(_ArenaHorizonColor,half3(.77,.81,.85));
-                half3 ground = Palette(_ArenaGroundBounce,half3(.22,.20,.18));
-                return lerp(lerp(horizon,ground,saturate(-ray.y)),sky,saturate(ray.y));
-            }
-
-            half3 Filmic(half3 c)
-            {
-                if (max(_ArenaPbrFlags.y,_ArenaLightingFlags.x) < .5) return c;
-                #ifdef UNITY_COLORSPACE_GAMMA
-                    c = GammaToLinearSpace(c);
-                #endif
-                c = saturate(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14));
-                #ifdef UNITY_COLORSPACE_GAMMA
-                    c = LinearToGammaSpace(c);
-                #endif
-                return c;
-            }
-
-            // All maps repeat. Share the two trilinear samplers to stay below 16 sampler states.
-            UNITY_DECLARE_TEX2D(_ArenaGrassTex);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaGrassNorm);
-            UNITY_DECLARE_TEX2D(_ArenaGrassRough);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaWoodlandTex);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaWoodlandNorm);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaWoodlandRough);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaGravelTex);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaGravelNorm);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaGravelRough);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaSidewalkTex);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaSidewalkNorm);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaSidewalkRough);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaAsphaltTex);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaAsphaltNorm);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaAsphaltRough);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaMacroTex);
-            UNITY_DECLARE_TEX2D_NOSAMPLER(_ArenaMacroRough);
-            #define MAP(tex,uv) UNITY_SAMPLE_TEX2D_SAMPLER(tex,_ArenaGrassTex,uv)
-            #define ROUGH(tex,uv) UNITY_SAMPLE_TEX2D_SAMPLER(tex,_ArenaGrassRough,uv).r
+            sampler2D _ArenaGrassTex;
+            sampler2D _ArenaGrassNorm;
+            sampler2D _ArenaWoodlandTex;
+            sampler2D _ArenaWoodlandNorm;
+            sampler2D _ArenaGravelTex;
+            sampler2D _ArenaGravelNorm;
+            sampler2D _ArenaSidewalkTex;
+            sampler2D _ArenaSidewalkNorm;
+            sampler2D _ArenaAsphaltTex;
+            sampler2D _ArenaAsphaltNorm;
+            sampler2D _ArenaMacroTex;
 
             float2 MixNormal(half4 a, half4 b, float blend)
             {
@@ -120,15 +74,14 @@ Shader "Liftoff/ArenaTerrain"
                 #endif
             }
 
-            float Occupancy(float4 codes, float4 weights, float id)
-            {
-                return dot(weights, 1.0 - step(0.5, abs(codes - id)));
-            }
-
             half4 frag(v2f i) : SV_Target
             {
                 float2 p = i.region;
-                float footprint = max(length(ddx(p)), length(ddy(p)));
+                float2 rotated = float2(.798636*p.x-.601815*p.y,.601815*p.x+.798636*p.y);
+                // Neighboring fragments can take different surface branches.
+                float2 dpDx = ddx(p), dpDy = ddy(p);
+                float2 drDx = ddx(rotated), drDy = ddy(rotated);
+                float footprint = max(length(dpDx), length(dpDy));
                 // The buried vertical skirt closes the edge below the fading top.
                 if (abs(i.normal.y) > 0.001 && GreeneryDither(p) >= ArenaFade(p)) clip(-1);
                 float2 uv = p * _GreeneryGrid.x + 0.5;
@@ -145,14 +98,25 @@ Shader "Liftoff/ArenaTerrain"
                 float4 codes = 255.0 * float4(p00.x, p10.x, p01.x, p11.x);
                 float4 weights = float4(1.0 - f.x, f.x, 1.0 - f.x, f.x) *
                                  float4(1.0 - f.y, 1.0 - f.y, f.y, f.y);
-                float wRoad = Occupancy(codes, weights, 216);
-                float wSide = Occupancy(codes, weights, 176);
-                float4 hard = float4(wRoad, wSide, Occupancy(codes, weights, 128), Occupancy(codes, weights, 255));
-                float2 soft = float2(Occupancy(codes, weights, 64), Occupancy(codes, weights, 0));
+                // Filtered mask codes between surface IDs must belong to exactly one bucket.
+                float4 woodUp = step(32.0, codes);
+                float4 gravelUp = step(96.0, codes);
+                float4 sideUp = step(152.0, codes);
+                float4 roadUp = step(196.0, codes);
+                float4 waterUp = step(236.0, codes);
+                float wLawn = dot(weights, 1.0 - woodUp);
+                float wWood = dot(weights, woodUp - gravelUp);
+                float wGravel = dot(weights, gravelUp - sideUp);
+                float wSide = dot(weights, sideUp - roadUp);
+                float wRoad = dot(weights, roadUp - waterUp);
+                float wWater = dot(weights, waterUp);
+                float4 hard = float4(wRoad, wSide, wGravel, wWater);
+                float2 soft = float2(wWood, wLawn);
                 // Keep a valid blend even where four different surfaces share a cell.
                 hard = max(hard * 0.01, smoothstep(0.32, 0.68, hard));
                 soft = max(soft * 0.01, smoothstep(0.32, 0.68, soft));
                 float total = dot(hard, float4(1,1,1,1)) + soft.x + soft.y;
+                total = max(total, 1e-4);
                 hard /= total;
                 soft /= total;
 
@@ -168,10 +132,10 @@ Shader "Liftoff/ArenaTerrain"
                 float apron = (1.0 - smoothstep(2.1, 2.6, d)) * (1.0 - smoothstep(2.5, 3.0, chm));
                 float paving = hard.y + apron * (soft.x + soft.y + hard.z);
                 float3 n;
-                float roughness, directional, fresnel;
+                float roughness, fresnel;
                 half3 albedo;
-                float3 lightDir = SunDirection();
-                half3 sunlight = half3(1,1,1);
+                float3 lightDir = _ArenaSunDir.xyz;
+                half3 sunlight = _ArenaSunColor.rgb;
                 if (_ArenaPbrFlags.x < .5)
                 {
                     float bSmooth = dot(weights, float4(p00.y, p10.y, p01.y, p11.y));
@@ -195,7 +159,6 @@ Shader "Liftoff/ArenaTerrain"
                     float2 slope = float2(GreeneryNoise(st + float2(0.09,0)), GreeneryNoise(st + float2(0,0.09))) - detail;
                     n = normalize(i.normal - float3(slope.x, 0, slope.y) * detailWeight);
                     fresnel = pow(max(1e-5, 1.0 - saturate(dot(n, view))), 4.0);
-                    directional = lerp(1.0, 0.77 + 0.36 * saturate(dot(n, lightDir)) * sunVisibility, daylight);
                     float variation = macro * 0.6 + mid * 0.4;
                     float grain = (GreeneryNoise(p / 0.18) - 0.5) * (1.0 - smoothstep(0.04, 0.18, footprint));
                     float mottling = (GreeneryNoise(p / 0.75) - 0.5) * (1.0 - smoothstep(0.18, 0.75, footprint));
@@ -227,11 +190,11 @@ Shader "Liftoff/ArenaTerrain"
                 }
                 else
                 {
-                    float2 rotated = float2(.798636*p.x-.601815*p.y,.601815*p.x+.798636*p.y);
                     float2 macroUV = rotated/30;
-                    float2 offset = (MAP(_ArenaMacroTex,macroUV).rg-.5)*.29;
-                    float modulation = ROUGH(_ArenaMacroRough,p/57+offset);
-                    float blend = smoothstep(.15,.85,.6*mid+.4*modulation);
+                    half3 macroColor = tex2Dgrad(_ArenaMacroTex, macroUV, drDx/30, drDy/30).rgb;
+                    half macroLuma = dot(macroColor, half3(0.3, 0.59, 0.11));
+                    half macroTint = lerp(0.86, 1.14, macroLuma);
+                    float blend = smoothstep(.15,.85,mid);
                     float2 perturb = 0;
                     roughness = 0;
                     albedo = 0;
@@ -239,62 +202,74 @@ Shader "Liftoff/ArenaTerrain"
                     weight = soft.y*(1-apron);
                     if (weight > .00001)
                     {
-                        float2 u = p/2.51 + offset, v = rotated/4.091 - offset;
-                        half3 c = lerp(MAP(_ArenaGrassTex,u), MAP(_ArenaGrassTex,v), blend).rgb;
+                        const float scaleU = 2.51, scaleV = 4.091;
+                        float2 u = p/scaleU, v = rotated/scaleV;
+                        half3 c = lerp(tex2Dgrad(_ArenaGrassTex, u, dpDx/scaleU, dpDy/scaleU),
+                            tex2Dgrad(_ArenaGrassTex, v, drDx/scaleV, drDy/scaleV), blend).rgb;
                         albedo += c * half3(.94,1.06,.91) * weight;
-                        roughness += lerp(ROUGH(_ArenaGrassRough,u), ROUGH(_ArenaGrassRough,v), blend) * weight;
-                        perturb += MixNormal(MAP(_ArenaGrassNorm,u), MAP(_ArenaGrassNorm,v), blend) * weight;
+                        roughness += 0.90 * weight;
+                        perturb += MixNormal(tex2Dgrad(_ArenaGrassNorm, u, dpDx/scaleU, dpDy/scaleU),
+                            tex2Dgrad(_ArenaGrassNorm, v, drDx/scaleV, drDy/scaleV), blend) * weight;
                     }
                     weight = soft.x*(1-apron);
                     if (weight > .00001)
                     {
-                        float2 u = p/2.00 + offset, v = rotated/3.260 - offset;
-                        half3 c = lerp(MAP(_ArenaWoodlandTex,u), MAP(_ArenaWoodlandTex,v), blend).rgb;
+                        const float scaleU = 2.00, scaleV = 3.260;
+                        float2 u = p/scaleU, v = rotated/scaleV;
+                        half3 c = lerp(tex2Dgrad(_ArenaWoodlandTex, u, dpDx/scaleU, dpDy/scaleU),
+                            tex2Dgrad(_ArenaWoodlandTex, v, drDx/scaleV, drDy/scaleV), blend).rgb;
                         albedo += c * (1-.32*smoothstep(2,19,chm)) * weight;
-                        roughness += lerp(ROUGH(_ArenaWoodlandRough,u), ROUGH(_ArenaWoodlandRough,v), blend) * weight;
-                        perturb += MixNormal(MAP(_ArenaWoodlandNorm,u), MAP(_ArenaWoodlandNorm,v), blend) * weight;
+                        roughness += 0.93 * weight;
+                        perturb += MixNormal(tex2Dgrad(_ArenaWoodlandNorm, u, dpDx/scaleU, dpDy/scaleU),
+                            tex2Dgrad(_ArenaWoodlandNorm, v, drDx/scaleV, drDy/scaleV), blend) * weight;
                     }
                     weight = hard.z*(1-apron);
                     if (weight > .00001)
                     {
-                        float2 u = p/2.48 + offset, v = rotated/4.042 - offset;
-                        half3 c = lerp(MAP(_ArenaGravelTex,u), MAP(_ArenaGravelTex,v), blend).rgb;
+                        const float scaleU = 2.48, scaleV = 4.042;
+                        float2 u = p/scaleU, v = rotated/scaleV;
+                        half3 c = lerp(tex2Dgrad(_ArenaGravelTex, u, dpDx/scaleU, dpDy/scaleU),
+                            tex2Dgrad(_ArenaGravelTex, v, drDx/scaleV, drDy/scaleV), blend).rgb;
                         albedo += c * half3(.94,.99,1.06) * weight;
-                        roughness += lerp(ROUGH(_ArenaGravelRough,u), ROUGH(_ArenaGravelRough,v), blend) * weight;
-                        perturb += MixNormal(MAP(_ArenaGravelNorm,u), MAP(_ArenaGravelNorm,v), blend) * weight;
+                        roughness += 0.86 * weight;
+                        perturb += MixNormal(tex2Dgrad(_ArenaGravelNorm, u, dpDx/scaleU, dpDy/scaleU),
+                            tex2Dgrad(_ArenaGravelNorm, v, drDx/scaleV, drDy/scaleV), blend) * weight;
                     }
                     weight = paving;
                     if (weight > .00001)
                     {
-                        float2 u = p/1.80 + offset, v = rotated/2.934 - offset;
-                        half3 c = lerp(MAP(_ArenaSidewalkTex,u), MAP(_ArenaSidewalkTex,v), blend).rgb;
+                        const float scaleU = 1.80, scaleV = 2.934;
+                        float2 u = p/scaleU, v = rotated/scaleV;
+                        half3 c = lerp(tex2Dgrad(_ArenaSidewalkTex, u, dpDx/scaleU, dpDy/scaleU),
+                            tex2Dgrad(_ArenaSidewalkTex, v, drDx/scaleV, drDy/scaleV), blend).rgb;
                         albedo += c * half3(.96,1,1.045) * weight;
-                        roughness += lerp(ROUGH(_ArenaSidewalkRough,u), ROUGH(_ArenaSidewalkRough,v), blend) * weight;
-                        perturb += MixNormal(MAP(_ArenaSidewalkNorm,u), MAP(_ArenaSidewalkNorm,v), blend) * weight;
+                        roughness += 0.78 * weight;
+                        perturb += MixNormal(tex2Dgrad(_ArenaSidewalkNorm, u, dpDx/scaleU, dpDy/scaleU),
+                            tex2Dgrad(_ArenaSidewalkNorm, v, drDx/scaleV, drDy/scaleV), blend) * weight;
                     }
                     weight = hard.x;
                     if (weight > .00001)
                     {
-                        float2 u = p/3.00 + offset, v = rotated/4.890 - offset;
-                        half3 c = lerp(MAP(_ArenaAsphaltTex,u), MAP(_ArenaAsphaltTex,v), blend).rgb;
+                        const float scaleU = 3.00, scaleV = 4.890;
+                        float2 u = p/scaleU, v = rotated/scaleV;
+                        half3 c = lerp(tex2Dgrad(_ArenaAsphaltTex, u, dpDx/scaleU, dpDy/scaleU),
+                            tex2Dgrad(_ArenaAsphaltTex, v, drDx/scaleV, drDy/scaleV), blend).rgb;
                         albedo += c * 1 * weight;
-                        roughness += lerp(ROUGH(_ArenaAsphaltRough,u), ROUGH(_ArenaAsphaltRough,v), blend) * weight;
-                        perturb += MixNormal(MAP(_ArenaAsphaltNorm,u), MAP(_ArenaAsphaltNorm,v), blend) * weight;
+                        roughness += 0.72 * weight;
+                        perturb += MixNormal(tex2Dgrad(_ArenaAsphaltNorm, u, dpDx/scaleU, dpDy/scaleU),
+                            tex2Dgrad(_ArenaAsphaltNorm, v, drDx/scaleV, drDy/scaleV), blend) * weight;
                     }
                     float land = max(.001,1-hard.w);
                     float d_bldg = d;
-                    albedo *= lerp(.54,1,smoothstep(0,1.8,d_bldg))*(.94+.12*modulation)/land;
-                    roughness = clamp(roughness/land + .12*(modulation-.5),.18,1);
+                    albedo *= lerp(.54,1,smoothstep(0,1.8,d_bldg))*macroTint/land;
+                    roughness = clamp(roughness/land + lerp(-0.08, 0.08, macroLuma),.18,1);
                     float3 delta = mul((float3x3)_GreeneryRegionToWorld,float3(perturb.x,0,perturb.y));
-                    n = normalize(i.normal + delta*(.58*detailWeight));
+                    n = normalize(i.normal + delta*(0.85*detailWeight));
                     fresnel = pow(max(1e-5, 1-saturate(dot(n,view))),4);
-                    sunlight = Palette(_ArenaSunColor,half3(1,.95,.88));
-                    directional = 1;
-                    half3 ambient = SkyLight(n);
-                    albedo *= lerp(half3(1,1,1),.68*ambient+.67*sunlight*saturate(dot(n,lightDir))*sunVisibility,daylight);
-                    if (max(_ArenaPbrFlags.z,_ArenaLightingFlags.y) > .5)
-                        albedo += SkyLight(reflect(-view,n))*(.04+.3*fresnel)*(1-roughness)*daylight;
                 }
+                half3 surface = albedo;
+                albedo *= .68 * ArenaEvalHemisphere(n) + .67 * sunlight * saturate(dot(n, lightDir)) * sunVisibility;
+                albedo += 0.18 * ArenaEvalSkyIbl(n, view, roughness);
                 // Dielectric GGX highlight with a fixed 4% normal-incidence reflectance.
                 float3 h = normalize(view + lightDir);
                 float nh = saturate(dot(n, h));
@@ -307,8 +282,7 @@ Shader "Liftoff/ArenaTerrain"
                 float k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
                 float visibility = 0.25 / (lerp(nv, 1.0, k) * lerp(nl, 1.0, k));
                 float specF = 0.04 + 0.96 * pow(max(1e-5, 1.0 - saturate(dot(view, h))), 5.0);
-                albedo += distribution * visibility * specF * nl * daylight * sunlight * sunVisibility;
-                albedo *= directional;
+                albedo += distribution * visibility * specF * nl * sunlight * sunVisibility;
                 if (hard.w > 0.0)
                 {
                     float ripple = sin(dot(p, float2(5.1, 8.3)) + mid * 9.0 + _Time.y) *
@@ -317,16 +291,17 @@ Shader "Liftoff/ArenaTerrain"
                     float glint = pow(max(1e-5, saturate(dot(reflect(-view, wave), lightDir))), 128.0);
                     half3 water = WorkingColor(half3(0.06, 0.22, 0.25) + ripple * 0.012);
                     half3 reflection = _EnvFogColor.rgb;
-                    if (_ArenaPbrFlags.x >= .5 && max(_ArenaPbrFlags.z,_ArenaLightingFlags.y) > .5)
-                        reflection = lerp(reflection,SkyLight(reflect(-view,wave)),.67);
+                    if (_ArenaLightingFlags.y > .5)
+                        reflection = lerp(reflection, ArenaEvalHemisphere(reflect(-view, wave)), .67);
+                    surface = lerp(surface, water, hard.w);
                     water = lerp(water, reflection, 0.12 + 0.60 * fresnel) + glint * daylight * sunVisibility * 0.36;
                     albedo = lerp(albedo, water, hard.w);
                 }
-                if (max(_ArenaPbrFlags.y,_ArenaLightingFlags.x) < .5) return GreeneryLit(albedo, i.worldPos);
-                half3 result = Filmic(albedo*GreeneryLighting(i.worldPos));
-                if (_EnvFogParams.z > 0 && _EnvFogParams.y > 0)
-                    result = lerp(result,_EnvFogColor.rgb,GreeneryFogAmount(distance(i.worldPos,_WorldSpaceCameraPos))*_EnvFogParams.z);
-                return half4(result,1);
+                half3 result = albedo * _EnvTint.rgb * _EnvExposure
+                    + surface * (ArenaNightFill(_EnvNightAmount) + ArenaHeadlight(i.worldPos));
+                result = ArenaApplyAerialPerspective(result, distance(i.worldPos, _WorldSpaceCameraPos),
+                    _EnvFogColor.rgb, _EnvFogParams);
+                return half4(ArenaTonemap(result), 1);
             }
             ENDCG
         }

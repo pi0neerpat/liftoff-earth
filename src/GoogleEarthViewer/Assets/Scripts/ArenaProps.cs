@@ -210,11 +210,22 @@ namespace LiftoffPassthru
 
         internal ArenaProps(ArenaRoads roads)
         {
-            material = new Material(Shader.Find("Liftoff/ArenaRoad")) { enableInstancing = true };
-            material.SetFloat("_SurfaceKind",4);
+            var source = Resources.Load<Material>("ArenaPropInstanced");
+            material = source ? new Material(source) : new Material(Shader.Find("Liftoff/ArenaRoad"));
+            material.enableInstancing = true;
+            material.SetFloat("_SurfaceKind", 4);
             meshes = new[] { Light(), Hydrant(), Bench(), Car(0), Car(1), Car(2) };
             for (int i = 0; i < groups.Length; i++) groups[i] = new List<Instance>();
             Place(roads);
+            if (FlightCamera.ViewerDiagnostics || UiTourRunner.Active)
+                Debug.Log($"Arena props placed lamps={groups[0].Count} hydrants={groups[1].Count} benches={groups[2].Count} cars={groups[3].Count + groups[4].Count + groups[5].Count}");
+        }
+
+        struct CurbSpacing
+        {
+            public int block;
+            public Vector3 previous;
+            public float lamp, hydrant, bench, parking;
         }
 
         void Place(ArenaRoads roads)
@@ -222,25 +233,28 @@ namespace LiftoffPassthru
             var occupied = new Dictionary<Vector2Int,List<Vector4>>();
             var random = new System.Random(5341);
             float Next(float min, float max) => Mathf.Lerp(min,max,(float)random.NextDouble());
-            float lamp = 0, hydrant = 0, bench = 0;
-            int last = -1, lampSide = 1;
-            Vector3 previous = default;
-            float[] parking = new float[2];
+            var spacing = new CurbSpacing[2];
             foreach (var a in roads.CurbAnchors)
             {
                 int side = Vector3.Dot(Vector3.Cross(Vector3.up,a.Tangent),a.Outward) > 0 ? 1 : -1;
                 Vector3 center = a.LocalPos-a.Outward*(a.RoadWidth*.5f);
                 center.y = 0;
-                if (last != a.BlockSeed)
+                ref var gap = ref spacing[side > 0 ? 1 : 0];
+                if (gap.block != a.BlockSeed)
                 {
-                    previous = center; last = a.BlockSeed;
-                    lamp = Next(0,18); hydrant = Next(0,55); bench = Next(0,20);
-                    parking[0] = parking[1] = 0;
+                    gap.block = a.BlockSeed;
+                    gap.previous = center;
+                    gap.lamp = Next(0,18);
+                    gap.hydrant = Next(0,55);
+                    gap.bench = Next(0,20);
+                    gap.parking = 0;
                 }
-                float delta = Vector3.Distance(previous,center);
-                previous = center;
-                lamp -= delta; hydrant -= delta; bench -= delta;
-                parking[0] -= delta; parking[1] -= delta;
+                float delta = Vector3.Distance(gap.previous,center);
+                gap.previous = center;
+                gap.lamp -= delta;
+                gap.hydrant -= delta;
+                gap.bench -= delta;
+                gap.parking -= delta;
 
                 bool Add(int kind, float offset, float radius, Vector3 forward, Color color)
                 {
@@ -275,17 +289,16 @@ namespace LiftoffPassthru
                 }
                 if (a.HasSidewalk && a.SidewalkWidth >= .7f)
                 {
-                    if (lamp <= 0 && side == lampSide && Add(0,.55f,.24f,-a.Outward,new Color(.24f,.26f,.28f)))
-                    { lamp = Next(30,34); lampSide = -lampSide; }
-                    if (hydrant <= 0 && Add(1,.58f,.32f,-a.Outward,new Color(.79f,.105f,.065f)))
-                        hydrant = Next(60,72);
-                    if (bench <= 0 && a.IsParkAdjacent && a.SidewalkWidth >= 2 &&
+                    if (gap.lamp <= 0 && Add(0,.55f,.24f,-a.Outward,new Color(.24f,.26f,.28f)))
+                        gap.lamp = Next(30,34);
+                    if (gap.hydrant <= 0 && Add(1,.58f,.32f,-a.Outward,new Color(.79f,.105f,.065f)))
+                        gap.hydrant = Next(60,72);
+                    if (gap.bench <= 0 && a.IsParkAdjacent && a.SidewalkWidth >= 2 &&
                         Add(2,a.SidewalkWidth-.35f,1,-a.Outward,new Color(.59f,.34f,.18f)))
-                        bench = Next(22,28);
+                        gap.bench = Next(22,28);
                 }
-                int lane = side > 0 ? 1 : 0;
-                if (parking[lane] > 0 || a.DistToIntersection < 8.5f) continue;
-                parking[lane] = 6.8f;
+                if (gap.parking > 0 || a.DistToIntersection < 8.5f) continue;
+                gap.parking = 6.8f;
                 if (random.NextDouble() < (a.IsMajor ? .2 : .45))
                     Add(3+random.Next(3),-1.15f,2.6f,a.Tangent*side,Paint[random.Next(Paint.Length)]);
             }

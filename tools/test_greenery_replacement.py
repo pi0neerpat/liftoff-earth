@@ -339,7 +339,9 @@ class SourceContracts(unittest.TestCase):
                       "insideCore || (inOverhangHalo && !isFoliageInHalo)", "GreeneryDither(q.xz) < arenaFade")
         tour = (ASSETS / "Scripts/UiTourRunner.cs").read_text()
         self.contains(tour, "yield return CaptureFultonArena(home)", "fulton_street", "fulton_seam",
-                      "fulton_overview", "_option3_modular", "_option4_hybrid", "new float[18]", "_report.arenaPerf.Add")
+                      "fulton_overview", "_option3_modular", "_option4_hybrid", "new float[18]", "_report.arenaPerf.Add",
+                      "ArenaPerf mode=", "fps={perf.fps")
+        self.assertRegex(tour, r"yield return CaptureFultonViews\(region\);\s*WriteReport\(\);")
 
     def test_pause_layout(self):
         home = (ASSETS / "Scripts/HomeMenu.cs").read_text()
@@ -388,7 +390,7 @@ class SourceContracts(unittest.TestCase):
         orbit = greenery.split("private IEnumerator CaptureGreeneryOrbit()", 1)[1].split("private IEnumerator CaptureGoldenGateGreenery(", 1)[0]
         self.assertRegex(orbit, r"for \(int i = 0; i < 4; i\+\+\)\s*\{\s*"
                                 r"_greeneryPose = OrbitPose\(i \* Mathf.PI \* 0.5f\);\s*yield return WarmOrbitHeading\(\);")
-        self.contains(orbit, "CheckSettlement(", "Mathf.Min(8f, Mathf.Max(1f, RemainingSeconds * 0.12f))",
+        self.contains(orbit, "CheckSettlement(", "Mathf.Min(1.5f, Mathf.Max(1f, RemainingSeconds * 0.08f))",
                       "i < 90", "WorldTiles.GroundAt", "_orbitElevation += lift;", "_orbitAimElevation += lift;",
                       "GeometrySignature(",
                       "orbitSigChanges++", "orbit_sig_changes={orbitSigChanges}")

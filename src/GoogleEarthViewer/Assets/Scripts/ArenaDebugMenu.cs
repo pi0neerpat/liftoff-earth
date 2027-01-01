@@ -101,12 +101,7 @@ namespace LiftoffPassthru
             if (_open && Time.unscaledTime >= _nextRefresh) Refresh();
         }
 
-        private void Counter(string name, ProfilerRecorder recorder)
-        {
-            _text.Append(name);
-            if (recorder.Valid && recorder.Count > 0) _text.Append(recorder.LastValue);
-            else _text.Append("n/a");
-        }
+        private static bool HasSamples(ProfilerRecorder recorder) => recorder.Valid && recorder.Count > 0;
 
         private void Refresh()
         {
@@ -119,9 +114,20 @@ namespace LiftoffPassthru
             float p95 = _sorted[Mathf.Max(0, Mathf.CeilToInt(_count * 0.95f) - 1)];
             _text.Clear();
             _text.AppendFormat("{0:0} FPS    avg {1:0.0} ms    p95 {2:0.0} ms\n", avg > 0 ? 1000f / avg : 0, avg, p95);
-            Counter("Draw Calls  ", _draws);
-            Counter("     SetPass  ", _passes);
-            Counter("\nTriangles  ", _triangles);
+            if (HasSamples(_draws) && HasSamples(_passes) && HasSamples(_triangles))
+            {
+                _text.Append("Draw Calls  ").Append(_draws.LastValue).Append("     SetPass  ").Append(_passes.LastValue);
+                _text.Append("\nTriangles  ").Append(_triangles.LastValue);
+            }
+            else
+            {
+                var region = RegionGreenery.Instance;
+                var world = WorldTiles.Instance;
+                var stats = region ? region.Stats : default;
+                _text.Append("Arena Calls  ").Append(stats.drawCalls).Append("     Tiles  ").Append(world ? world.ActiveTileCount : 0);
+                _text.Append("\nTrees  ").Append(stats.treesDrawn).Append("   Shrubs  ").Append(stats.shrubsDrawn)
+                    .Append("   Grass  ").Append(stats.grassDrawn);
+            }
             _perf = _text.ToString();
         }
 

@@ -1003,7 +1003,7 @@ namespace LiftoffPassthru
 
             IEnumerator WarmOrbitHeading()
             {
-                float deadline = Time.realtimeSinceStartup + Mathf.Min(8f, Mathf.Max(1f, RemainingSeconds * 0.12f));
+                float deadline = Time.realtimeSinceStartup + Mathf.Min(1.5f, Mathf.Max(1f, RemainingSeconds * 0.08f));
                 yield return Frames(2);
                 while (Time.realtimeSinceStartup < deadline && CheckSettlement(out _, out _, out _) != null)
                     yield return null;
@@ -1120,7 +1120,11 @@ namespace LiftoffPassthru
                 }
                 _step.after = $"datum={region.Stats.datumOffset:F3} inliers={region.Stats.inliers}";
                 _step.passed = true;
-                if (arena) yield return CaptureFultonViews(region);
+                if (arena)
+                {
+                    yield return CaptureFultonViews(region);
+                    WriteReport();
+                }
                 else yield return CaptureParkViews(home, region);
             }
             finally
@@ -1212,41 +1216,77 @@ namespace LiftoffPassthru
                 (GreeneryMode.ArenaModular, "_option3_modular"),
                 (GreeneryMode.ArenaHybrid, "_option4_hybrid")
             };
-            foreach (var (pose, view) in poses)
+            string snapshot = ArenaDebugConfig.CaptureState();
+            try
             {
-                BeginStep("Settle " + pose, "inspect");
-                region.SetMode(GreeneryMode.Original);
-                _greeneryPose = view;
-                yield return null;
-                float deadline = Time.realtimeSinceStartup + Mathf.Min(30f, RemainingSeconds);
-                do
+                ArenaDebugMenu.Open = false;
+                ArenaDebugConfig.ResetDefaults();
+                foreach (var (pose, view) in poses)
                 {
-                    yield return WaitForMapFullyLoaded(deadline - Time.realtimeSinceStartup);
-                } while (!region.TourDatumLocked && !region.FitCurrent);
-                if (!region.TourDatumLocked)
-                {
-                    region.TourDatumLocked = true;
-                    _lockedDatum = region.Stats.datumOffset;
+                    BeginStep("Settle " + pose, "inspect");
+                    region.SetMode(GreeneryMode.Original);
+                    _greeneryPose = view;
+                    yield return null;
+                    float deadline = Time.realtimeSinceStartup + Mathf.Min(30f, RemainingSeconds);
+                    do
+                    {
+                        yield return WaitForMapFullyLoaded(deadline - Time.realtimeSinceStartup);
+                    } while (!region.TourDatumLocked && !region.FitCurrent);
+                    if (!region.TourDatumLocked)
+                    {
+                        region.TourDatumLocked = true;
+                        _lockedDatum = region.Stats.datumOffset;
+                    }
+                    _step.after = $"sig={_lastSettledState.Value.Sig:X16} datum={_lockedDatum:F3}";
+                    _step.passed = true;
+                    foreach (var (mode, suffix) in modes)
+                    {
+                        yield return CaptureArenaView(region, mode, pose, pose + suffix);
+                    }
+                    if (pose != "fulton_street") continue;
+
+                    BeginStep("fulton_debug_menu", "capture");
+                    ArenaDebugMenu.Open = true;
+                    yield return Frames(3);
+                    Require(_controls.ContainsKey("debug.menu.panel"), "F8 debug menu was not drawn.");
+                    Rect panel = _controls["debug.menu.panel"];
+                    Require(OnScreen(panel) && panel.yMax <= Screen.height - 72f * ViewerUi.Scale,
+                        "F8 debug menu is outside the window or overlaps Google attribution.");
+                    CheckGreeneryView(GreeneryMode.ArenaHybrid);
+                    VerifyMapStillSettled(pose, geometryOnly: true);
+                    yield return Capture("fulton_debug_menu.png");
+                    ArenaDebugMenu.Open = false;
+                    yield return Frames(2);
+                    _step.passed = true;
+                    yield return SweepArena(region, pose);
+                    ArenaDebugConfig.ResetDefaults();
                 }
-                _step.after = $"sig={_lastSettledState.Value.Sig:X16} datum={_lockedDatum:F3}";
-                _step.passed = true;
-                foreach (var (mode, suffix) in modes)
-                {
-                    yield return CaptureArenaView(region, mode, pose, pose + suffix);
-                }
-                if (_arenaSweep && pose == "fulton_street") yield return SweepArena(region, pose);
+            }
+            finally
+            {
+                ArenaDebugMenu.Open = false;
+                ArenaDebugConfig.RestoreState(snapshot);
             }
         }
 
         private IEnumerator CaptureArenaView(RegionGreenery region, GreeneryMode mode, string pose,
             string name, string toggle = "")
         {
-            BeginStep(name, "capture");
+            bool capture = toggle == "" || _arenaSweep;
+            BeginStep(name, capture ? "capture" : "inspect");
+            ArenaDebugConfig.Mode = ArenaDebugConfig.FromGreeneryMode(mode);
             region.SetMode(mode);
             yield return Frames(2);
             CheckGreeneryView(mode);
             if (pose != "fulton_seam" || _fultonOnly || _arenaSweep)
                 yield return MeasureArena(region, mode, pose, toggle);
+            if (!capture)
+            {
+                CheckGreeneryView(mode);
+                VerifyMapStillSettled(name, geometryOnly: true);
+                _step.passed = true;
+                yield break;
+            }
             region.LogTelemetryNow(name);
             _stillValid = () =>
             {
@@ -1261,45 +1301,42 @@ namespace LiftoffPassthru
 
         private IEnumerator SweepArena(RegionGreenery region, string pose)
         {
-            var toggles = new (string name, Action<bool> set)[]
+            var toggles = new (string name, Action set)[]
             {
-                (nameof(ArenaDebugConfig.LinearFilmicLighting), on => ArenaDebugConfig.LinearFilmicLighting = on),
-                (nameof(ArenaDebugConfig.ShadowQualityLevel), on => ArenaDebugConfig.ShadowQualityLevel = on ? 2 : 0),
-                (nameof(ArenaDebugConfig.MsaaLevel), on => ArenaDebugConfig.MsaaLevel = on ? 2 : 0),
-                (nameof(ArenaDebugConfig.SkyIblReflections), on => ArenaDebugConfig.SkyIblReflections = on),
-                (nameof(ArenaDebugConfig.VectorRoadsEnabled), on => ArenaDebugConfig.VectorRoadsEnabled = on),
-                (nameof(ArenaDebugConfig.PbrGroundTextures), on => ArenaDebugConfig.PbrGroundTextures = on),
-                (nameof(ArenaDebugConfig.StreetPropsEnabled), on => ArenaDebugConfig.StreetPropsEnabled = on),
-                (nameof(ArenaDebugConfig.FoliageMode), on => ArenaDebugConfig.FoliageMode = on ? 0 : 2),
-                (nameof(ArenaDebugConfig.FoliageWindAndTranslucency), on => ArenaDebugConfig.FoliageWindAndTranslucency = on),
-                (nameof(ArenaDebugConfig.BuildingPolish), on => ArenaDebugConfig.BuildingPolish = on),
-                (nameof(ArenaDebugConfig.ArenaCollisions), on => ArenaDebugConfig.ArenaCollisions = on),
+                ("LinearFilmicLighting_off", () => ArenaDebugConfig.LinearFilmicLighting = false),
+                ("ShadowQualityLevel_off", () => ArenaDebugConfig.ShadowQualityLevel = 0),
+                ("ShadowQualityLevel_low", () => ArenaDebugConfig.ShadowQualityLevel = 1),
+                ("ShadowQualityLevel_high", () => ArenaDebugConfig.ShadowQualityLevel = 3),
+                ("MsaaLevel_off", () => ArenaDebugConfig.MsaaLevel = 0),
+                ("MsaaLevel_4x", () => ArenaDebugConfig.MsaaLevel = 4),
+                ("SkyIblReflections_off", () => ArenaDebugConfig.SkyIblReflections = false),
+                ("VectorRoadsEnabled_off", () => ArenaDebugConfig.VectorRoadsEnabled = false),
+                ("PbrGroundTextures_off", () => ArenaDebugConfig.PbrGroundTextures = false),
+                ("StreetPropsEnabled_off", () => ArenaDebugConfig.StreetPropsEnabled = false),
+                ("FoliageMode_legacy", () => ArenaDebugConfig.FoliageMode = 1),
+                ("FoliageMode_off", () => ArenaDebugConfig.FoliageMode = 2),
+                ("FoliageWindAndTranslucency_off", () => ArenaDebugConfig.FoliageWindAndTranslucency = false),
+                ("BuildingPolish_off", () => ArenaDebugConfig.BuildingPolish = false),
+                ("ArenaCollisions_off", () => ArenaDebugConfig.ArenaCollisions = false),
             };
-            string snapshot = ArenaDebugConfig.CaptureState();
-            try
+            foreach (var (name, set) in toggles)
             {
-                foreach (var (name, set) in toggles)
-                foreach (bool on in new[] { false, true })
+                ArenaDebugConfig.BeginBatch();
+                try
                 {
-                    ArenaDebugConfig.BeginBatch();
-                    try
-                    {
-                        ArenaDebugConfig.ResetDefaults();
-                        ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid;
-                        set(on);
-                    }
-                    finally { ArenaDebugConfig.EndBatch(); }
-                    string toggle = name + (on ? "_on" : "_off");
-                    yield return CaptureArenaView(region, GreeneryMode.ArenaHybrid, pose, "sweep_" + toggle, toggle);
+                    ArenaDebugConfig.ResetDefaults();
+                    ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid;
+                    set();
                 }
+                finally { ArenaDebugConfig.EndBatch(); }
+                yield return CaptureArenaView(region, GreeneryMode.ArenaHybrid, pose, "sweep_" + name, name);
             }
-            finally { ArenaDebugConfig.RestoreState(snapshot); }
         }
 
         private IEnumerator MeasureArena(RegionGreenery region, GreeneryMode mode, string pose, string toggle)
         {
             var end = new WaitForEndOfFrame();
-            const int sampleCount = 12;
+            const int sampleCount = 10;
             var samples = new float[18];
             yield return end;
             double previous = Time.realtimeSinceStartupAsDouble;
@@ -1314,14 +1351,17 @@ namespace LiftoffPassthru
             }
             Array.Sort(samples, 0, sampleCount);
             var stats = region.Stats;
-            _report.arenaPerf.Add(new ArenaPerf
+            var perf = new ArenaPerf
             {
                 mode = mode.ToString(), pose = pose, toggle = toggle, frames = sampleCount,
                 avgFrameMs = total / sampleCount, fps = 1000f * sampleCount / total,
                 p95FrameMs = samples[Mathf.CeilToInt(.95f * sampleCount) - 1],
                 treesDrawn = stats.treesDrawn, shrubsDrawn = stats.shrubsDrawn, grassDrawn = stats.grassDrawn,
                 buildings = mode == GreeneryMode.ArenaModular ? region.BuildingCount : 0, drawCalls = stats.drawCalls
-            });
+            };
+            _report.arenaPerf.Add(perf);
+            Debug.Log(FormattableString.Invariant(
+                $"ArenaPerf mode={perf.mode} pose={pose} toggle={toggle} frames={perf.frames} fps={perf.fps:F1} avgMs={perf.avgFrameMs:F2} p95Ms={perf.p95FrameMs:F2} trees={perf.treesDrawn} shrubs={perf.shrubsDrawn} grass={perf.grassDrawn} buildings={perf.buildings} drawCalls={perf.drawCalls}"));
         }
 
         private IEnumerator Tour(HomeMenu home, Action restoreDetail, Action restoreEnvironment)

@@ -42,9 +42,10 @@ namespace LiftoffPassthru
         internal int Draw(Matrix4x4 fitted, Camera camera, Vector4 light)
         {
             _material.SetVector("_SunDir", light);
+            bool shadows = ArenaDebugConfig.ShadowQualityLevel > 0;
             foreach (var mesh in _chunks)
-                Graphics.DrawMesh(mesh, fitted, _material, 0, camera, 0, null, ShadowCastingMode.Off,
-                    false, null, LightProbeUsage.Off);
+                Graphics.DrawMesh(mesh, fitted, _material, 0, camera, 0, null,
+                    shadows ? ShadowCastingMode.On : ShadowCastingMode.Off, shadows, null, LightProbeUsage.Off);
             return _chunks.Count;
         }
 

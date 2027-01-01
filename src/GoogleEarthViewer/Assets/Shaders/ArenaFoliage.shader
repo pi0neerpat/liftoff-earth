@@ -37,12 +37,11 @@ Shader "Liftoff/ArenaFoliage"
         half4 _Color, _TranslucencyColor;
         half _BumpScale, _Cutoff, _Roughness, _TranslucencyStrength, _IsBark, _IsImpostor;
         float _WindAmplitude;
-        float4 _ArenaLightingFlags; // LinearFilmicLighting, SkyIblReflections, BuildingPolish, reserved
-        half4 _ArenaSkyColor, _ArenaHorizonColor, _ArenaGroundBounce, _ArenaSunColor;
-        float4 _ArenaSunDir, _FoliageWindFlags; // wind enabled, translucency enabled, strength, reserved
+        float4 _FoliageWindFlags; // wind enabled, translucency enabled, strength, reserved
         half4 _EnvTint, _EnvFogColor, _DroneLightColor;
         half _EnvExposure, _EnvNightAmount;
-        float4 _EnvFogParams, _SunDir, _DroneLightPos, _DroneLightDir, _DroneLightParams;
+        float4 _EnvFogParams, _DroneLightPos, _DroneLightDir, _DroneLightParams;
+        #include "ArenaLighting.cginc"
 
         UNITY_INSTANCING_BUFFER_START(ArenaFoliageProps)
             UNITY_DEFINE_INSTANCED_PROP(float4, _PlantTint) // RGB tint, fade coverage
@@ -126,27 +125,23 @@ Shader "Liftoff/ArenaFoliage"
                 #endif
             }
 
-            float3 Hemisphere(float up, float3 sky, float3 horizon, float3 ground)
-            {
-                return lerp(horizon, up > 0 ? sky : ground, abs(up));
-            }
-
             float LeafSpecular(float3 n, float3 l, float3 v, float roughness)
             {
                 float3 h = (l + v) * rsqrt(max(dot(l + v, l + v), 1e-6));
                 float nl = saturate(dot(n,l)), nv = saturate(dot(n,v)), nh = saturate(dot(n,h));
-                float a2 = pow(roughness, 4.0);
+                float a2 = pow(max(1e-5, roughness), 4.0);
                 float d = (1 - nh * nh) + nh * nh * a2;
                 float ggx = a2 / (UNITY_PI * d * d);
                 float k = (roughness + 1) * (roughness + 1) * 0.125;
                 float visibility = 0.25 / (lerp(k, 1.0, nl) * lerp(k, 1.0, nv));
-                float fresnel = 0.04 + 0.96 * pow(1 - saturate(dot(v,h)), 5.0);
+                float fresnel = 0.04 + 0.96 * pow(max(1e-5, 1 - saturate(dot(v,h))), 5.0);
                 return min(0.35, ggx * visibility * fresnel * nl);
             }
 
             half4 frag(v2f i, float facing : VFACE) : SV_Target
             {
                 half4 texSample = tex2D(_MainTex, i.uv.xy);
+                half outAlpha = _IsBark > 0.5 ? 1.0h : saturate((texSample.a - _Cutoff) / max(fwidth(texSample.a), 0.08) + 0.5);
                 clip(texSample.a - _Cutoff);
                 ClipCoverage(i.world, i.tint.a);
                 float3 map = UnpackNormal(tex2D(_BumpMap, i.uv.zw));
@@ -164,55 +159,28 @@ Shader "Liftoff/ArenaFoliage"
                 sincos(i.surface.w, s, c);
                 albedo = max(0, albedo * c + cross(axis, albedo) * s + axis * dot(axis, albedo) * (1 - c));
 
-                float3 sunDir = length(_ArenaSunDir.xyz) < 0.01 ? _SunDir.xyz : _ArenaSunDir.xyz;
-                sunDir = normalize(length(sunDir) < 0.01 ? float3(0.4, 0.8, 0.3) : sunDir);
+                if (_IsBark <= 0.5) albedo *= float3(1.08, 1.24, 0.96);
+                float3 sunDir = _ArenaSunDir.xyz;
                 float day = saturate(1 - _EnvNightAmount);
-                float3 sun = dot(_ArenaSunColor.rgb, float3(1,1,1)) < 0.001 ? day.xxx : ToLinear(_ArenaSunColor.rgb);
-                bool fallbackSky = dot(_ArenaSkyColor.rgb, float3(1,1,1)) < 0.001;
-                float3 sky = fallbackSky ? float3(0.52, 0.66, 0.85) : ToLinear(_ArenaSkyColor.rgb);
-                float3 horizon = fallbackSky ? float3(0.48, 0.51, 0.54) : ToLinear(_ArenaHorizonColor.rgb);
-                float3 ground = fallbackSky ? float3(0.21, 0.19, 0.14) : ToLinear(_ArenaGroundBounce.rgb);
                 float3 viewDir = normalize(UnityWorldSpaceViewDir(i.world));
                 float roughness = clamp(_Roughness + i.surface.z, 0.05, 1.0);
                 float wrap = _IsBark > 0.5 ? 0 : 0.18;
-                float diffuse = saturate((dot(n, sunDir) + wrap) / (1 + wrap));
-                float3 direct = albedo * diffuse + LeafSpecular(n, sunDir, viewDir, roughness);
+                float diffuse = ArenaWrappedLambert(n, sunDir, wrap);
+                float3 direct = albedo * diffuse + LeafSpecular(n, sunDir, viewDir, roughness)
+                    * (_IsBark > 0.5 ? 0.05 : 0.10);
                 if (_FoliageWindFlags.y > 0.5 && _IsBark <= 0.5)
-                    direct += i.surface.x * pow(saturate(dot(viewDir, -sunDir)), 3.0)
+                    direct += i.surface.x * pow(max(1e-5, saturate(dot(viewDir, -sunDir))), 3.0)
                             * ToLinear(_TranslucencyColor.rgb) * _TranslucencyStrength * day;
 
-                float3 ambient = albedo * Hemisphere(n.y, sky, horizon, ground) * i.surface.y;
-                if (_ArenaLightingFlags.y > 0.5)
-                {
-                    float fresnel = 0.04 + 0.96 * pow(1 - saturate(dot(n, viewDir)), 5.0);
-                    ambient += Hemisphere(reflect(-viewDir, n).y, sky, horizon, ground)
-                             * fresnel * (1 - roughness) * i.surface.y;
-                }
-                float3 color = ambient + direct * sun * SHADOW_ATTENUATION(i);
-                if (_EnvExposure > 0) color *= ToLinear(_EnvTint.rgb) * _EnvExposure;
-                if (_DroneLightParams.z > 0.001)
-                {
-                    float3 ray = i.world - _DroneLightPos.xyz;
-                    float dist = max(length(ray), 0.001);
-                    float beam = smoothstep(_DroneLightParams.y, _DroneLightParams.w, dot(ray / dist, _DroneLightDir.xyz));
-                    float reach = saturate(1 - dist / max(_DroneLightParams.x, 0.001));
-                    color += albedo * ToLinear(_DroneLightColor.rgb) * (_DroneLightParams.z * beam * reach * reach);
-                }
-                if (_ArenaLightingFlags.x > 0.5)
-                {
-                    float3 aces = saturate(color * (2.51 * color + 0.03) / (color * (2.43 * color + 0.59) + 0.14));
-                    color = lerp(color, aces, 0.35);
-                }
-                #ifdef UNITY_COLORSPACE_GAMMA
-                    color = LinearToGammaSpace(color);
-                #endif
-                if (_EnvFogParams.z > 0 && _EnvFogParams.y > 0)
-                {
-                    float start = lerp(_EnvFogParams.x, _EnvFogParams.x * 0.45, saturate(_EnvFogParams.w));
-                    float fog = smoothstep(start, _EnvFogParams.y, distance(_WorldSpaceCameraPos, i.world));
-                    color = lerp(color, _EnvFogColor.rgb, fog * _EnvFogParams.z);
-                }
-                return half4(color, _IsBark > 0.5 ? 1 : texSample.a);
+                float3 sky = ArenaEvalSkyIbl(n, viewDir, max(roughness, 0.86))
+                    * (_IsBark > 0.5 ? 0.04 : 0.08)
+                    * lerp(half3(1,1,1), saturate(albedo * 4.0), _IsBark > 0.5 ? 0.0 : 0.45);
+                float3 ambient = (albedo * ArenaEvalHemisphere(n) + sky) * i.surface.y;
+                float3 color = (ambient + direct * _ArenaSunColor.rgb * SHADOW_ATTENUATION(i)) * _EnvTint.rgb * _EnvExposure
+                    + albedo * (ArenaNightFill(_EnvNightAmount) + ArenaHeadlight(i.world));
+                color = ArenaApplyAerialPerspective(color, distance(_WorldSpaceCameraPos, i.world),
+                    _EnvFogColor.rgb, _EnvFogParams);
+                return half4(ArenaTonemap(color), outAlpha);
             }
             ENDCG
         }

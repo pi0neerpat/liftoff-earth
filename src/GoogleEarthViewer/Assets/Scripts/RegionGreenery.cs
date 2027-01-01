@@ -208,6 +208,9 @@ namespace LiftoffPassthru
         private Mesh _floor, _arenaFloor;
         private Material _terrain;
         private ArenaBuildings _buildings;
+        private FoliageLibrary _foliage;
+        private ArenaRoads _roads;
+        private ArenaProps _props;
         private Material _patch;
         private readonly List<UnityEngine.Object> _owned = new List<UnityEngine.Object>();
 
@@ -407,6 +410,13 @@ namespace LiftoffPassthru
             Shader.SetGlobalVector(ArenaExtraParams, Vector4.zero);
             _arenaMask = _arenaExtra = null;
             Shader.SetGlobalFloat(ArenaSdfRange, 8f);
+            ArenaCollisionProvider.ClearSnapshot();
+            _props?.Dispose();
+            _props = null;
+            _roads?.Dispose();
+            _roads = null;
+            _foliage?.Dispose();
+            _foliage = null;
             _buildings = null;
             _floor = _arenaFloor = null;
             _terrain = null;
@@ -501,8 +511,8 @@ namespace LiftoffPassthru
                 _nextSample = now + .75f;
             }
             _stats.geometryRevision = revision;
-            if (!Ready && (world.TilesCreatedLastSecond > 0 || (world.LoadProgress < 85f &&
-                (world.FirstLocalGroundAt < 0f || now - world.FirstLocalGroundAt < 8f))))
+            if (!Ready && (world.FirstLocalGroundAt < 0f || now - world.FirstLocalGroundAt < 8f) &&
+                (world.TilesCreatedLastSecond > 0 || world.LoadProgress < 85f))
             {
                 _stableSince = -1;
                 return;
@@ -627,6 +637,35 @@ namespace LiftoffPassthru
             _readyText = (IsArenaPack ? BuildingCount.ToString("N0", CultureInfo.InvariantCulture) + " bldgs · " : "")
                 + _pack.Trees.ToString("N0", CultureInfo.InvariantCulture) + " trees";
             _stats.treesTotal = _pack.Trees;
+
+            _foliage = FoliageLibrary.TryCreate(out _);
+            if (_foliage == null || !_foliage.Ready) return;
+            var inputs = new FoliagePlantInput[_pack.TreeRecords.Length + _pack.ShrubRecords.Length];
+            int index = 0;
+            foreach (var records in new[] { _pack.TreeRecords, _pack.ShrubRecords })
+            foreach (var r in records)
+            {
+                Vector3 p = _pack.Point(r.U, r.V, _pack.Sample(r.U, r.V));
+                float effectiveRadius = r.IsTree ? Mathf.Max(1.35f * r.RadiusM, 0.26f * r.HeightM) : r.RadiusM;
+                inputs[index++] = new FoliagePlantInput(p, r.HeightM, effectiveRadius, p.y, r.Seed, r.IsTree,
+                    (FoliageBiome)r.Meta.BiomeId, (FoliageLeafType)r.Meta.LeafType, r.Meta.Species);
+            }
+            _foliage.SetPlants(inputs, _pack.Size, _fitted);
+
+            // Bound the work even for packs with little or no lawn.
+            var grassInputs = new FoliagePlantInput[5000];
+            uint state = 1;
+            int tufts = 0;
+            for (int attempt = 0; attempt < 80000 && tufts < grassInputs.Length; attempt++)
+            {
+                float u = Random01(ref state), v = Random01(ref state);
+                if (!CanGrowGrass(u, v)) continue;
+                Vector3 p = _pack.Point(u, v, _pack.Sample(u, v));
+                float height = .12f + .12f * Random01(ref state);
+                grassInputs[tufts++] = new FoliagePlantInput(p, height, height, p.y, state, false);
+            }
+            Array.Resize(ref grassInputs, tufts);
+            _foliage.SetGrassTufts(grassInputs, _fitted);
         }
 
         private void PrepareArena(BinaryReader reader)
@@ -688,6 +727,22 @@ namespace LiftoffPassthru
             Require(shader && shader.isSupported, "Missing arena terrain shader");
             _terrain = Own(new Material(shader));
             _arenaFloor = BuildFloor(true);
+
+            var roadInputs = _pack.RoadPolylines?.Length > 0 ? Array.ConvertAll(_pack.RoadPolylines,
+                r => new RoadPolylineInput(r.HighwayClass, r.Lanes, r.Flags, r.SurfaceClass,
+                    r.WidthM, r.SidewalkWidthM, r.Points)) : null;
+            var crosswalkInputs = _pack.CrosswalkNodes?.Length > 0 ? Array.ConvertAll(_pack.CrosswalkNodes,
+                c => new CrosswalkInput(c.Position, c.Direction, c.Kind, c.Degree, c.Flags)) : null;
+            _roads = new ArenaRoads(this, _pack.ArenaMask, MaskRes, _pack.Dem, DemRes, _pack.Size,
+                roadInputs, crosswalkInputs, range);
+            _props = new ArenaProps(_roads);
+            var treeColliders = Array.ConvertAll(_pack.TreeRecords, t =>
+            {
+                Vector3 p = _pack.Point(t.U, t.V, _pack.Sample(t.U, t.V));
+                return ArenaTreeCollider.FromTree(p.x, p.z, p.y, t.RadiusM, t.HeightM);
+            });
+            ArenaCollisionProvider.SetSnapshot(new ArenaCollisionSnapshot(_pack.Id, _pack.Size, DemRes, MaskRes,
+                _pack.SdfRange, _pack.Dem, _pack.ArenaMask, _pack.Buildings, treeColliders));
         }
 
         private void ReadRoads(BinaryReader reader)
@@ -979,6 +1034,7 @@ namespace LiftoffPassthru
             _fitted = _frame.ToWorld * Matrix4x4.Translate(Vector3.up * _stats.datumOffset);
             if (_cells == null) return;
             foreach (var cell in _cells) if (cell != null) Project(cell);
+            _foliage?.Reproject(_fitted);
             foreach (var cell in _grass) if (cell.Index >= 0) Project(cell);
         }
 
@@ -1013,6 +1069,16 @@ namespace LiftoffPassthru
             return cell;
         }
 
+        private bool CanGrowGrass(float u, float v)
+        {
+            if (_pack.Sample(u, v, 2) <= .5f || _pack.Sample(u, v, 0) > .5f) return false;
+            int mx = Mathf.FloorToInt(u * (MaskRes - 1) + .5f), mz = Mathf.FloorToInt(v * (MaskRes - 1) + .5f);
+            if (_pack.Mask[4 * (mz * MaskRes + mx) + 1] == 128) return false;
+            int pixel = 4 * (mz * MaskRes + mx);
+            if (IsArenaPack && (_pack.ArenaMask[pixel] >= 128 || _pack.ArenaMask[pixel + 1] < 141)) return false;
+            return true;
+        }
+
         private void FillGrass(Cell cell, int x, int z)
         {
             cell.Index = z * Side + x;
@@ -1024,11 +1090,7 @@ namespace LiftoffPassthru
                 float v = (z * GrassSide + i / GrassSide + Random01(ref state)) / (Side * GrassSide);
                 float yaw = Random01(ref state) * 360f;
                 float scale = .75f + Random01(ref state) * .60f;
-                if (_pack.Sample(u, v, 2) <= .5f || _pack.Sample(u, v, 0) > .5f) continue;
-                int mx = Mathf.FloorToInt(u * (MaskRes - 1) + .5f), mz = Mathf.FloorToInt(v * (MaskRes - 1) + .5f);
-                if (_pack.Mask[4 * (mz * MaskRes + mx) + 1] == 128) continue;
-                int pixel = 4 * (mz * MaskRes + mx);
-                if (IsArenaPack && (_pack.ArenaMask[pixel] >= 128 || _pack.ArenaMask[pixel + 1] < 141)) continue;
+                if (!CanGrowGrass(u, v)) continue;
                 Vector3 p = _pack.Point(u, v, _pack.Sample(u, v));
                 if (cell.Count == 0) cell.Local = new Bounds(p, Vector3.zero);
                 else cell.Local.Encapsulate(p);
@@ -1051,10 +1113,13 @@ namespace LiftoffPassthru
             float treeRange = arena ? 650f : 550f;
             if (arena)
             {
+                ArenaRoads.SyncGlobalFlags();
                 _terrain.SetVector(SunDir, light);
                 Graphics.DrawMesh(_arenaFloor, _fitted, _terrain, 0, _camera, 0, null, ShadowCastingMode.Off,
-                    false, null, LightProbeUsage.Off);
+                    ArenaDebugConfig.ShadowQualityLevel > 0, null, LightProbeUsage.Off);
                 _stats.drawCalls++;
+                if (_roads != null) _stats.drawCalls += _roads.Draw(_fitted, _camera, light);
+                if (_props != null) _stats.drawCalls += _props.Draw(_fitted, _camera, light);
                 if (Mode == GreeneryMode.ArenaModular)
                 {
                     _buildings ??= new ArenaBuildings(this, _pack.Buildings);
@@ -1068,6 +1133,16 @@ namespace LiftoffPassthru
                     false, null, LightProbeUsage.Off);
                 _stats.drawCalls++;
             }
+            if (ArenaDebugConfig.FoliageMode == 2) return;
+            if (ArenaDebugConfig.FoliageMode == 0 && _foliage != null && _foliage.Ready)
+            {
+                _stats.drawCalls += _foliage.Draw(_camera, treeRange, 320f, _fitted);
+                _stats.treesDrawn = _foliage.LastTreesDrawn;
+                _stats.shrubsDrawn = _foliage.LastShrubsDrawn;
+                _stats.grassDrawn = _foliage.LastGrassDrawn;
+                return;
+            }
+
             Vector3 eye = _camera.transform.position;
             GeometryUtility.CalculateFrustumPlanes(_camera, _planes);
             foreach (var cell in _cells)
