@@ -514,7 +514,7 @@ exec /bin/mv "$@"
         harness, app, env = self.host_harness_fixture(b"tour\n1280x720\n")
         out = harness / "out"
         out.mkdir()
-        (out / "old.png").touch()
+        (out / "old.png").write_text("previous tour")
         log = harness / "Player.log"
         log.write_text("stale log")
         done_path = harness / "done"
@@ -524,17 +524,71 @@ exec /bin/mv "$@"
         result = self.run_host_harness(env, "--once")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         capture = pathlib.Path(self.tmp.name) / "tour args"
-        self.assertEqual(["-ui-tour", str(out.resolve()), "-ui-tour-size", "1280x720", "-logFile", str(log.resolve())], capture.read_text().splitlines())
+        done = json.loads(done_path.read_text())
+        self.assertRegex(done["run_id"], r"^run_[0-9]{8}_[0-9]{6}_[0-9]{6}_[0-9]+(?:_[0-9]+)?$")
+        run = harness.resolve() / "runs" / done["run_id"]
+        self.assertEqual(str(run.parent), done["runs_dir"])
+        self.assertEqual(str(run), done["out_dir"])
+        self.assertEqual(str(run / "report.json"), done["report_path"])
+        self.assertEqual(["-ui-tour", str(run), "-ui-tour-size", "1280x720", "-logFile", str(log.resolve())], capture.read_text().splitlines())
         self.assertFalse((self.root / "Build/build-ran").exists())
-        done = json.loads((harness / "done").read_text())
         self.assertEqual("tour", done["mode"])
         self.assertEqual(0, done["exit_code"])
         self.assertEqual(0, done["tour_exit"])
         self.assertIsNone(done["build_exit"])
         self.assertEqual(str((harness / "build.log").resolve()), done["build_log"])
-        self.assertTrue((out / "report.json").is_file())
+        self.assertTrue((run / "report.json").is_file())
+        self.assertEqual("previous tour", (out / "old.png").read_text())
+        self.assertEqual([out / "old.png"], list(out.iterdir()))
         self.assertEqual(inodes, [out.stat().st_ino, log.stat().st_ino, done_path.stat().st_ino])
         self.assertFalse((harness / "build.log").exists())
+
+    def test_host_harness_resolves_only_safe_latest_run(self):
+        child = "r_20260505_135534_1"
+        for marker, valid in ((f'echo {child} > latest_run.txt', True),
+                              ('echo ../out > latest_run.txt', False),
+                              (r"printf '\377' > latest_run.txt", False),
+                              ('echo r_20260505_000000 > latest_run.txt', False),
+                              ('ln -s marker latest_run.txt', False),
+                              ('ln marker latest_run.txt', False),
+                              (f'mv {child} actual && ln -s actual {child} && mv marker latest_run.txt', False)):
+            with self.subTest(marker=marker):
+                harness, app, env = self.host_harness_fixture(b"tour\n", f"""#!/bin/sh
+set -e
+cd "$2"
+mkdir {child}
+echo '{{}}' > {child}/report.json
+echo {child} > marker
+{marker}
+""")
+                result = self.run_host_harness(env, "--once")
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                done = json.loads((harness / "done").read_text())
+                self.assertEqual(0, done["tour_exit"], done)
+                run = harness.resolve() / "runs" / done["run_id"]
+                self.assertEqual(child if valid else None, done.get("run_subdir"))
+                out = run / child if valid else run
+                self.assertEqual(str(out), done["out_dir"])
+                self.assertEqual(str(out / "report.json"), done["report_path"])
+                shutil.rmtree(run)
+
+    def test_host_harness_keeps_ten_newest_runs_and_unrelated_entries(self):
+        harness, app, env = self.host_harness_fixture(b"tour\n")
+        runs = harness / "runs"
+        previous = [runs / f"run_20000101_000000_{i:06d}_1" for i in range(12)]
+        for run in previous:
+            (run / "nested").mkdir(parents=True)
+            (run / "nested/report.json").write_text("saved")
+        (runs / "run_notes").mkdir()
+        (runs / "notes").write_text("keep")
+        result = self.run_host_harness(env, "--once")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        done = json.loads((harness / "done").read_text())
+        self.assertEqual(0, done["tour_exit"], done)
+        self.assertEqual(set(previous[-9:] + [runs / done["run_id"], runs / "run_notes", runs / "notes"]),
+                         set(runs.iterdir()))
+        for run in previous[-9:]:
+            self.assertEqual("saved", (run / "nested/report.json").read_text())
 
     def test_host_harness_rejects_invalid_requests_without_launching(self):
         invalid = [b"build+tour --install\n", b"viewer+tour\n1280x720\n--install\n", b"viewer+tour; touch pwn\n", b"tour; id\n", b"tour\n1280x720; touch pwn\n", b"tour\n1280x720\nextra\n", b"tour\n" + b"x" * 129, b"tour\n639x480\n", b"tour\n3841x720\n", b"tour\n1280x479\n", b"tour\n1280x2161\n", b"tour\n\n", b"tour \n", b"tour\t\n", b"tour\x01\n", b"tour\x00\n", b"tour\xff\n"]
@@ -605,28 +659,26 @@ exec /bin/mv "$@"
             self.assertEqual(2, result.returncode)
 
     def test_host_harness_rejects_request_and_output_symlinks(self):
-        for target_name in ("Player.log", "out", "out/nested", "done", "build.log", "status"):
+        for target_name in ("Player.log", "out", "out/nested", "runs", "runs/sub/nested", "done", "build.log", "status"):
             with self.subTest(target=target_name):
                 shutil.rmtree(self.root / "Build", ignore_errors=True)
                 harness, app, env = self.host_harness_fixture(b"tour\n")
                 external = pathlib.Path(self.tmp.name) / ("external-" + target_name.replace("/", "-"))
                 external.write_text("preserve me")
                 path = harness / target_name
-                if target_name == "out/nested":
-                    (harness / "out").mkdir()
-                    (harness / "out/sibling.png").write_text("keep sibling")
-                else:
-                    path.parent.mkdir(parents=True, exist_ok=True)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if "/" in target_name:
+                    (path.parent / "sibling.png").write_text("keep sibling")
                 path.symlink_to(external)
                 result = self.run_host_harness(env, "--once")
                 self.assertEqual("preserve me", external.read_text())
-                if target_name == "out/nested":
+                if "/" in target_name:
                     self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                     done = json.loads((harness / "done").read_text())
                     self.assertEqual("tour", done["mode"])
                     self.assertEqual(2, done["exit_code"])
                     self.assertIsNone(done["tour_exit"])
-                    self.assertEqual("keep sibling", (harness / "out/sibling.png").read_text())
+                    self.assertEqual("keep sibling", (path.parent / "sibling.png").read_text())
                 else:
                     self.assertEqual(2, result.returncode)
 
@@ -1739,7 +1791,8 @@ class SourceChecks(unittest.TestCase):
             self.assertIn(token, bridge)
         self.assertIn("Version = 2;", (liftoff.parent / "Shared/Wire.cs").read_text())
 
-    custom_shaders = ("CesiumMatteTerrain", "FpvSky", "PortalWindow", "AtmosphereRim", "GreeneryPlant", "GreeneryPatch")
+    custom_shaders = ("CesiumMatteTerrain", "FpvSky", "PortalWindow", "AtmosphereRim", "GreeneryPlant", "GreeneryPatch",
+                      "ArenaTerrain", "ArenaBuilding", "ArenaRoad", "ArenaFoliage", "ArenaPostProcess")
 
     def test_builtin_packages_and_quality_settings(self):
         project = self.assets.parent
@@ -1757,7 +1810,7 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual(len(tiers), 6)
         for tier in tiers:
             self.assertRegex(tier, r"(?m)^    customRenderPipeline: \{fileID: 0\}$")
-        self.assertRegex((settings / "ProjectSettings.asset").read_text(), r"(?m)^  m_ActiveColorSpace: 0$")
+        self.assertRegex((settings / "ProjectSettings.asset").read_text(), r"(?m)^  m_ActiveColorSpace: 1$")
 
     def test_builtin_build_and_required_shaders(self):
         build = (self.assets / "Editor/BuildViewer.cs").read_text()
@@ -1777,9 +1830,11 @@ class SourceChecks(unittest.TestCase):
         environment = (self.scripts / "EnvironmentController.cs").read_text()
         uniforms = re.findall(r'Shader\.PropertyToID\("([^"]+)"\)', environment)
         self.assertTrue(uniforms)
+        shaders.append((self.assets / "Shaders/ArenaLighting.cginc").read_text())
         shader_tokens = set(re.findall(r"\w+", "\n".join(shaders)))
         self.assertEqual(set(), set(uniforms) - shader_tokens)
-        self.assertIn("RenderSettings.reflectionIntensity = 0f;", (self.scripts / "ViewerBoot.cs").read_text())
+        for value in ("0f", "0.85f", "_originalReflectionIntensity"):
+            self.assertIn(f"RenderSettings.reflectionIntensity = {value};", environment)
 
     def test_builtin_shaders(self):
         for name in self.custom_shaders:
@@ -1981,6 +2036,7 @@ class SourceChecks(unittest.TestCase):
             previous_start, previous_end = start, end
         skybox = (self.assets / "Shaders/FpvSky.shader").read_text()
         shaders = skybox + "\n" + (self.assets / "Shaders/CesiumMatteTerrain.shader").read_text()
+        shaders += "\n" + (self.assets / "Shaders/ArenaLighting.cginc").read_text()
         ids = set(re.findall(r'Shader\.PropertyToID\("(\w+)"\)', env))
         skybox_ids = {"_HazeAmount", "_CloudCoverage", "_CloudSoftness", "_CloudColor", "_CloudShadowColor"}
         self.assertLessEqual(skybox_ids, ids)
@@ -2301,7 +2357,24 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("bool compact = hud.height <= HotkeysCompactHeight;", pause)
         for key in ("Esc", "R", "T", "P", "B", "↑ / ↓", "G", "L / U", "F5"):
             self.assertIn(f'("{key}",', home)
-        self.assertEqual(9, len(re.findall(r'\("[^"]+", "[^"]+"\)', home.split("PauseHotkeys =", 1)[1].split("};", 1)[0])))
+        self.assertIn('("F8", "Debug / Perf menu")', home.split("PauseHotkeys =", 1)[1].split("};", 1)[0])
+        self.assertEqual(10, len(re.findall(r'\("[^"]+", "[^"]+"\)', home.split("PauseHotkeys =", 1)[1].split("};", 1)[0])))
+
+    def test_fulton_sweep_isolates_hybrid_settings(self):
+        runner = (self.scripts / "UiTourRunner.cs").read_text()
+        fulton = runner.split("private IEnumerator CaptureFultonViews", 1)[1].split("private IEnumerator Tour(", 1)[0]
+        self.assertLess(fulton.index('Capture("fulton_debug_menu.png")'), fulton.index("yield return SweepArena"))
+        for token in ('_controls.ContainsKey("debug.menu.panel")', "OnScreen(panel)",
+                      "panel.yMax <= Screen.height - 72f * ViewerUi.Scale", "ArenaDebugConfig.RestoreState(snapshot)",
+                      'bool capture = toggle == "" || _arenaSweep;', "const int sampleCount = 10;"):
+            self.assertIn(token, fulton)
+        sweep = fulton.split("private IEnumerator SweepArena", 1)[1]
+        self.assertEqual(17, len(set(re.findall(r'\("([A-Za-z0-9_]+)", \(\) => ArenaDebugConfig', sweep))))
+        for flag in ("PostProcessSsaoBloom", "Phase3Streaming"):
+            self.assertIn(f'("{flag}_off", () => ArenaDebugConfig.{flag} = false)', sweep)
+        loop = sweep.split("foreach (var (name, set) in toggles)", 1)[1]
+        self.assertLess(loop.index("ResetDefaults()"), loop.index("ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid"))
+        self.assertLess(loop.index("ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid"), loop.index("set();"))
 
     def test_tour_checks_pause_hotkeys_position_and_segmented_widths(self):
         runner = (self.scripts / "UiTourRunner.cs").read_text()
@@ -3067,7 +3140,7 @@ class SourceChecks(unittest.TestCase):
         body = bottom - y
         out["footer"] = footer
         side_w = clamp(w * 0.26, 272, 340) if wide else bar[2]
-        hotkeys_h = 180 if wide and side_w < 300 else 104
+        hotkeys_h = 199 if wide and side_w < 300 else 110
         settings_h = 0 if picker else (236 if settings_open else 48)
         if wide:
             left_w = w - 2 * margin - 16 - side_w
@@ -3092,7 +3165,7 @@ class SourceChecks(unittest.TestCase):
         home = (self.scripts / "HomeMenu.cs").read_text()
         for line in ("float m = w < 640f ? 16f : 24f, y = 12f;", "float sideW = Mathf.Clamp(w * 0.26f, 272f, 340f);",
                      "internal const float SettingsClosedH = 48f, SettingsOpenH = 236f;",
-                     "CardH = 92f", "Row = CardH + 8f;", "HotkeysHeight = 180f, HotkeysCompactHeight = 104f;",
+                     "CardH = 92f", "Row = CardH + 8f;", "HotkeysHeight = 199f, HotkeysCompactHeight = 110f;",
                      "l.Wide = w >= 640f;", "float header = 36f;", "bool stackSort = sortW < 156f;",
                      "float sideLimit = Mathf.Min(body * 0.6f, Mathf.Max(0f, body - Gap - 36f - (Row - 4f)));",
                      "if (l.Side.x - l.Places.xMax >= 300f) l.GlobeX", "proj[0, 2] = -_globeShift;"):
@@ -3207,6 +3280,24 @@ class SourceChecks(unittest.TestCase):
         self.assertLess(places.index('"+ Add place"'), places.index("UiTourRunner.BeginScrollView("))
         self.assertIn("i == n ? DrawMoonCard(i, card)", places)
         self.assertIn('GUI.Label(l.Footer, "↑↓ choose   Enter fly   Click place to preview", HomeSkin.Hint);', home)
+
+    def test_arena_tour_output_and_limits(self):
+        config = (self.scripts / "ArenaDebugConfig.cs").read_text()
+        for marker in ("class ArenaDebugConfig", "PlatformPaths.DataRoot", '"arena_debug.json"', "ArenaMode.Off"):
+            self.assertIn(marker, config)
+        self.assertRegex((self.scripts / "ArenaDebugConfig.cs.meta").read_text(), r"(?m)^guid: [0-9a-f]{32}$")
+        tour = (self.scripts / "UiTourRunner.cs").read_text()
+        for flag in ("--fulton-only", "-fulton-only", "--arena-sweep", "-arena-sweep"):
+            self.assertIn(f'"{flag}"', tour)
+        for marker in ("_baseOutDir", "latest_run.txt", "public string runDir;", "CaptureFultonViews", "_greeneryRetryCount",
+                       "Mathf.Min(30f, RemainingSeconds)", "TourBudgetSeconds = 240"):
+            self.assertIn(marker, tour)
+        ordinary = tour.split("private IEnumerator Tour(", 1)[1].split('Capture("01_home.png")', 1)[1]
+        self.assertLess(ordinary.index("yield return CaptureFultonArena(home)"),
+                        ordinary.index("yield return CaptureGoldenGateGreenery(home)"))
+        harness = (REPO / "tools/host_harness.sh").read_text()
+        self.assertIn('harness / "runs"', harness)
+        self.assertIn('"--timeout", type=positive, default=210', harness)
 
     def test_ui_tour_is_opt_in_and_drives_the_existing_controls(self):
         runner = (self.scripts / "UiTourRunner.cs").read_text()

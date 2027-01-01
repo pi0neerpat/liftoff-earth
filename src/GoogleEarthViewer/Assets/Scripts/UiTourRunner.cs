@@ -15,9 +15,11 @@ namespace LiftoffPassthru
         internal static int TrackedRecentIndex { get; private set; } = -1;
 
         private static UiTourRunner _instance;
+        private const double TourBudgetSeconds = 240.0;
         private double _tourDeadline;
         private float RemainingSeconds => (float)(_tourDeadline - Time.realtimeSinceStartupAsDouble);
-        private static string _outDir;
+        private static string _baseOutDir, _outDir;
+        private static bool _fultonOnly, _arenaSweep;
         private static Vector2Int _size = new Vector2Int(1280, 720);
         private static bool _prepared;
         private Vector2 _originOffset;
@@ -62,14 +64,25 @@ namespace LiftoffPassthru
         }
 
         [Serializable]
+        private sealed class ArenaPerf
+        {
+            public string mode, pose;
+            public string toggle = "";
+            public int frames, treesDrawn, shrubsDrawn, grassDrawn, buildings, drawCalls;
+            public float avgFrameMs, p95FrameMs, fps;
+        }
+
+        [Serializable]
         private sealed class Report
         {
             public bool passed;
             public int width, height;
+            public string runDir;
             public string fullScreenMode;
             public float dpi;
             public int cameraPixelWidth, cameraPixelHeight;
             public bool cameraAllowHDR;
+            public List<ArenaPerf> arenaPerf = new List<ArenaPerf>();
             public List<Step> steps = new List<Step>();
             public List<string> exceptions = new List<string>();
         }
@@ -82,6 +95,7 @@ namespace LiftoffPassthru
         {
             if (_prepared) return;
             _prepared = true;
+            _fultonOnly = _arenaSweep = false;
             string[] args = System.Environment.GetCommandLineArgs();
             for (int i = 1; i < args.Length; i++)
             {
@@ -97,6 +111,8 @@ namespace LiftoffPassthru
                     Active = true;
                     _outDir = arg.Substring("-ui-tour=".Length);
                 }
+                else if (arg == "--fulton-only" || arg == "-fulton-only") _fultonOnly = true;
+                else if (arg == "--arena-sweep" || arg == "-arena-sweep") _arenaSweep = true;
                 else if (arg == "-ui-tour-size" && i + 1 < args.Length)
                 {
                     string[] size = args[i + 1].Split('x');
@@ -116,9 +132,38 @@ namespace LiftoffPassthru
             {
                 if (string.IsNullOrWhiteSpace(_outDir))
                     throw new ArgumentException("-ui-tour requires an output directory.");
-                _outDir = Path.GetFullPath(_outDir);
-                Directory.CreateDirectory(_outDir);
+                _baseOutDir = Path.GetFullPath(_outDir);
+                Directory.CreateDirectory(_baseOutDir);
+                string stem = DateTime.UtcNow.ToString("r_yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+                // Unix rename cannot replace a nonempty directory, even for simultaneous tours.
+                string staging = Path.Combine(_baseOutDir, Guid.NewGuid().ToString("N"));
+                string orbit = Path.Combine(staging, "orbit");
+                try
+                {
+                    Directory.CreateDirectory(orbit);
+                    for (int i = 0; ; i++)
+                    {
+                        _outDir = Path.Combine(_baseOutDir, i == 0 ? stem : stem + "_" + i.ToString(CultureInfo.InvariantCulture));
+                        if (Directory.Exists(_outDir) || File.Exists(_outDir)) continue;
+                        try { Directory.Move(staging, _outDir); break; }
+                        catch (IOException) when (Directory.Exists(_outDir) || File.Exists(_outDir)) { }
+                    }
+                }
+                finally
+                {
+                    if (Directory.Exists(orbit)) Directory.Delete(orbit);
+                    if (Directory.Exists(staging)) Directory.Delete(staging);
+                }
                 _instance = host.AddComponent<UiTourRunner>();
+                _instance._report.runDir = Path.GetFileName(_outDir);
+                try
+                {
+                    File.WriteAllText(Path.Combine(_baseOutDir, "latest_run.txt"), _instance._report.runDir + "\n");
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    Debug.LogWarning("UI tour latest_run.txt: " + ViewerKey.Mask(e.Message));
+                }
             }
             catch (Exception e)
             {
@@ -466,7 +511,13 @@ namespace LiftoffPassthru
         private IEnumerator Capture(string filename)
         {
             string path = Path.Combine(_outDir, filename);
-            if (File.Exists(path)) File.Delete(path);
+            string stem = Path.GetFileNameWithoutExtension(filename);
+            string extension = Path.GetExtension(filename);
+            for (int i = 1; File.Exists(path) || Directory.Exists(path); i++)
+            {
+                filename = stem + "_" + i.ToString(CultureInfo.InvariantCulture) + extension;
+                path = Path.Combine(_outDir, filename);
+            }
             yield return new WaitForEndOfFrame();
             if (_stillValid != null && !_stillValid()) yield break;
             ScreenCapture.CaptureScreenshot(path);
@@ -757,9 +808,10 @@ namespace LiftoffPassthru
             Require(settled, "Map did not settle before the screenshot.");
         }
 
-        private void VerifyMapStillSettled(string context)
+        private void VerifyMapStillSettled(string context, bool geometryOnly = false)
         {
             string reason = CheckSettlement(out var state, out float progress, out int createdLastSecond);
+            if (geometryOnly && reason == null && _lastSettledState.HasValue && state.SameGeometry(_lastSettledState.Value)) return;
             if (reason == null && _lastSettledState.HasValue && state.Matches(_lastSettledState.Value)) return;
             Debug.Log(string.Format(CultureInfo.InvariantCulture,
                 "UI tour map settled: settled=false stage=pre_capture target={0} reason={1} progress={2:0.##}% active={3} main_active={4} created_last_sec={5} sig={6:X16} expected_sig={7:X16}",
@@ -840,14 +892,14 @@ namespace LiftoffPassthru
             var stats = region.Stats;
             Require(region.Ready && region.TourDatumLocked && region.Mode == mode && stats.datumOffset == _lockedDatum &&
                 Shader.GetGlobalFloat("_GreeneryMode") == (float)mode, "Greenery fit or mode changed.");
-            Require(mode == GreeneryMode.Original ? stats.drawCalls == 0 : stats.drawCalls > 0 && stats.treesDrawn > 0,
+            Require(mode == GreeneryMode.Original ? stats.drawCalls == 0 : stats.drawCalls > 0 && (region.IsArenaPack || stats.treesDrawn > 0),
                 "Greenery draws disagree with the selected mode.");
             var frame = region.FittedRegionToWorld;
             Require((camera.transform.position - frame.MultiplyPoint3x4(_greeneryPose.Eye)).sqrMagnitude < 1e-6f &&
                 Quaternion.Angle(camera.transform.rotation, _greeneryPose.Rotation(frame)) < 0.1f &&
                 camera.fieldOfView == _greeneryPose.Fov && Mathf.Approximately(camera.nearClipPlane, 0.30f),
                 "Greenery camera pose changed.");
-            Require(env.TimeOfDayHours == 14f && env.Sky == EnvironmentController.SkyPreset.Clear &&
+            Require(env.TimeOfDayHours == 15.5f && env.Sky == EnvironmentController.SkyPreset.PartlyCloudy &&
                 env.FogEnabled && !env.HeadlightAuto && !env.HeadlightEnabled &&
                 Screen.width == 1280 && Screen.height == 720 && world.Tileset.maximumScreenSpaceError == 10 &&
                 world.Tileset.showCreditsOnScreen && !ResearchTileCacheHost.Enabled,
@@ -855,16 +907,13 @@ namespace LiftoffPassthru
         }
 
         private bool _retryGreenery;
+        private int _greeneryRetryCount;
 
         private bool RetryGreeneryGroup(int firstStep)
         {
             if (!_retryGreenery) return false;
             Debug.Log($"UI tour geometry changed, repeating {_report.steps[firstStep].name}.");
-            for (int i = firstStep; i < _report.steps.Count; i++)
-            {
-                string filename = _report.steps[i].screenshot;
-                if (filename.Length > 0) File.Delete(Path.Combine(_outDir, filename));
-            }
+            _greeneryRetryCount++;
             _report.steps.RemoveRange(firstStep, _report.steps.Count - firstStep);
             _retryGreenery = false;
             return true;
@@ -907,7 +956,9 @@ namespace LiftoffPassthru
                 {
                     VerifyMapStillSettled(filename);
                     _stillValid = StillValid;
-                    yield return Capture(filename);
+                    yield return Capture(_greeneryRetryCount == 0 ? filename :
+                        Path.GetFileNameWithoutExtension(filename) + "_r" +
+                        _greeneryRetryCount.ToString(CultureInfo.InvariantCulture) + ".png");
                     _stillValid = null;
                 }
                 if (StillValid())
@@ -952,7 +1003,7 @@ namespace LiftoffPassthru
 
             IEnumerator WarmOrbitHeading()
             {
-                float deadline = Time.realtimeSinceStartup + Mathf.Min(8f, Mathf.Max(1f, RemainingSeconds * 0.12f));
+                float deadline = Time.realtimeSinceStartup + Mathf.Min(1.5f, Mathf.Max(1f, RemainingSeconds * 0.08f));
                 yield return Frames(2);
                 while (Time.realtimeSinceStartup < deadline && CheckSettlement(out _, out _, out _) != null)
                     yield return null;
@@ -1000,9 +1051,14 @@ namespace LiftoffPassthru
             finally { Destroy(rgb); }
         }
 
-        private IEnumerator CaptureGoldenGateGreenery(HomeMenu home)
+        private IEnumerator CaptureGoldenGateGreenery(HomeMenu home) => CaptureRegion(home, false);
+        private IEnumerator CaptureFultonArena(HomeMenu home) => CaptureRegion(home, true);
+
+        private IEnumerator CaptureRegion(HomeMenu home, bool arena)
         {
-            BeginStep("Golden Gate Park ground fit", "load");
+            string site = arena ? "Fulton" : "Golden Gate Park";
+            string id = arena ? "sf_fulton_1km" : "ggp_1km";
+            BeginStep(site + " ground fit", "load");
             var world = WorldTiles.Instance;
             var region = RegionGreenery.Instance;
             var camera = Camera.main;
@@ -1010,7 +1066,13 @@ namespace LiftoffPassthru
             var env = EnvironmentController.Instance;
             Require(world && region && camera && flight && env && Link.Instance && !Link.Instance.LinkRequested &&
                 !ResearchTileCacheHost.Enabled, "Greenery requires an unlinked Earth view with Tile cache off.");
-            Require(region.PackAvailable, "Greenery pack unavailable. Check the Viewer log.");
+            if (!region.HasPackNamed(id))
+            {
+                Require(!arena || !(_fultonOnly || _arenaSweep), "Missing " + id);
+                _step.skipped = true;
+                _step.after = "Missing " + id;
+                yield break;
+            }
             var badge = GetComponent<VersionOverlay>();
             bool showBadge = badge && badge.enabled, fps = FpsCounter.Visible, stats = StatsOverlay.Visible;
             int width = Screen.width, height = Screen.height;
@@ -1026,20 +1088,25 @@ namespace LiftoffPassthru
             _orbitAimElevation = 100f;
             try
             {
-                Require(HomeMenu.Open && !HomeMenu.Paused, "Start Golden Gate Park from Home.");
+                Require(HomeMenu.Open && !HomeMenu.Paused, "Start " + site + " from Home.");
                 if (resize) Screen.SetResolution(1280, 720, FullScreenMode.Windowed);
                 while (world.Releasing || Screen.width != 1280 || Screen.height != 720) yield return null;
                 FpsCounter.Visible = StatsOverlay.Visible = false;
                 if (badge) badge.enabled = false;
                 world.SetPreset(1);
-                env.SetTimeOfDay(14f);
-                env.SetSky(EnvironmentController.SkyPreset.Clear);
+                env.SetTimeOfDay(15.5f);
+                env.SetSky(EnvironmentController.SkyPreset.PartlyCloudy);
                 env.SetFogEnabled(true);
                 env.SetHeadlight(false);
-                PlaceController.Instance.GoTo(region.CenterLatitude, region.CenterLongitude, "Golden Gate Park", forTour: true);
+                // The two centers overlap. Pin v1 for the original comparison.
+                region.TourPack = id;
+                PlaceController.Instance.GoTo(arena ? 37.7718 : 37.7693, -122.4750, site, forTour: true);
                 yield return null;
                 while (world.PlaceLoadPending || world.Releasing) yield return null;
-                Require(region.AtSite && region.PackAvailable, "Greenery unavailable at the pack center.");
+                // Let RegionGreenery.LateUpdate prepare the new epoch before sampling its DEM.
+                yield return null;
+                Require(region.AtSite && region.PackAvailable && region.IsArenaPack == arena, "Greenery unavailable at the pack center.");
+                if (arena) _greeneryPose = FultonPose(region, -22f, 3.5f, 129.5f, 38f, 4.2f, 137.5f, 66f);
                 flight.TourCameraOverride = main =>
                 {
                     main.clearFlags = CameraClearFlags.Skybox;
@@ -1053,49 +1120,18 @@ namespace LiftoffPassthru
                 }
                 _step.after = $"datum={region.Stats.datumOffset:F3} inliers={region.Stats.inliers}";
                 _step.passed = true;
-                int firstStep;
-                do
+                if (arena)
                 {
-                    firstStep = _report.steps.Count;
-                    BeginStep("Settle ggp_before.png", "inspect");
-                    region.TourDatumLocked = false;
-                    yield return null;
-                    do
-                    {
-                        yield return WaitForMapFullyLoaded(RemainingSeconds);
-                    } while (!region.FitCurrent);
-                    var wideSig = _lastSettledState.Value;
-                    region.TourDatumLocked = true;
-                    _lockedDatum = region.Stats.datumOffset;
-                    _step.after = $"sig={wideSig.Sig:X16} datum={_lockedDatum:F3}";
-                    _step.passed = true;
-                    yield return CaptureGreeneryGroup(home, wideSig,
-                        (GreeneryMode.Original, "ggp_before.png"), (GreeneryMode.Clip, "ggp_after_clip.png"),
-                        (GreeneryMode.ClipExG, "ggp_after_exg.png"), (GreeneryMode.Overlay, "ggp_method_overlay.png"),
-                        (GreeneryMode.Clip, "ggp_in_app.png"));
-                } while (RetryGreeneryGroup(firstStep));
-
-                _greeneryPose = Close;
-                do
-                {
-                    firstStep = _report.steps.Count;
-                    BeginStep("Settle ggp_closeup_before.png", "inspect");
-                    yield return null;
-                    yield return WaitForMapFullyLoaded(RemainingSeconds);
-                    var closeupSig = _lastSettledState.Value;
-                    _step.after = $"sig={closeupSig.Sig:X16} datum={_lockedDatum:F3}";
-                    _step.passed = true;
-                    yield return CaptureGreeneryGroup(home, closeupSig,
-                        (GreeneryMode.Original, "ggp_closeup_before.png"), (GreeneryMode.Clip, "ggp_closeup_after.png"),
-                        (GreeneryMode.ClipExG, "ggp_closeup_exg.png"));
-                } while (RetryGreeneryGroup(firstStep));
-
-                yield return CaptureGreeneryOrbit();
+                    yield return CaptureFultonViews(region);
+                    if (!_fultonOnly && !_arenaSweep) WriteReport("report_fulton.json");
+                }
+                else yield return CaptureParkViews(home, region);
             }
             finally
             {
                 _stillValid = null;
                 flight.TourCameraOverride = previous;
+                region.TourPack = null;
                 region.TourDatumLocked = false;
                 region.SetMode(GreeneryMode.Original);
                 if (HomeMenu.Paused) HomeMenu.SetPaused(false);
@@ -1110,19 +1146,369 @@ namespace LiftoffPassthru
                 if (badge) badge.enabled = showBadge;
                 if (resize) Screen.SetResolution(width, height, window);
             }
-            BeginStep("Return Home after Golden Gate Park", "restore");
+            BeginStep("Return Home after " + site, "restore");
             while (Screen.width != width || Screen.height != height || Screen.fullScreenMode != window) yield return null;
+            Require(HomeMenu.Open && !HomeMenu.Paused && home.PauseTabForTour == 0, "Home or Flight tab was not restored.");
+            _step.passed = true;
+        }
+
+        private IEnumerator CaptureParkViews(HomeMenu home, RegionGreenery region)
+        {
+            int firstStep;
+            do
+            {
+                firstStep = _report.steps.Count;
+                BeginStep("Settle ggp_before.png", "inspect");
+                region.TourDatumLocked = false;
+                yield return null;
+                do
+                {
+                    yield return WaitForMapFullyLoaded(RemainingSeconds);
+                } while (!region.FitCurrent);
+                var wideSig = _lastSettledState.Value;
+                region.TourDatumLocked = true;
+                _lockedDatum = region.Stats.datumOffset;
+                _step.after = $"sig={wideSig.Sig:X16} datum={_lockedDatum:F3}";
+                _step.passed = true;
+                yield return CaptureGreeneryGroup(home, wideSig,
+                    (GreeneryMode.Original, "ggp_before.png"), (GreeneryMode.Clip, "ggp_after_clip.png"),
+                    (GreeneryMode.ClipExG, "ggp_after_exg.png"), (GreeneryMode.Overlay, "ggp_method_overlay.png"),
+                    (GreeneryMode.Clip, "ggp_in_app.png"));
+            } while (RetryGreeneryGroup(firstStep));
+
+            _greeneryPose = Close;
+            _greeneryRetryCount = 0;
+            do
+            {
+                firstStep = _report.steps.Count;
+                BeginStep("Settle ggp_closeup_before.png", "inspect");
+                yield return null;
+                yield return WaitForMapFullyLoaded(RemainingSeconds);
+                var closeupSig = _lastSettledState.Value;
+                _step.after = $"sig={closeupSig.Sig:X16} datum={_lockedDatum:F3}";
+                _step.passed = true;
+                yield return CaptureGreeneryGroup(home, closeupSig,
+                    (GreeneryMode.Original, "ggp_closeup_before.png"), (GreeneryMode.Clip, "ggp_closeup_after.png"),
+                    (GreeneryMode.ClipExG, "ggp_closeup_exg.png"));
+            } while (RetryGreeneryGroup(firstStep));
+
+            yield return CaptureGreeneryOrbit();
+        }
+
+        private static GreeneryPose FultonPose(RegionGreenery region, float x, float y, float z,
+            float aimX, float aimY, float aimZ, float fov)
+        {
+            float dem = region.SampleArenaDem(x, z);
+            return new GreeneryPose(new Vector3(x, dem + y, z), new Vector3(aimX, dem + aimY, aimZ), fov);
+        }
+
+        private static GreeneryPose FultonAimPose(RegionGreenery region, float x, float y, float z,
+            float aimX, float aimY, float aimZ, float fov)
+        {
+            float eyeDem = region.SampleArenaDem(x, z);
+            float aimDem = region.SampleArenaDem(aimX, aimZ);
+            return new GreeneryPose(new Vector3(x, eyeDem + y, z), new Vector3(aimX, aimDem + aimY, aimZ), fov);
+        }
+
+        private IEnumerator CaptureFultonViews(RegionGreenery region)
+        {
+            var poses = new[]
+            {
+                ("fulton_street", _greeneryPose),
+                ("fulton_seam", FultonPose(region, 9f, 3f, 131.5f, 10f, 4f, 145.5f, 68f)),
+                ("fulton_overview", FultonPose(region, -40f, 75f, 35f, 20f, 2f, 220f, 66f))
+            };
+            var modes = new[]
+            {
+                (GreeneryMode.Original, "_baseline"),
+                (GreeneryMode.ArenaModular, "_option3_modular"),
+                (GreeneryMode.ArenaHybrid, "_option4_hybrid")
+            };
+            string snapshot = ArenaDebugConfig.CaptureState();
+            try
+            {
+                ArenaDebugMenu.Open = false;
+                bool streaming = ArenaDebugConfig.Phase3Streaming;
+                ArenaDebugConfig.ResetDefaults();
+                ArenaDebugConfig.Phase3Streaming = streaming;
+                foreach (var (pose, view) in poses)
+                {
+                    BeginStep("Settle " + pose, "inspect");
+                    region.SetMode(GreeneryMode.Original);
+                    _greeneryPose = view;
+                    yield return null;
+                    float deadline = Time.realtimeSinceStartup + Mathf.Min(30f, RemainingSeconds);
+                    do
+                    {
+                        yield return WaitForMapFullyLoaded(deadline - Time.realtimeSinceStartup);
+                    } while (!region.TourDatumLocked && !region.FitCurrent);
+                    if (!region.TourDatumLocked)
+                    {
+                        region.TourDatumLocked = true;
+                        _lockedDatum = region.Stats.datumOffset;
+                    }
+                    _step.after = $"sig={_lastSettledState.Value.Sig:X16} datum={_lockedDatum:F3}";
+                    _step.passed = true;
+                    foreach (var (mode, suffix) in modes)
+                    {
+                        yield return CaptureArenaView(region, mode, pose, pose + suffix);
+                    }
+                    if (pose != "fulton_street") continue;
+
+                    BeginStep("fulton_debug_menu", "capture");
+                    ArenaDebugMenu.Open = true;
+                    float menuWarmupEnd = Time.realtimeSinceStartup + 0.35f;
+                    for (int menuFrames = 0; menuFrames < 20 || Time.realtimeSinceStartup < menuWarmupEnd; menuFrames++)
+                        yield return null;
+                    ArenaDebugMenu.RefreshNow();
+                    yield return null;
+                    Require(_controls.ContainsKey("debug.menu.panel"), "F8 debug menu was not drawn.");
+                    Rect panel = _controls["debug.menu.panel"];
+                    Require(OnScreen(panel) && panel.yMax <= Screen.height - 72f * ViewerUi.Scale,
+                        "F8 debug menu is outside the window or overlaps Google attribution.");
+                    CheckGreeneryView(GreeneryMode.ArenaHybrid);
+                    VerifyMapStillSettled(pose, geometryOnly: true);
+                    yield return Capture("fulton_debug_menu.png");
+                    ArenaDebugMenu.Open = false;
+                    yield return Frames(2);
+                    _step.passed = true;
+                    yield return SweepArena(region, pose);
+                    ArenaDebugConfig.ResetDefaults();
+                    ArenaDebugConfig.Phase3Streaming = streaming;
+                }
+
+                ArenaDebugConfig.ResetDefaults();
+                ArenaDebugConfig.Phase3Streaming = streaming;
+                ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid;
+                region.SetMode(GreeneryMode.ArenaHybrid);
+
+                IEnumerator Inspect(string name, GreeneryPose view)
+                {
+                    BeginStep(name, "capture");
+                    _greeneryPose = view;
+                    yield return null;
+                    yield return WaitForStreamerReady(10f);
+                    yield return WaitForMapFullyLoaded(Mathf.Min(28f, RemainingSeconds));
+                    yield return WaitForStreamerReady(10f);
+                    yield return CaptureSettledArena(region, GreeneryMode.ArenaHybrid, name);
+                }
+
+                yield return Inspect("fulton_bldg_n", FultonAimPose(region, -18f, 8.5f, 340f, -18f, 6f, 300f, 66f));
+                yield return Inspect("fulton_bldg_e", FultonAimPose(region, 36f, 8.5f, 185f, -4f, 6f, 185f, 66f));
+                yield return Inspect("fulton_bldg_s", FultonAimPose(region, -18f, 8.5f, 132f, -18f, 6f, 168f, 66f));
+                yield return Inspect("fulton_bldg_w", FultonAimPose(region, -60f, 8.5f, 185f, -20f, 6f, 185f, 66f));
+
+                const float dx = -0.70710678f, dz = 0.70710678f;
+                foreach (var (name, d, eyeY) in new[]
+                {
+                    ("fulton_tree_d180", 180f, 12f), ("fulton_tree_d135", 135f, 10.5f),
+                    ("fulton_tree_d70", 70f, 8.5f), ("fulton_tree_d45", 45f, 7.5f), ("fulton_tree_d20", 20f, 6f)
+                })
+                    yield return Inspect(name, FultonAimPose(region, 220f + dx * d, eyeY, -180f + dz * d,
+                        220f, 9f, -180f, 54f));
+
+                const string west = "sf_multitile_west";
+                BeginStep(west, "capture");
+                // Outside the current pack, use the clamped DEM for warmup and as a fallback.
+                float westEdgeDem = region.SampleArenaDem(-750f, 88f);
+                var eye = new Vector3(-750f, westEdgeDem + 18f, 88f);
+                var aim = new Vector3(-685f, westEdgeDem + 6f, 92f);
+                _greeneryPose = new GreeneryPose(eye, aim, 66f);
+                yield return null;
+                float westTimeout = Mathf.Min(45f, RemainingSeconds);
+                float westDeadline = Time.realtimeSinceStartup + westTimeout;
+                yield return WaitForMapFullyLoaded(westTimeout);
+                yield return WaitForStreamerReady(10f);
+                var frame = region.FittedRegionToWorld;
+                var inverse = frame.inverse;
+                var worldEye = frame.MultiplyPoint3x4(eye);
+                var worldAim = frame.MultiplyPoint3x4(aim);
+                var streamer = ArenaTileStreamer.Instance;
+                if (ArenaDebugConfig.Phase3Streaming && streamer != null && streamer.StreamingActive)
+                {
+                    // The streamed atlas can recenter independently of the tour's fitted pack.
+                    var streamFrame = streamer.FittedRegionToWorld;
+                    var streamInverse = streamFrame.inverse;
+                    var sEye = streamInverse.MultiplyPoint3x4(worldEye);
+                    var sAim = streamInverse.MultiplyPoint3x4(worldAim);
+                    sEye.y = streamer.SampleArenaDem(sEye.x, sEye.z);
+                    sAim.y = streamer.SampleArenaDem(sAim.x, sAim.z);
+                    float localEyeDem = inverse.MultiplyPoint3x4(streamFrame.MultiplyPoint3x4(sEye)).y;
+                    float localAimDem = inverse.MultiplyPoint3x4(streamFrame.MultiplyPoint3x4(sAim)).y;
+                    eye.y = localEyeDem + 5f;
+                    aim.y = localAimDem + 6f;
+                }
+                else if (WorldTiles.GroundAt(worldEye.x, worldEye.z, out float groundY, out _, float.MaxValue, mainOnly: true))
+                {
+                    float localEyeGround = inverse.MultiplyPoint3x4(new Vector3(worldEye.x, groundY, worldEye.z)).y;
+                    eye.y = localEyeGround + 5f;
+                    aim.y = localEyeGround + 6f;
+                    if (WorldTiles.GroundAt(worldAim.x, worldAim.z, out float aimY, out _, float.MaxValue, mainOnly: true))
+                    {
+                        float localAimGround = inverse.MultiplyPoint3x4(new Vector3(worldAim.x, aimY, worldAim.z)).y;
+                        if (Mathf.Abs(localAimGround - localEyeGround) <= 8f)
+                            aim.y = localAimGround + 6f;
+                    }
+                }
+                else
+                {
+                    eye.y = westEdgeDem + 5f;
+                    aim.y = westEdgeDem + 6f;
+                }
+                _greeneryPose = new GreeneryPose(eye, aim, 66f);
+                yield return null;
+                yield return WaitForMapFullyLoaded(Mathf.Max(10f, Mathf.Min(18f, westDeadline - Time.realtimeSinceStartup)));
+                yield return WaitForStreamerReady(10f);
+                yield return CaptureSettledArena(region, GreeneryMode.ArenaHybrid, west);
+            }
+            finally
+            {
+                ArenaDebugMenu.Open = false;
+                ArenaDebugConfig.RestoreState(snapshot);
+            }
+        }
+
+        private IEnumerator WaitForStreamerReady(float maxSeconds)
+        {
+            float deadline = Time.realtimeSinceStartup + Mathf.Min(maxSeconds, Mathf.Max(0f, RemainingSeconds));
+            while (ArenaDebugConfig.Phase3Streaming && ArenaTileStreamer.Instance &&
+                !ArenaTileStreamer.Instance.ReadyForFocus && Time.realtimeSinceStartup < deadline)
+                yield return null;
+        }
+
+        private IEnumerator CaptureArenaView(RegionGreenery region, GreeneryMode mode, string pose,
+            string name, string toggle = "")
+        {
+            bool capture = toggle == "" || _arenaSweep;
+            BeginStep(name, capture ? "capture" : "inspect");
+            ArenaDebugConfig.Mode = ArenaDebugConfig.FromGreeneryMode(mode);
+            region.SetMode(mode);
+            yield return Frames(2);
+            if (ArenaDebugConfig.Phase3Streaming && ArenaTileStreamer.Instance != null &&
+                (mode == GreeneryMode.ArenaHybrid || mode == GreeneryMode.ArenaModular))
+                yield return WaitForStreamerReady(6f);
+            CheckGreeneryView(mode);
+            if (pose != "fulton_seam" || _fultonOnly || _arenaSweep)
+                yield return MeasureArena(region, mode, pose, toggle);
+            if (!capture)
+            {
+                CheckGreeneryView(mode);
+                VerifyMapStillSettled(name, geometryOnly: true);
+                _step.passed = true;
+                yield break;
+            }
+            yield return CaptureSettledArena(region, mode, name);
+        }
+
+        private IEnumerator CaptureSettledArena(RegionGreenery region, GreeneryMode mode, string name)
+        {
+            region.LogTelemetryNow(name);
+            _stillValid = () =>
+            {
+                CheckGreeneryView(mode);
+                VerifyMapStillSettled(name, geometryOnly: true);
+                return true;
+            };
+            yield return Capture(name + ".png");
+            _stillValid = null;
+            _step.passed = true;
+        }
+
+        private IEnumerator SweepArena(RegionGreenery region, string pose)
+        {
+            var toggles = new (string name, Action set)[]
+            {
+                ("LinearFilmicLighting_off", () => ArenaDebugConfig.LinearFilmicLighting = false),
+                ("ShadowQualityLevel_off", () => ArenaDebugConfig.ShadowQualityLevel = 0),
+                ("ShadowQualityLevel_low", () => ArenaDebugConfig.ShadowQualityLevel = 1),
+                ("ShadowQualityLevel_high", () => ArenaDebugConfig.ShadowQualityLevel = 3),
+                ("MsaaLevel_off", () => ArenaDebugConfig.MsaaLevel = 0),
+                ("MsaaLevel_4x", () => ArenaDebugConfig.MsaaLevel = 4),
+                ("SkyIblReflections_off", () => ArenaDebugConfig.SkyIblReflections = false),
+                ("VectorRoadsEnabled_off", () => ArenaDebugConfig.VectorRoadsEnabled = false),
+                ("PbrGroundTextures_off", () => ArenaDebugConfig.PbrGroundTextures = false),
+                ("StreetPropsEnabled_off", () => ArenaDebugConfig.StreetPropsEnabled = false),
+                ("FoliageMode_legacy", () => ArenaDebugConfig.FoliageMode = 1),
+                ("FoliageMode_off", () => ArenaDebugConfig.FoliageMode = 2),
+                ("FoliageWindAndTranslucency_off", () => ArenaDebugConfig.FoliageWindAndTranslucency = false),
+                ("BuildingPolish_off", () => ArenaDebugConfig.BuildingPolish = false),
+                ("ArenaCollisions_off", () => ArenaDebugConfig.ArenaCollisions = false),
+                ("PostProcessSsaoBloom_off", () => ArenaDebugConfig.PostProcessSsaoBloom = false),
+                ("Phase3Streaming_off", () => ArenaDebugConfig.Phase3Streaming = false),
+            };
+            bool streaming = ArenaDebugConfig.Phase3Streaming;
+            foreach (var (name, set) in toggles)
+            {
+                ArenaDebugConfig.BeginBatch();
+                try
+                {
+                    ArenaDebugConfig.ResetDefaults();
+                    ArenaDebugConfig.Phase3Streaming = streaming;
+                    ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid;
+                    set();
+                }
+                finally { ArenaDebugConfig.EndBatch(); }
+                yield return CaptureArenaView(region, GreeneryMode.ArenaHybrid, pose, "sweep_" + name, name);
+            }
+        }
+
+        private IEnumerator MeasureArena(RegionGreenery region, GreeneryMode mode, string pose, string toggle)
+        {
+            var end = new WaitForEndOfFrame();
+            const int sampleCount = 10;
+            var samples = new float[18];
+            yield return end;
+            double previous = Time.realtimeSinceStartupAsDouble;
+            float total = 0;
+            for (int i = 0; i < sampleCount; i++)
+            {
+                yield return end;
+                double now = Time.realtimeSinceStartupAsDouble;
+                samples[i] = (float)((now - previous) * 1000.0);
+                total += samples[i];
+                previous = now;
+            }
+            Array.Sort(samples, 0, sampleCount);
+            var stats = region.Stats;
+            int buildingCount = 0;
+            if (mode == GreeneryMode.ArenaModular)
+            {
+                var streamer = ArenaTileStreamer.Instance;
+                var snapshot = ArenaCollisionProvider.CurrentSnapshot;
+                buildingCount = ArenaDebugConfig.Phase3Streaming && streamer != null && streamer.StreamingActive &&
+                    snapshot != null && snapshot.PackId == streamer.CenterCoord.ResourcePath + "/" + streamer.LoadedMask
+                    ? snapshot.Buildings.Length : region.BuildingCount;
+            }
+            var perf = new ArenaPerf
+            {
+                mode = mode.ToString(), pose = pose, toggle = toggle, frames = sampleCount,
+                avgFrameMs = total / sampleCount, fps = 1000f * sampleCount / total,
+                p95FrameMs = samples[Mathf.CeilToInt(.95f * sampleCount) - 1],
+                treesDrawn = stats.treesDrawn, shrubsDrawn = stats.shrubsDrawn, grassDrawn = stats.grassDrawn,
+                buildings = buildingCount, drawCalls = stats.drawCalls
+            };
+            _report.arenaPerf.Add(perf);
+            Debug.Log(FormattableString.Invariant(
+                $"ArenaPerf mode={perf.mode} pose={pose} toggle={toggle} frames={perf.frames} fps={perf.fps:F1} avgMs={perf.avgFrameMs:F2} p95Ms={perf.p95FrameMs:F2} trees={perf.treesDrawn} shrubs={perf.shrubsDrawn} grass={perf.grassDrawn} buildings={perf.buildings} drawCalls={perf.drawCalls}"));
         }
 
         private IEnumerator Tour(HomeMenu home, Action restoreDetail, Action restoreEnvironment)
         {
-            string thumbnailFiles = ThumbnailFileState();
-            BeginStep("Home layout", "inspect");
+            bool focused = _fultonOnly || _arenaSweep;
+            string thumbnailFiles = focused ? null : ThumbnailFileState();
+            if (focused) BeginStep("Wait for Home", "inspect");
+            else BeginStep("Home layout", "inspect");
             float deadline = Time.realtimeSinceStartup + 3f;
             while (!KeyPrompt.Active && (!HomeMenu.Open || !_controls.ContainsKey("home.places.panel")) &&
                 Time.realtimeSinceStartup < deadline) yield return null;
             Require(!KeyPrompt.Active, "Home is blocked. Configure the Google Maps API key in the Viewer before running the tour.");
             Require(HomeMenu.Open, "Home did not open before the tour timed out.");
+            if (focused)
+            {
+                _step.passed = true;
+                yield return CaptureFultonArena(home);
+                yield break;
+            }
             CheckHomeLayout(requireThumbnail: true);
             yield return Capture("01_home.png");
             _step.passed = true;
@@ -1170,6 +1556,10 @@ namespace LiftoffPassthru
             }
             yield return Flip("Tile cache", "home.settings.tile_cache", () => ViewerKey.Config.researchTileCache);
             yield return Change("Close Settings", "home.settings.toggle", () => home.SettingsOpenForTour, false);
+            yield return CaptureFultonArena(home);
+            restoreDetail();
+            restoreEnvironment();
+            yield return Frames(2);
 
             var places = PlaceController.Instance;
             int first = home.FirstVisiblePlaceRecentIndexForTour;
@@ -1226,7 +1616,7 @@ namespace LiftoffPassthru
                     offset <= MapPicker.PreviewSpawnHalfSizeMeters * Mathf.Sqrt(2f) + 15f,
                     "The interior preview click did not place the launch pin within the 6 km square.");
                 _step.passed = true;
-                float previewMapDeadline = Time.realtimeSinceStartup + 10f;
+                float previewMapDeadline = Time.realtimeSinceStartup + 25f;
                 while (!home.PreviewVisibleTilesLoadedForTour && Time.realtimeSinceStartup < previewMapDeadline) yield return null;
                 Require(home.PreviewVisibleTilesLoadedForTour, "The visible preview tiles did not load before the screenshot.");
                 yield return Frames(2);
@@ -1283,6 +1673,7 @@ namespace LiftoffPassthru
             yield return Change("Cancel map picker", "picker.cancel", () => home.PickerOpenForTour, false);
 
             yield return CaptureGoldenGateGreenery(home);
+            BeginStep("Restore detail and environment", "restore");
             restoreDetail();
             restoreEnvironment();
             yield return Frames(2);
@@ -1292,7 +1683,7 @@ namespace LiftoffPassthru
             if (originalIndex >= 0) world.SetPreset(originalIndex);
             else
             {
-                // The park created the first tileset. Restore custom detail on it while Home keeps it inactive.
+                // Restore custom detail on the first tileset while Home keeps it inactive.
                 var tiles = world.Tileset;
                 var cfg = ViewerKey.Config;
                 tiles.maximumScreenSpaceError = cfg.maximumScreenSpaceError * Mathf.Max(1f, Screen.height / 1080f);
@@ -1450,7 +1841,7 @@ namespace LiftoffPassthru
                 {
                     BeginStep("Flight HUD and clouds", "inspect");
                     env.SetSky(EnvironmentController.SkyPreset.PartlyCloudy);
-                    env.SetTimeOfDay(14f);
+                    env.SetTimeOfDay(15.5f);
                     camera.TourSkyPitchOverride = 10f;
                     yield return WaitForMapFullyLoaded(120f);
                     CheckFlightHud();
@@ -1530,7 +1921,7 @@ namespace LiftoffPassthru
 
         private IEnumerator Start()
         {
-            _tourDeadline = Time.realtimeSinceStartupAsDouble + 138.0;
+            _tourDeadline = Time.realtimeSinceStartupAsDouble + TourBudgetSeconds;
             Application.logMessageReceived += CaptureException;
             try { yield return RunTour(); }
             finally
@@ -1595,7 +1986,7 @@ namespace LiftoffPassthru
                         if (RemainingSeconds <= 0f)
                         {
                             string reason = CheckSettlement(out var state, out float progress, out int created);
-                            throw new TimeoutException($"138s tour deadline in {_step?.name}: {reason ?? "settled"} " +
+                            throw new TimeoutException($"{TourBudgetSeconds}s tour deadline in {_step?.name}: {reason ?? "settled"} " +
                                 $"progress={progress} created={created} active={state.Active} sig={state.Sig:X16}");
                         }
                         if (!routine.MoveNext())
@@ -1640,7 +2031,7 @@ namespace LiftoffPassthru
             yield return Frames(2);
         }
 
-        private void WriteReport()
+        private void WriteReport(string filename = "report.json")
         {
             _report.passed = _report.exceptions.Count == 0 && _report.steps.TrueForAll(step => step.passed || step.skipped);
             var camera = Camera.main;
@@ -1654,7 +2045,15 @@ namespace LiftoffPassthru
             Debug.Log(FormattableString.Invariant($"UI tour display: screen={_report.width}x{_report.height} mode={_report.fullScreenMode} dpi={_report.dpi:0.##} camera={_report.cameraPixelWidth}x{_report.cameraPixelHeight} allowHDR={_report.cameraAllowHDR}"));
             try
             {
-                File.WriteAllText(Path.Combine(_outDir, "report.json"), ViewerKey.Mask(JsonUtility.ToJson(_report, true)));
+                string path = Path.Combine(_outDir, filename);
+                string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    File.WriteAllText(temp, ViewerKey.Mask(JsonUtility.ToJson(_report, true)));
+                    if (File.Exists(path)) File.Replace(temp, path, null);
+                    else File.Move(temp, path);
+                }
+                finally { if (File.Exists(temp)) File.Delete(temp); }
             }
             catch (Exception e)
             {

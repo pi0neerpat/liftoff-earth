@@ -100,6 +100,9 @@ namespace LiftoffPassthru
         private List<int> _sortedPlaces = new List<int>();
         private static readonly string[] SortLabels = { "Favorites", "Recent", "A-Z" };
         private static readonly string[] GreeneryLabels = { "Original", "Overlay", "Clip", "Clip+ExG" };
+        private static readonly string[] ArenaLabels = { "Off", "Trees", "Modular", "Hybrid" };
+        private static readonly GreeneryMode[] ArenaModes =
+            { GreeneryMode.Original, GreeneryMode.ClipExG, GreeneryMode.ArenaModular, GreeneryMode.ArenaHybrid };
         private static readonly string[] PauseTabs = { "Flight", "Environment" };
         private static readonly string[] PauseTabIds = { "pause.tab.flight", "pause.tab.environment" };
         private static readonly string[] DetailLabels = { "Slow", "Balanced", "High detail" };
@@ -114,6 +117,7 @@ namespace LiftoffPassthru
             ("G", "Toggle goggles"),
             ("L / U", "Link / Unlink Liftoff"),
             ("F5", "Reload tileset"),
+            ("F8", "Debug / Perf menu"),
         };
         private static readonly string[] SkyLabels = { "Clear", "Partly Cloudy", "Overcast", "Hazy" };
         private static readonly string[] TimeLabels = { "Dawn", "Day", "Golden", "Dusk", "Night" };
@@ -1060,7 +1064,7 @@ namespace LiftoffPassthru
                 Measure, false, false, false, false);
         }
 
-        internal const float HotkeysHeight = 180f, HotkeysCompactHeight = 104f;
+        internal const float HotkeysHeight = 199f, HotkeysCompactHeight = 110f;
         internal struct PauseLayout { public Rect Drawer, Hotkeys; }
 
         internal static PauseLayout ArrangePause(float w, float h)
@@ -1126,7 +1130,7 @@ namespace LiftoffPassthru
             if (tab != _pauseTab) { _pauseTab = tab; _pauseScroll = Vector2.zero; }
             y += 42f;
             var view = new Rect(x, y, width, card.yMax - 12f - y);
-            float contentHeight = _pauseTab == 0 ? (RaceController.Instance ? 340f : 220f)
+            float contentHeight = _pauseTab == 0 ? (RaceController.Instance ? 376f : 256f)
                 : WorldTiles.Instance && WorldTiles.Instance.IsMoon ? 54f : 378f;
             bool scroll = contentHeight > view.height;
             float contentWidth = width - (scroll ? 12f : 0f);
@@ -1150,7 +1154,7 @@ namespace LiftoffPassthru
 
         private static void DrawPauseFlight(float x, float y, float width)
         {
-            UiControls.InsetCard(new Rect(x, y, width, 211f));
+            UiControls.InsetCard(new Rect(x, y, width, 247f));
             x += 10f;
             y += 8f;
             width -= 20f;
@@ -1163,6 +1167,9 @@ namespace LiftoffPassthru
             bool stats = StatsOverlay.Visible;
             if (UiControls.ToggleRow(new Rect(x, y, width, 33f), "Perf Overlay", null, stats, "pause.toggle.perf") != stats)
                 StatsOverlay.Visible = !stats;
+            y += 36f;
+            ArenaDebugMenu.Open = UiControls.ToggleRow(new Rect(x, y, width, 33f), "Debug / Perf (F8)", null,
+                ArenaDebugMenu.Open, "pause.toggle.debug");
             y += 36f;
             bool hideProps = DroneProxy.HidePropellers;
             if (UiControls.ToggleRow(new Rect(x, y, width, 33f), "Hide Propellers", null, hideProps, "pause.toggle.props") != hideProps)
@@ -1249,16 +1256,19 @@ namespace LiftoffPassthru
                 env.ToggleHeadlight();
 
             var greenery = RegionGreenery.Instance;
+            bool arena = greenery && greenery.IsArenaPack;
+            var labels = arena ? ArenaLabels : GreeneryLabels;
             UiControls.InsetCard(new Rect(x - 10f, greeneryY, width + 20f, 65f));
-            GUI.Label(new Rect(x, greeneryY + 4f, 90f, 19f), "Greenery", HomeSkin.Heading);
+            GUI.Label(new Rect(x, greeneryY + 4f, 90f, 19f), arena ? "Arena" : "Greenery", HomeSkin.Heading);
             GUI.Label(new Rect(x + 90f, greeneryY + 4f, width - 90f, 19f),
                 greenery ? greenery.Status : "Greenery unavailable", HomeSkin.Count);
             var current = greenery ? greenery.Mode : GreeneryMode.Original;
             var segments = new Rect(x, greeneryY + 25f, width, 32f);
             UiTourRunner.RecordControl("pause.env.greenery", segments);
-            int mode = UiControls.Segmented(segments, GreeneryLabels, (int)current, "pause.env.greenery",
-                null, out _, greenery && greenery.Ready ? GreeneryLabels.Length : 1);
-            if (greenery && mode != (int)current) greenery.SetMode((GreeneryMode)mode);
+            int index = arena ? Array.IndexOf(ArenaModes, current) : (int)current;
+            int mode = UiControls.Segmented(segments, labels, index, "pause.env.greenery",
+                null, out _, greenery && greenery.Ready ? labels.Length : 1);
+            if (greenery && mode != index) greenery.SetMode(arena ? ArenaModes[mode] : (GreeneryMode)mode);
         }
 
         private static void DrawHotkeys(Rect hud)

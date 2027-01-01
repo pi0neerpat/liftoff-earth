@@ -270,13 +270,14 @@ class SourceContracts(unittest.TestCase):
             self.assertIn(field + "=", self.runtime.split("void LogTelemetryNow", 1)[1].split("\n        }", 1)[0])
 
     def test_mesh_scale_and_lods(self):
-        self.contains(self.runtime, "IndexFormat.UInt32", "_pack.Dem[i] - .45f",
-                      "vertices[a] + Vector3.down * 1.2f", "vertices[b] + Vector3.down * 1.2f",
+        self.contains(self.runtime, "IndexFormat.UInt32", "_pack.Dem[i] - (arena ? 0f : .45f)",
+                      "vertices[a] + Vector3.down * (arena ? 3f : 1.2f)", "vertices[b] + Vector3.down * (arena ? 3f : 1.2f)",
                       "Mathf.Sqrt(p.x * p.x + p.z * p.z)", "radius / Radius, h / Height, radius / Radius",
                       "Mathf.Max(1.35f * r, 0.26f * h)", "near.Local(p, yaw, h, effectiveRadius)",
                       "far.Local(p, yaw, h, effectiveRadius)", "new Vector3(-effectiveRadius, root, -effectiveRadius)",
                       "new Vector3(effectiveRadius, h, effectiveRadius)", "260f * 260f", "130f * 130f",
-                      "550f : 320f", "450f : 275f", "GrassRange = 75f", "d2, 65f, GrassRange",
+                      "treeRange = arena ? 650f : 550f", "tree ? treeRange : 320f",
+                      "tree ? (arena ? 520f : 450f) : 275f", "GrassRange = 75f", "d2, 65f, GrassRange",
                       "_pack.Mask[4 * (j * MaskRes + i)] != 0")
         self.assertNotIn("hasFloor", self.runtime)
         self.contains(self.meshes, "BuildTreeLod(int seed)", "BuildShrubLod(int seed)", "height / peak",
@@ -308,7 +309,24 @@ class SourceContracts(unittest.TestCase):
         self.contains(self.runtime, "Original = 0, Overlay = 1, Clip = 2, ClipExG = 3",
                       "Mode == GreeneryMode.Clip || Mode == GreeneryMode.ClipExG", "Graphics.DrawMesh(_floor")
         terrain = (ASSETS / "Shaders/CesiumMatteTerrain.shader").read_text()
-        self.assertLess(terrain.index("GreeneryClip(i.worldPos, albedo.rgb)"), terrain.index("half3 lighting"))
+        clip = terrain.index("GreeneryClip(i.worldPos, albedo.rgb, worldN)")
+        for derivative in ("ddx(i.worldPos)", "ddy(i.worldPos)"):
+            self.assertEqual(terrain.count(derivative), 1)
+            self.assertLess(terrain.index(derivative), clip)
+        self.assertLess(clip, terrain.index("half3 lighting"))
+        shadow = terrain.split('Tags { "LightMode"="ShadowCaster" }', 1)[1]
+        self.contains(shadow, "#pragma multi_compile_shadowcaster", "TRANSFER_SHADOW_CASTER_NORMALOFFSET(o)",
+                      "cross(ddx(wp), ddy(wp))", "distance(wp, _WorldSpaceCameraPos) < 550.0",
+                      "tex2Dlod(_baseColorTexture, float4(i.uv, 0, 0))", "GreeneryClip(wp, albedo.rgb, worldN)",
+                      "SHADOW_CASTER_FRAGMENT(i)")
+        self.contains(terrain, "float3 N = worldN", "UNITY_SHADOW_ATTENUATION(i, i.worldPos)",
+                      "half weight = ArenaFade(q.xz)", "dh >= -0.5 && dh <= 1.2",
+                      "lerp(0.64h, 1.0h, smoothstep(0.0, 1.2, dh))")
+        for shader in (terrain, (ASSETS / "Shaders/ArenaBuilding.shader").read_text()):
+            self.assertRegex(shader, r'#include "ArenaLighting.cginc"\s+#ifndef ARENA_POST_PROCESS_ACTIVE_DECLARED'
+                                     r'\s+#define ARENA_POST_PROCESS_ACTIVE_DECLARED\s+float _ArenaPostProcessActive;\s+#endif')
+            self.assertEqual(shader.count("ArenaTonemap("), 1)
+            self.assertRegex(shader, r"if \(_ArenaPostProcessActive < 0\.5\)\s+color(?:\.rgb)? = ArenaTonemap\(")
         self.contains(self.common, "any(uv < 0.0)", "any(uv > 1.0)", "mask.r <= 0.5", "maskPoint.r <= 0.5",
                       "floor(saturate(uv) * (maskRes - 1.0) + 0.5) + 0.5", "/ maskRes",
                       "abs(gByte - 128.0 / 255.0) < 0.002", "GreeneryIsExcluded(maskPoint.g) ? 1.6 : 1.1",
@@ -327,6 +345,57 @@ class SourceContracts(unittest.TestCase):
         self.assertNotIn("GreeneryExG(", patch)
         self.assertNotIn("GreeneryMaskPoint(uv).r", patch)
 
+    def test_arena_render_contract(self):
+        self.contains(self.runtime, "ArenaModular = 4, ArenaHybrid = 5", "0x324E5241",
+                      "stream.ReadByte() == -1", "reader.BaseStream.Position == raw.Length",
+                      "Shader.SetGlobalTexture(ArenaMaskTex, null)", "Graphics.DrawMesh(_arenaFloor",
+                      "_pack.ArenaMask[pixel] >= 128", "_pack.ArenaMask[pixel + 1] < 141")
+        terrain = (ASSETS / "Shaders/ArenaTerrain.shader").read_text()
+        self.contains(terrain, "ArenaMaskPoint(uv).rb", "tex2D(_ArenaMaskTex", "GreeneryDither(p) >= ArenaFade(p)")
+        self.contains(self.common, "_GreeneryMode < 3.5 && d >= 550.0", "smoothstep(0.0, 25.0, edgeDist)",
+                      "void GreeneryClip(float3 worldPos, float3 albedo, float3 worldN)",
+                      "void GreeneryClip(float3 worldPos, float3 albedo)",
+                      "GreeneryClip(worldPos, albedo, float3(0.0, 1.0, 0.0))",
+                      "if (shouldClip && GreeneryDither(q.xz) < arenaFade) clip(-1)")
+        tour = (ASSETS / "Scripts/UiTourRunner.cs").read_text()
+        self.contains(tour, "yield return CaptureFultonArena(home)", "fulton_street", "fulton_seam",
+                      "fulton_overview", "_option3_modular", "_option4_hybrid", "new float[18]", "_report.arenaPerf.Add",
+                      "ArenaPerf mode=", "fps={perf.fps")
+        self.assertRegex(tour, r'yield return CaptureFultonViews\(region\);\s*if \(!_fultonOnly && !_arenaSweep\)\s*WriteReport\("report_fulton.json"\);')
+        self.assertEqual(tour.count("WriteReport();"), 1)
+        self.contains(tour, 'WriteReport(string filename = "report.json")', "Path.Combine(_outDir, filename)")
+
+    def test_fulton_inspection_views(self):
+        tour = (ASSETS / "Scripts/UiTourRunner.cs").read_text()
+        self.contains(tour, "TourBudgetSeconds = 240.0", "env.TimeOfDayHours == 15.5f",
+                      "env.Sky == EnvironmentController.SkyPreset.PartlyCloudy",
+                      "eyeDem = region.SampleArenaDem(x, z)", "aimDem = region.SampleArenaDem(aimX, aimZ)")
+        setup = tour.split("private IEnumerator CaptureRegion(", 1)[1].split("yield return CaptureFultonViews", 1)[0]
+        self.contains(setup, "env.SetTimeOfDay(15.5f)", "env.SetSky(EnvironmentController.SkyPreset.PartlyCloudy)")
+        self.assertLess(tour.index("yield return CaptureFultonArena(home)"), tour.index("yield return CaptureGoldenGateGreenery(home)"))
+        views = tour.split("yield return SweepArena(region, pose);", 1)[1].split("private IEnumerator Tour(", 1)[0]
+        self.contains(views, "ArenaDebugConfig.ResetDefaults()", "region.SetMode(GreeneryMode.ArenaHybrid)",
+                      "WaitForMapFullyLoaded(Mathf.Min(28f, RemainingSeconds))", '"sf_multitile_west"',
+                      "westTimeout = Mathf.Min(45f, RemainingSeconds)", "westDeadline = Time.realtimeSinceStartup + westTimeout",
+                      "WaitForMapFullyLoaded(westTimeout)",
+                      "if (WorldTiles.GroundAt(worldEye.x, worldEye.z", "mainOnly: true", "frame.inverse",
+                      "region.SampleArenaDem(-750f, 88f)", "new Vector3(-750f, westEdgeDem + 18f, 88f)",
+                      "new Vector3(-685f, westEdgeDem + 6f, 92f)", "!ArenaTileStreamer.Instance.ReadyForFocus",
+                      "streamer.StreamingActive", "streamer.SampleArenaDem(sEye.x, sEye.z)",
+                      "streamer.SampleArenaDem(sAim.x, sAim.z)", "eye.y = localEyeDem + 5f", "aim.y = localAimDem + 6f",
+                      "dx = -0.70710678f", "dz = 0.70710678f",
+                      "220f + dx * d, eyeY, -180f + dz * d", "220f, 9f, -180f, 54f",
+                      "eye.y = localEyeGround + 5f", "aim.y = localEyeGround + 6f",
+                      "if (WorldTiles.GroundAt(worldAim.x, worldAim.z", "Mathf.Abs(localAimGround - localEyeGround) <= 8f",
+                      "aim.y = localAimGround + 6f", "eye.y = westEdgeDem + 5f", "aim.y = westEdgeDem + 6f",
+                      "Mathf.Max(10f, Mathf.Min(18f, westDeadline - Time.realtimeSinceStartup))")
+        for direction, x, z, aim_x, aim_z in (("n", -18, 340, -18, 300), ("e", 36, 185, -4, 185),
+                                               ("s", -18, 132, -18, 168), ("w", -60, 185, -20, 185)):
+            self.assertIn(f'"fulton_bldg_{direction}", FultonAimPose(region, {x}f, 8.5f, {z}f, '
+                          f'{aim_x}f, 6f, {aim_z}f, 66f)', views)
+        for distance, height in ((180, 12), (135, 10.5), (70, 8.5), (45, 7.5), (20, 6)):
+            self.assertIn(f'("fulton_tree_d{distance}", {distance}f, {height}f)', views)
+
     def test_pause_layout(self):
         home = (ASSETS / "Scripts/HomeMenu.cs").read_text()
         self.contains(home, 'PauseTabs = { "Flight", "Environment" }', '? 54f : 378f',
@@ -344,7 +413,7 @@ class SourceContracts(unittest.TestCase):
             self.assertIn('"ggp_' + name + '.png"', tour)
         self.contains(tour, "yield return CaptureGoldenGateGreenery(home)", "world.SetPreset(1)",
                       "frame < 90", "frame_{frame:0000}.jpg", "rgb.EncodeToJPG(92)", "rgb.ReadPixels",
-                      "_tourDeadline = Time.realtimeSinceStartupAsDouble + 138.0", "region.TourDatumLocked = true",
+                      "_tourDeadline = Time.realtimeSinceStartupAsDouble + TourBudgetSeconds", "region.TourDatumLocked = true",
                       "WaitForMapFullyLoaded", "VerifyMapStillSettled", "baseline.Matches(current)", "SameGeometry(other)",
                       "region.LogTelemetryNow(Path.GetFileNameWithoutExtension(filename))", 'region.LogTelemetryNow("orbit")',
                       "ScrollPauseEnvironmentToBottomForTour", "10b_overcast_clouds.png")
@@ -374,7 +443,7 @@ class SourceContracts(unittest.TestCase):
         orbit = greenery.split("private IEnumerator CaptureGreeneryOrbit()", 1)[1].split("private IEnumerator CaptureGoldenGateGreenery(", 1)[0]
         self.assertRegex(orbit, r"for \(int i = 0; i < 4; i\+\+\)\s*\{\s*"
                                 r"_greeneryPose = OrbitPose\(i \* Mathf.PI \* 0.5f\);\s*yield return WarmOrbitHeading\(\);")
-        self.contains(orbit, "CheckSettlement(", "Mathf.Min(8f, Mathf.Max(1f, RemainingSeconds * 0.12f))",
+        self.contains(orbit, "CheckSettlement(", "Mathf.Min(1.5f, Mathf.Max(1f, RemainingSeconds * 0.08f))",
                       "i < 90", "WorldTiles.GroundAt", "_orbitElevation += lift;", "_orbitAimElevation += lift;",
                       "GeometrySignature(",
                       "orbitSigChanges++", "orbit_sig_changes={orbitSigChanges}")

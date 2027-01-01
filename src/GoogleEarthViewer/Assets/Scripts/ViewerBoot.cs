@@ -31,7 +31,6 @@ namespace LiftoffPassthru
             QualitySettings.shadows = ShadowQuality.Disable;
             QualitySettings.pixelLightCount = 1;
             QualitySettings.realtimeReflectionProbes = false;
-            RenderSettings.reflectionIntensity = 0f;
             var host = new GameObject("LiftoffViewer");
             Object.DontDestroyOnLoad(host);
             host.AddComponent<ViewerShutdown>();
@@ -41,6 +40,8 @@ namespace LiftoffPassthru
             host.AddComponent<FpsCounter>();
             host.AddComponent<VersionOverlay>();
             host.AddComponent<StatsOverlay>();
+            host.AddComponent<ArenaDebugMenu>();
+            ArenaDebugConfig.EnsureLoaded();
             if (FlightCamera.ViewerDiagnostics) host.AddComponent<ViewerRuntimeDiagnostics>();
             if (!Object.FindObjectOfType<EnvironmentController>()) host.AddComponent<EnvironmentController>();
             host.AddComponent<WorldTiles>();
@@ -57,13 +58,18 @@ namespace LiftoffPassthru
             UiTourRunner.TryAttach(host);
             Debug.Log($"Liftoff viewer version: {ViewerVersion.Current}");
             Debug.Log(haveKey ? "Google Maps key found (value never logged)" : "No Google Maps key found");
-            if (!Object.FindObjectOfType<Light>())
+            var sun = EnvironmentController.FindSun();
+            if (!sun)
             {
-                var sun = new GameObject("Sun").AddComponent<Light>();
+                sun = new GameObject("Sun").AddComponent<Light>();
                 sun.type = LightType.Directional;
                 sun.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
                 sun.shadows = LightShadows.None;
             }
+            if (!RenderSettings.sun || RenderSettings.sun.name == "HomeSun" || RenderSettings.sun.type != LightType.Directional)
+                RenderSettings.sun = sun;
+            if (!EnvironmentController.Instance) RenderSettings.reflectionIntensity = 0f;
+            EnvironmentController.Instance?.ApplyAll();
             Debug.Log($"Liftoff viewer: {ViewerSettings.Label(ViewerSettings.LinkKeys)} link, {ViewerSettings.Label(ViewerSettings.GogglesKeys)} goggles, {ViewerSettings.Label(ViewerSettings.ResetKeys)} reset, {ViewerSettings.Label(ViewerSettings.UnlinkKeys)} unlink");
         }
 

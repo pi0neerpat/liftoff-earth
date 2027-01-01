@@ -10,6 +10,10 @@ float4 _EnvFogParams, _DroneLightPos, _DroneLightDir, _DroneLightParams;
 float4 _SunDir;
 sampler2D _GreeneryMaskTex;
 sampler2D _GreeneryHeightTex;
+sampler2D _ArenaMaskTex;
+sampler2D _ArenaExtraTex;
+float4 _ArenaExtraParams;
+float _ArenaSdfRange;
 
 float4x4 _GreeneryWorldToRegion;
 float4x4 _GreeneryRegionToWorld;
@@ -60,6 +64,47 @@ float4 GreeneryMaskPoint(float2 uv)
     return tex2D(_GreeneryMaskTex, center / maskRes);
 }
 
+float4 ArenaMaskPoint(float2 uv)
+{
+    float maskRes = _GreeneryGrid.y;
+    float2 center = floor(saturate(uv) * (maskRes - 1.0) + 0.5) + 0.5;
+    return tex2D(_ArenaMaskTex, center / maskRes);
+}
+
+float4 _ArenaLoadedMask[3];
+bool ArenaLoaded(int2 cell)
+{
+    float4 row = cell.y == 0 ? _ArenaLoadedMask[0] : cell.y == 1 ? _ArenaLoadedMask[1] : _ArenaLoadedMask[2];
+    float loaded = cell.x == 0 ? row.x : cell.x == 1 ? row.y : row.z;
+    return all(cell >= 0) && all(cell < 3) && loaded > 0.5;
+}
+float ArenaFade(float2 region)
+{
+    if (_ArenaLoadedMask[2].w < 0.5)
+    {
+        float halfSize = 0.5 / _GreeneryGrid.x;
+        float edgeDist = min(halfSize - abs(region.x), halfSize - abs(region.y));
+        return smoothstep(0.0, 25.0, edgeDist);
+    }
+    float side = _ArenaLoadedMask[1].w;
+    float2 grid = region / side + 1.5;
+    int2 cell = (int2)floor(grid);
+    if (!ArenaLoaded(cell)) return 0;
+    float2 local = frac(grid) - 0.5;
+    int2 toward = int2(local.x < 0 ? -1 : 1, local.y < 0 ? -1 : 1);
+    float2 d = (0.5 - abs(local)) * side;
+    float gap = 25;
+    if (!ArenaLoaded(cell + int2(toward.x,0))) gap = min(gap,d.x);
+    if (!ArenaLoaded(cell + int2(0,toward.y))) gap = min(gap,d.y);
+    if (!ArenaLoaded(cell + toward)) gap = min(gap,length(d));
+    return smoothstep(0,25,gap);
+}
+
+float ArenaDistance(float g)
+{
+    return (g * 2.0 - 1.0) * (_ArenaSdfRange > 0.1 ? _ArenaSdfRange : 8.0);
+}
+
 bool GreeneryIsExcluded(float gByte)
 {
     return abs(gByte - 128.0 / 255.0) < 0.002;
@@ -90,13 +135,13 @@ bool GreeneryExG(float3 c, float heightAboveGround)
     return green || shadow || fadedCanopy;
 }
 
-void GreeneryClip(float3 worldPos, float3 albedo)
+void GreeneryClip(float3 worldPos, float3 albedo, float3 worldN)
 {
     if (_GreeneryHeightScale.w < 0.5 || _GreeneryMode < 1.5)
         return;
 
     float d = distance(worldPos, _WorldSpaceCameraPos);
-    if (d >= 550.0)
+    if (_GreeneryMode < 3.5 && d >= 550.0)
         return;
 
     float3 q = mul(_GreeneryWorldToRegion,
@@ -105,6 +150,30 @@ void GreeneryClip(float3 worldPos, float3 albedo)
     float2 uv = q.xz * _GreeneryGrid.x + 0.5;
     if (any(uv < 0.0) || any(uv > 1.0))
         return;
+
+    if (_GreeneryMode >= 3.5)
+    {
+        float arenaFade = ArenaFade(q.xz);
+        if (_GreeneryMode < 4.5)
+        {
+            if (GreeneryDither(q.xz) < arenaFade) clip(-1);
+            return;
+        }
+        if (arenaFade <= 0.0) return;
+
+        float surface = ArenaMaskPoint(uv).r * 255.0;
+        float d_bldg = ArenaDistance(tex2D(_ArenaMaskTex, GridUV(uv, _GreeneryGrid.y)).g);
+        float4 arenaExtra = tex2D(_ArenaExtraTex, GridUV(uv, _GreeneryGrid.y));
+        float maskB = tex2D(_GreeneryMaskTex, GridUV(uv, _GreeneryGrid.y)).b;
+        bool hasExtra = _ArenaExtraParams.x > 0.5;
+        bool isPark = hasExtra ? (arenaExtra.a > 0.5) : (maskB > 0.5);
+        bool isWater = (surface >= 236.0);
+        bool isPath = (surface >= 112.0 && surface < 152.0) && (!hasExtra || isPark);
+        bool isRoad = (surface >= 196.0 && surface < 236.0) && (d_bldg > 2.5);
+        bool shouldClip = (d_bldg > 2.5) && (isPark || isWater || isPath || isRoad);
+        if (shouldClip && GreeneryDither(q.xz) < arenaFade) clip(-1);
+        return;
+    }
 
     float4 mask = tex2D(_GreeneryMaskTex,
                         GridUV(uv, _GreeneryGrid.y));
@@ -135,6 +204,11 @@ void GreeneryClip(float3 worldPos, float3 albedo)
 
     if (GreeneryDither(q.xz) < coverage)
         clip(-1);
+}
+
+void GreeneryClip(float3 worldPos, float3 albedo)
+{
+    GreeneryClip(worldPos, albedo, float3(0.0, 1.0, 0.0));
 }
 
 half3 GreeneryLighting(float3 worldPos)

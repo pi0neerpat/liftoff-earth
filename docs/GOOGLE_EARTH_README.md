@@ -89,7 +89,11 @@ If Liftoff closes or restarts while you are linked, the viewer drops the link an
 
 ## Try greenery in Golden Gate Park
 
-With **Tile cache** off in Home, load **37.7693, -122.4750** in San Francisco. Open **Pause → Environment** and scroll to **Greenery**. While **Preparing ground...** appears, the Viewer is matching terrain heights to the loaded map. When **4,201 trees** appears, choose a mode.
+With **Tile cache** off in Home, load **37.7718, -122.4750** in San Francisco and open **Pause → Environment → Arena**. **Off** shows the original map. **Trees** uses Clip+ExG. **Modular** replaces the ground and buildings with a terrain model and OpenStreetMap buildings. **Hybrid** keeps Google city blocks intact and adds trees and shrubs only in parks, more than 2.5 m from building footprints. Both arena modes add grass only on park ground. They also add double-yellow markings on major roads and concrete aprons beside buildings. They blend back into the map over the outer 25 m.
+
+Press **F8** to open **Debug / Perf**. The menu shows arena draw calls, active tiles and the counts of trees, shrubs and grass tufts drawn. **Phase 3 Tile Streaming** follows the camera with a 3×3 grid in Modular and Hybrid. The ground blends into Google terrain along unloaded edges. Turn streaming off to use only the original pack. Streetlights and parked cars cast real-time shadows within 65 m when shadows are enabled. Benches and hydrants keep their contact shadows. Use **Foliage** to switch between scanned plants, legacy plants and no plants. Modular and Hybrid use **Clean Arena Collisions** by default. Hiding plants leaves tree trunks collidable. Turn off **Clean Arena Collisions** to return to the original Google collision meshes.
+
+Fulton takes priority where the two packs overlap, including the original park center. To try the original park modes, load **37.7660, -122.4750** in the southern part of the park. Open **Pause → Environment** and scroll to **Greenery**. While **Preparing ground...** appears, the Viewer is matching terrain heights to the loaded map. When **4,201 trees** appears, choose a mode.
 
 - **Original** shows the Google map as supplied. This is the default.
 - **Overlay** adds trees, shrubs and grass alongside the original vegetation.
@@ -98,7 +102,7 @@ With **Tile cache** off in Home, load **37.7693, -122.4750** in San Francisco. O
 
 The demo covers a 1,024 m square. The original canopy gradually returns from 450 to 550 m away. The choice lasts only for the current session and resets when you leave the area or reload the map. The research tile cache and Moon are unsupported.
 
-**Greenery is cosmetic.** Liftoff still uses the original streamed collision meshes. You can hit a hidden tree or fly through a visible replacement.
+**The original park modes are cosmetic.** Liftoff still uses the original streamed collision meshes. You can hit a hidden tree or fly through a visible replacement.
 
 ## Fly on the Moon
 
