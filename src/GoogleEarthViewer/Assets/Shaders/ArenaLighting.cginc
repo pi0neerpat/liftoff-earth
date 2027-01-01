@@ -3,6 +3,7 @@
 
 float4 _ArenaLightingFlags; // filmic, sky IBL, building polish, reserved
 half4 _ArenaSkyColor;
+half4 _ArenaAmbientSky;
 half4 _ArenaHorizonColor;
 half4 _ArenaGroundBounce;
 float4 _ArenaSunDir; // toward the active light, daylight
@@ -37,7 +38,11 @@ half3 ArenaTonemap(half3 color)
 half3 ArenaEvalHemisphere(float3 N)
 {
     half3 lower = lerp(_ArenaGroundBounce.rgb, _ArenaHorizonColor.rgb, smoothstep(-1.0, 0.0, N.y));
-    return lerp(lower, _ArenaSkyColor.rgb, smoothstep(0.0, 1.0, N.y));
+    half3 ambientSky = dot(_ArenaAmbientSky.rgb, half3(1.0h, 1.0h, 1.0h)) > 1e-4h
+        ? _ArenaAmbientSky.rgb
+        : _ArenaSkyColor.rgb;
+    half3 skyIrrad = lerp(_ArenaHorizonColor.rgb, ambientSky, 0.55h);
+    return lerp(lower, skyIrrad, smoothstep(0.0, 1.0, N.y));
 }
 
 half3 ArenaEvalSkyIbl(float3 N, float3 V, float roughness)

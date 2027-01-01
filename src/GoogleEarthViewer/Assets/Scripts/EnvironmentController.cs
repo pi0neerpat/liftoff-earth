@@ -91,6 +91,7 @@ namespace LiftoffPassthru
         private static readonly int CloudShadowColor = Shader.PropertyToID("_CloudShadowColor");
         private static readonly int ArenaLightingFlags = Shader.PropertyToID("_ArenaLightingFlags");
         private static readonly int ArenaSkyColor = Shader.PropertyToID("_ArenaSkyColor");
+        private static readonly int ArenaAmbientSky = Shader.PropertyToID("_ArenaAmbientSky");
         private static readonly int ArenaHorizonColor = Shader.PropertyToID("_ArenaHorizonColor");
         private static readonly int ArenaGroundBounce = Shader.PropertyToID("_ArenaGroundBounce");
         private static readonly int ArenaSunDir = Shader.PropertyToID("_ArenaSunDir");
@@ -174,19 +175,20 @@ namespace LiftoffPassthru
                 QualitySettings.shadows = quality;
                 if (level > 0)
                 {
-                    QualitySettings.shadowCascades = level == 1 ? 1 : 2;
-                    QualitySettings.shadowDistance = level == 1 ? 75f : level == 2 ? 110f : 180f;
+                    QualitySettings.shadowCascades = level == 1 ? 1 : 4;
+                    QualitySettings.shadowDistance = level == 1 ? 75f : level == 2 ? 90f : 180f;
                     QualitySettings.shadowResolution = level == 1 ? ShadowResolution.Medium :
                         level == 2 ? ShadowResolution.High : ShadowResolution.VeryHigh;
                 }
                 QualitySettings.shadowCascade2Split = 0.22f;
+                QualitySettings.shadowCascade4Split = new Vector3(0.08f, 0.22f, 0.48f);
                 QualitySettings.shadowNearPlaneOffset = 2f;
                 if (_sun)
                 {
                     _sun.shadows = level == 0 ? LightShadows.None : level == 1 ? LightShadows.Hard : LightShadows.Soft;
                     _sun.shadowBias = 0.02f;
                     _sun.shadowNormalBias = 0.18f;
-                    _sun.shadowStrength = 0.82f;
+                    _sun.shadowStrength = 0.62f;
                 }
             }
             if (QualitySettings.antiAliasing != ArenaDebugConfig.MsaaLevel)
@@ -224,6 +226,10 @@ namespace LiftoffPassthru
                 (!_isMoon && ArenaDebugConfig.SkyIblReflections) ? 1f : 0f, ArenaDebugConfig.BuildingPolish ? 1f : 0f, 0f));
             // Global colors bypass the sky material's sRGB-to-linear conversion.
             Shader.SetGlobalColor(ArenaSkyColor, zenith.linear);
+            Color diffuseSky = Color.Lerp(horizon, zenith, 0.25f);
+            float skyLuma = diffuseSky.r * 0.2126f + diffuseSky.g * 0.7152f + diffuseSky.b * 0.0722f;
+            diffuseSky = Color.Lerp(new Color(skyLuma, skyLuma, skyLuma), diffuseSky, 0.42f);
+            Shader.SetGlobalColor(ArenaAmbientSky, diffuseSky.linear);
             Shader.SetGlobalColor(ArenaHorizonColor, horizon.linear);
             Shader.SetGlobalColor(ArenaGroundBounce, groundBounce.linear);
             Shader.SetGlobalVector(ArenaSunDir, new Vector4(sunDirection.x, sunDirection.y, sunDirection.z, daylight));
@@ -231,7 +237,7 @@ namespace LiftoffPassthru
             if (!_isMoon && ArenaDebugConfig.LinearFilmicLighting)
             {
                 RenderSettings.ambientMode = AmbientMode.Trilight;
-                RenderSettings.ambientSkyColor = zenith;
+                RenderSettings.ambientSkyColor = diffuseSky;
                 RenderSettings.ambientEquatorColor = horizon;
                 RenderSettings.ambientGroundColor = groundBounce;
             }
@@ -322,7 +328,7 @@ namespace LiftoffPassthru
             Color nightTint = new Color(0.43f, 0.61f, 0.88f);
             Color sunTint = Color.Lerp(Color.white, warm, twilight);
             float terrainCloudShade, haze = 0f, fogStart, fogEnd;
-            float cloudCoverage = 0f, cloudSoftness = 0.10f;
+            float cloudCoverage = 0f, cloudSoftness = 0.28f;
             Color cloudLight = new Color(1.0f, 0.96f, 0.88f);
             Color cloudShadow = new Color(0.57f, 0.64f, 0.74f);
             switch (Sky)
@@ -332,7 +338,7 @@ namespace LiftoffPassthru
                     break;
                 case SkyPreset.Overcast:
                     terrainCloudShade = 0.30f; fogStart = 320f; fogEnd = 1550f;
-                    cloudCoverage = 0.85f; cloudSoftness = 0.14f;
+                    cloudCoverage = 0.85f; cloudSoftness = 0.32f;
                     cloudLight = new Color(0.92f, 0.94f, 0.98f);
                     cloudShadow = new Color(0.40f, 0.46f, 0.55f);
                     break;

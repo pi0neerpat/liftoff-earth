@@ -13,7 +13,7 @@ Shader "Liftoff/FpvSky"
         _StarIntensity ("Star Intensity", Range(0,1)) = 0
         _HazeAmount ("Haze Amount", Range(0,1)) = 0
         _CloudCoverage ("Cloud Coverage", Range(0,1)) = 0
-        _CloudSoftness ("Cloud Softness", Range(0,1)) = 0.10
+        _CloudSoftness ("Cloud Softness", Range(0,1)) = 0.28
         [HDR] _CloudColor ("Cloud Light", Color) = (1,0.96,0.88,1)
         [HDR] _CloudShadowColor ("Cloud Shadow", Color) = (0.57,0.64,0.74,1)
     }
@@ -81,6 +81,18 @@ Shader "Liftoff/FpvSky"
                 return density + 0.07 * cloudNoise(mul(octave, p));
             }
 
+            float detailFbm(float2 p)
+            {
+                return 0.67 * cloudNoise(p) + 0.33 * cloudNoise(mul(float2x2(1.62, -1.22, 1.22, 1.62), p));
+            }
+
+            float cloudDistance(float radial, float altitude)
+            {
+                // Positive quadratic root without subtracting two large radii.
+                float shellGap = altitude * (2.0 * 6371000.0 + altitude);
+                return shellGap / (sqrt(radial * radial + shellGap) + radial);
+            }
+
             half4 frag(v2f i) : SV_Target
             {
                 float3 dir = normalize(i.direction);
@@ -104,31 +116,39 @@ Shader "Liftoff/FpvSky"
                         * smoothstep(0.02, 0.25, dir.y);
                 }
 
-                if (_CloudCoverage > 0.001 && dir.y > 0.004)
+                if (_CloudCoverage > 0.001 && dir.y > 0.02)
                 {
-                    const float earthRadius = 6371000.0;
-                    const float cloudAltitude = 1800.0;
-                    float shellGap = cloudAltitude * (2.0 * earthRadius + cloudAltitude);
-                    float radial = earthRadius * dir.y;
-                    // Equivalent to the positive quadratic root, without subtracting two large radii.
-                    float rayDistance = shellGap / max(1.0, sqrt(radial * radial + shellGap) + radial);
-                    float2 p = (_WorldSpaceCameraPos.xz * 0.25 + dir.xz * rayDistance) * 0.00072;
-                    float density = cloudFbm(p);
+                    const float cloudAltitude = 4200.0;
+                    const float upperCloudAltitude = 5100.0;
+                    const float2 upperOffset = float2(0.37, -0.21);
+                    float radial = 6371000.0 * dir.y;
+                    float rayDistance = cloudDistance(radial, cloudAltitude);
+                    float upperDistance = cloudDistance(radial, upperCloudAltitude);
+                    const float uvScale = 0.00026;
+                    float2 p = (_WorldSpaceCameraPos.xz * 0.25 + dir.xz * rayDistance) * uvScale;
+                    float2 upperP = p + dir.xz * (upperDistance - rayDistance) * uvScale + upperOffset;
+                    float baseDensity = cloudFbm(p);
+                    float upperDensity = cloudFbm(upperP);
+                    float density = lerp(baseDensity, upperDensity, 0.38) + 0.09;
+                    density -= 0.18 * detailFbm(p * 3.7);
                     float cutoff = 1.0 - _CloudCoverage;
-                    float alpha = smoothstep(cutoff, cutoff + _CloudSoftness, density)
-                        * smoothstep(0.012, 0.15, dir.y);
+                    float horizonFade = smoothstep(0.02, 0.24, dir.y);
+                    float alpha = smoothstep(cutoff - 0.5 * _CloudSoftness, cutoff + 0.5 * _CloudSoftness, density)
+                        * horizonFade;
                     if (alpha > 0.001)
                     {
-                        float2 stepSun = _SunDir.xz * 0.16;
-                        float nearCloud = max(0.0, cloudFbm(p + stepSun) - cutoff);
-                        float farCloud = max(0.0, cloudFbm(p + stepSun * 2.5) - cutoff);
+                        float2 stepSun = _SunDir.xz * ((upperCloudAltitude - cloudAltitude) * uvScale / max(0.25, _SunDir.y));
+                        float nearCloud = max(0.0, cloudFbm(p + 0.35 * stepSun) - cutoff);
+                        float farCloud = max(0.0, cloudFbm(p + stepSun + upperOffset) - cutoff);
                         float transmission = exp(-4.2 * (nearCloud + 0.55 * farCloud));
-                        float body = smoothstep(cutoff, cutoff + 0.32, density);
-                        float illumination = saturate(0.25 + 0.92 * transmission - 0.22 * body);
+                        float body = smoothstep(cutoff - 0.1, cutoff + 0.32, density);
+                        float billow = saturate(0.5 + 2.0 * (upperDensity - baseDensity));
+                        float illumination = saturate(0.10 + 0.68 * transmission + 0.38 * billow - 0.20 * body);
                         half3 cloud = lerp(_CloudShadowColor.rgb, _CloudColor.rgb, illumination);
                         float rim = (1.0 - body) * transmission * _ArenaSunDir.w;
                         float mie = rcp(1.0 + 16.0 * (1.0 - alignment));
-                        cloud += _SunColor.rgb * half3(1.0h, 0.82h, 0.58h) * (rim * mie);
+                        cloud += _SunColor.rgb * half3(1.0h, 0.92h, 0.80h) * (0.32 * rim * mie);
+                        cloud = lerp(cloud, color, 0.18 * (1.0 - horizonFade));
                         color = lerp(color, cloud, alpha);
                     }
                 }

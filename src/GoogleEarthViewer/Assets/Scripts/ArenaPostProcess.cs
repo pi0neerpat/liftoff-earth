@@ -121,7 +121,8 @@ namespace LiftoffPassthru
             {
                 ao = Temporary(source, 2, _aoFormat);
                 blur = Temporary(source, 2, _aoFormat);
-                Graphics.Blit(source, ao, _material, 0);
+                // Keep AO in depth coordinates even when the camera color is flipped.
+                Graphics.Blit(Texture2D.blackTexture, ao, _material, 0);
                 _material.SetVector(BlurAxis, new Vector4(1f, 0f, 0f, 0f));
                 Graphics.Blit(ao, blur, _material, 1);
                 _material.SetVector(BlurAxis, new Vector4(0f, 1f, 0f, 0f));
