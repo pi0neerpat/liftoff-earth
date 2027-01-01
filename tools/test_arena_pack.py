@@ -54,7 +54,8 @@ class ArenaTests(unittest.TestCase):
             chm[32*65+32] = 8
             ways[1] = _way([(-40, 0), (40, 0)], highway="primary", lanes="3", surface="asphalt",
                            width="9", oneway="yes", **{"sidewalk:width": "2"})
-            ways += [_way(_square(12, 16, 3), **{"building:part": "yes", "height": "24"}),
+            ways += [_way(_square(-15, 16, 9), leisure="park"),
+                     _way(_square(12, 16, 3), **{"building:part": "yes", "height": "24"}),
                      node(-8, 0, highway="crossing"), node(8, 0, highway="traffic_signals"),
                      node(-15, 16, natural="tree", species="Pinus radiata", leaf_type="needleleaved")]
         with (tempfile.TemporaryDirectory() as directory,
@@ -101,10 +102,13 @@ class ArenaTests(unittest.TestCase):
             start = 4*((32+y)*65+32+x)
             return tuple(pack["arena_extra_rgba"][start:start+4])
 
-        self.assertEqual(extra(2, 0), (64, 0, 0, 255))
-        self.assertEqual(extra(2, 1), (0, 0, 0, 255))
-        self.assertEqual(extra(12, 16)[1:], (48, 255, 255))
-        self.assertEqual(extra(8, 16)[1:], (24, 255, 255))
+        self.assertEqual(extra(2, 0), (64, 0, 0, 0))
+        self.assertEqual(extra(2, 1), (0, 0, 0, 0))
+        self.assertEqual(extra(12, 16)[1:], (48, 255, 0))
+        self.assertEqual(extra(8, 16)[1:], (24, 255, 0))
+        self.assertEqual(extra(-15, 9)[3], 255)  # lawn
+        self.assertEqual(extra(-15, 16)[3], 255)  # tall canopy in the park
+        self.assertEqual(extra(18, 16)[3], 0)  # backyard tree
         self.assertEqual(pack["roads"], [(3, 3, 13, 1, 9, 2, [(-32, 0), (32, 0)])])
         self.assertEqual(pack["crosswalks"], [(-8, 0, 1, 0, 1, 0, 0), (8, 0, 1, 0, 2, 0, 0)])
         self.assertEqual(pack["species_table"], ["Pinus radiata"])
@@ -150,6 +154,36 @@ class ArenaTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     decode_payload(bad)
 
+    def test_junction_arms(self):
+        def junctions(*paths):
+            extra = {}
+            ways = [_way(path, highway="residential") for path in paths]
+            g.rasterize_arena([0]*33**2, ways, 0, 0, 64, 33, extra)
+            return extra["crosswalks"]
+
+        straight = [(-20, 0), (0, 0), (20, 0)]
+        branch = [(0, 0), (0, 20)]
+        tee = junctions(straight, branch)
+        self.assertEqual([c[4:6] for c in tee], [(0, 3)])
+        self.assertEqual(tee, junctions(branch, straight))
+        crossing = junctions(straight, [(0, -20), *branch])
+        self.assertEqual([c[4:6] for c in crossing], [(0, 4)])
+        self.assertEqual(junctions(straight[:2], branch), [])
+        self.assertEqual(junctions(straight[:2], [(0, 0), *branch]), [])
+        gapped = _way(straight + branch, highway="residential")
+        gapped["geometry"].insert(3, None)
+        extra = {}
+        g.rasterize_arena([0]*33**2, [gapped], 0, 0, 64, 33, extra)
+        self.assertEqual(extra["crosswalks"], [])
+        self.assertEqual(junctions(straight, [(0, 0), (0, 0)]), [])
+        loop = [(0, 0), (10, -10), (-10, -10), (0, 0)]
+        self.assertEqual([c[4:6] for c in junctions(loop, branch)], [(0, 3)])
+        repeated = [(-.5, 0), (.5, 0), (20, 0)]
+        center, = junctions(repeated, branch)
+        self.assertAlmostEqual(center[0], -.25)
+        self.assertEqual(center[4:6], (0, 3))
+        self.assertEqual(junctions([(-20, 0), (-.5, .2), (0, 0), (.5, .3), (10, 10)]), [])
+
     def test_arena_anchor_selection(self):
         n, d = 16, 7
         rgba = bytearray([64, 255, 0, 0]*n**2)
@@ -181,22 +215,34 @@ class ArenaTests(unittest.TestCase):
                       "Shader.SetGlobalVector(ArenaExtraParams, Vector4.zero)"):
             self.assertIn(token, runtime)
         for token in ("sampler2D _ArenaExtraTex", "float4 _ArenaExtraParams",
-                      "bool GreeneryStrictGreen(float3 albedo)", "LinearToGammaSpace(saturate(albedo))",
-                      "exg >= 0.06 && c.g >= max(c.r, c.b) * 1.02",
-                      "chmDilated = hasExtra ? arenaExtra.r * _ArenaExtraParams.y : chm",
-                      "ny = abs(worldN.y)", "strictGreen = GreeneryStrictGreen(albedo)",
-                      "if (arenaFade <= 0.0) return;"):
+                      "if (arenaFade <= 0.0) return;",
+                      "float surface = ArenaMaskPoint(uv).r * 255.0;",
+                      "float d_bldg = ArenaDistance(tex2D(_ArenaMaskTex, GridUV(uv, _GreeneryGrid.y)).g);",
+                      "float4 arenaExtra = tex2D(_ArenaExtraTex, GridUV(uv, _GreeneryGrid.y));",
+                      "float maskB = tex2D(_GreeneryMaskTex, GridUV(uv, _GreeneryGrid.y)).b;",
+                      "bool hasExtra = _ArenaExtraParams.x > 0.5;",
+                      "bool isPark = hasExtra ? (arenaExtra.a > 0.5) : (maskB > 0.5);",
+                      "bool isWater = (surface >= 236.0);",
+                      "bool isPath = (surface >= 112.0 && surface < 152.0) && (!hasExtra || isPark);",
+                      "bool isRoad = (surface >= 196.0 && surface < 236.0) && (d_bldg > 2.5);",
+                      "bool shouldClip = (d_bldg > 2.5) && (isPark || isWater || isPath || isRoad);",
+                      "if (shouldClip && GreeneryDither(q.xz) < arenaFade) clip(-1);"):
             self.assertIn(token, common)
-        strict = common.split("bool GreeneryStrictGreen(", 1)[1].split("void GreeneryClip(", 1)[0]
-        self.assertIn("#ifndef UNITY_COLORSPACE_GAMMA", strict)
-        self.assertIn("2.0 * c.g - c.r - c.b", strict)
-        self.assertIn("if (d_bldg > 2.5) { shouldClip = true; } else if (d_bldg > 0.35) { "
-                      "bool isVerticalWall = (ny <= 0.55) && (dh > 0.45); "
-                      "bool flatShelf = (dh <= 1.6 && ny > 0.60) || (dh <= 0.45); "
-                      "bool overhangGreen = (chmDilated >= 2.0 && strictGreen) || (dh > 2.0 && strictGreen); "
-                      "shouldClip = (!isVerticalWall && flatShelf) || overhangGreen; } "
-                      "else { shouldClip = false; }", " ".join(common.split()))
-        for obsolete in ("GreeneryHaloFoliage", "bark", "allowDark", "overhangAboveRoof", "expectedRoofH"):
+        runtime = " ".join(runtime.split())
+        for token in ("bool IsHybridPlantAllowed(float u, float v)", "void PopulateFoliage(bool hybridOnly)",
+                      "bool isPark = _pack.ArenaExtraMask != null ? _pack.ArenaExtraMask[pixel + 3] >= 128 "
+                      ": _pack.Mask[pixel + 2] >= 128;", "if (!isPark) return false;",
+                      "(_pack.ArenaMask[pixel + 1] * (2f / 255f) - 1f) * ArenaSdfRangeM",
+                      "if (dBldg <= 2.5f) return false;", "_foliageHybridFiltered = hybridOnly;",
+                      "_foliageHybridFiltered != hybrid) PopulateFoliage(hybrid);",
+                      "if (hybrid || _grassMode == GreeneryMode.ArenaHybrid)", "_grass[i].Index = -1;",
+                      "if (hybridOnly && !IsHybridPlantAllowed(r.U, r.V)) continue;",
+                      "if (hybrid && !IsHybridPlantAllowed(plant.U, plant.V)) continue;",
+                      "Array.FindAll(grass, g => IsHybridPlantAllowed(",
+                      "if (Mode == GreeneryMode.ArenaHybrid && !IsHybridPlantAllowed(u, v)) return false;"):
+            self.assertIn(token, runtime)
+        for obsolete in ("GreeneryHaloFoliage", "bark", "allowDark", "overhangAboveRoof", "expectedRoofH",
+                         "GreeneryStrictGreen", "chmDilated", "isVerticalWall", "flatShelf"):
             self.assertNotIn(obsolete, common)
 
     def test_modular_grade_relief_and_materials(self):

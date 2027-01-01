@@ -43,14 +43,14 @@
         "water_pixels": 0,
         "soft_pixels": 1774,
         "roads": 199,
-        "crosswalks": 42,
+        "crosswalks": 54,
         "species": 0,
         "anchor_road_count": 76,
         "anchor_park_count": 4,
         "anchor_other_count": 0
       },
-      "compressed_size": 267961,
-      "uncompressed_size": 3258904
+      "compressed_size": 269122,
+      "uncompressed_size": 3259144
     },
     {
       "x": 10472,
@@ -86,14 +86,14 @@
         "water_pixels": 0,
         "soft_pixels": 51049,
         "roads": 250,
-        "crosswalks": 66,
+        "crosswalks": 80,
         "species": 0,
         "anchor_road_count": 63,
         "anchor_park_count": 17,
         "anchor_other_count": 0
       },
-      "compressed_size": 363863,
-      "uncompressed_size": 3256030
+      "compressed_size": 366905,
+      "uncompressed_size": 3256310
     },
     {
       "x": 10473,
@@ -129,14 +129,14 @@
         "water_pixels": 0,
         "soft_pixels": 0,
         "roads": 270,
-        "crosswalks": 62,
+        "crosswalks": 77,
         "species": 0,
         "anchor_road_count": 80,
         "anchor_park_count": 0,
         "anchor_other_count": 0
       },
-      "compressed_size": 332831,
-      "uncompressed_size": 3260618
+      "compressed_size": 334055,
+      "uncompressed_size": 3260918
     },
     {
       "x": 10471,
@@ -172,14 +172,14 @@
         "water_pixels": 1813,
         "soft_pixels": 122825,
         "roads": 216,
-        "crosswalks": 52,
+        "crosswalks": 61,
         "species": 0,
         "anchor_road_count": 49,
         "anchor_park_count": 31,
         "anchor_other_count": 0
       },
-      "compressed_size": 364176,
-      "uncompressed_size": 3253750
+      "compressed_size": 364839,
+      "uncompressed_size": 3253930
     },
     {
       "x": 10472,
@@ -215,14 +215,14 @@
         "water_pixels": 186,
         "soft_pixels": 161912,
         "roads": 193,
-        "crosswalks": 52,
+        "crosswalks": 57,
         "species": 0,
         "anchor_road_count": 39,
         "anchor_park_count": 41,
         "anchor_other_count": 0
       },
-      "compressed_size": 382590,
-      "uncompressed_size": 3244824
+      "compressed_size": 384719,
+      "uncompressed_size": 3244924
     },
     {
       "x": 10473,
@@ -258,14 +258,14 @@
         "water_pixels": 255,
         "soft_pixels": 153228,
         "roads": 254,
-        "crosswalks": 40,
+        "crosswalks": 46,
         "species": 0,
         "anchor_road_count": 37,
         "anchor_park_count": 43,
         "anchor_other_count": 0
       },
-      "compressed_size": 373230,
-      "uncompressed_size": 3248122
+      "compressed_size": 374197,
+      "uncompressed_size": 3248242
     },
     {
       "x": 10471,
@@ -344,14 +344,14 @@
         "water_pixels": 40881,
         "soft_pixels": 262144,
         "roads": 240,
-        "crosswalks": 7,
+        "crosswalks": 8,
         "species": 3,
         "anchor_road_count": 26,
         "anchor_park_count": 54,
         "anchor_other_count": 0
       },
-      "compressed_size": 442799,
-      "uncompressed_size": 3242473
+      "compressed_size": 442810,
+      "uncompressed_size": 3242493
     },
     {
       "x": 10473,
@@ -387,14 +387,14 @@
         "water_pixels": 4932,
         "soft_pixels": 262144,
         "roads": 398,
-        "crosswalks": 29,
+        "crosswalks": 33,
         "species": 3,
         "anchor_road_count": 37,
         "anchor_park_count": 43,
         "anchor_other_count": 0
       },
-      "compressed_size": 391175,
-      "uncompressed_size": 3236053
+      "compressed_size": 391224,
+      "uncompressed_size": 3236133
     },
     {
       "x": 10470,
@@ -430,14 +430,14 @@
         "water_pixels": 2149,
         "soft_pixels": 107983,
         "roads": 180,
-        "crosswalks": 54,
+        "crosswalks": 63,
         "species": 0,
         "anchor_road_count": 49,
         "anchor_park_count": 31,
         "anchor_other_count": 0
       },
-      "compressed_size": 360809,
-      "uncompressed_size": 3253862
+      "compressed_size": 361989,
+      "uncompressed_size": 3254042
     }
   ]
 }

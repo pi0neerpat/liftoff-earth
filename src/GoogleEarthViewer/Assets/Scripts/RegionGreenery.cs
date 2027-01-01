@@ -225,6 +225,8 @@ namespace LiftoffPassthru
         private Material _terrain;
         private ArenaBuildings _buildings;
         private FoliageLibrary _foliage;
+        private bool _foliageHybridFiltered;
+        private GreeneryMode _grassMode;
         private ArenaRoads _roads;
         private ArenaProps _props;
         private Material _patch;
@@ -445,6 +447,8 @@ namespace LiftoffPassthru
             _roads = null;
             _foliage?.Dispose();
             _foliage = null;
+            _foliageHybridFiltered = false;
+            _grassMode = GreeneryMode.Original;
             _buildings = null;
             _floor = _arenaFloor = null;
             _terrain = null;
@@ -740,22 +744,52 @@ namespace LiftoffPassthru
 
             _foliage = FoliageLibrary.TryCreate(out _);
             if (_foliage == null || !_foliage.Ready) return;
+            PopulateFoliage(Mode == GreeneryMode.ArenaHybrid);
+        }
+
+        private bool IsHybridPlantAllowed(float u, float v)
+        {
+            if (!_pack.IsArena) return true;
+            int mx = Mathf.FloorToInt(Mathf.Clamp01(u) * (MaskRes - 1) + .5f);
+            int mz = Mathf.FloorToInt(Mathf.Clamp01(v) * (MaskRes - 1) + .5f);
+            int pixel = 4 * (mz * MaskRes + mx);
+            bool isPark = _pack.ArenaExtraMask != null
+                ? _pack.ArenaExtraMask[pixel + 3] >= 128
+                : _pack.Mask[pixel + 2] >= 128;
+            if (!isPark) return false;
+            if (_pack.ArenaMask != null)
+            {
+                float dBldg = (_pack.ArenaMask[pixel + 1] * (2f / 255f) - 1f) * ArenaSdfRangeM;
+                if (dBldg <= 2.5f) return false;
+            }
+            return true;
+        }
+
+        private void PopulateFoliage(bool hybridOnly)
+        {
+            _foliageHybridFiltered = hybridOnly;
             var inputs = new FoliagePlantInput[_pack.TreeRecords.Length + _pack.ShrubRecords.Length];
             int index = 0;
             foreach (var records in new[] { _pack.TreeRecords, _pack.ShrubRecords })
             foreach (var r in records)
             {
+                if (hybridOnly && !IsHybridPlantAllowed(r.U, r.V)) continue;
                 Vector3 p = _pack.Point(r.U, r.V, _pack.Sample(r.U, r.V));
                 float effectiveRadius = r.IsTree ? Mathf.Max(1.35f * r.RadiusM, 0.26f * r.HeightM) : r.RadiusM;
                 inputs[index++] = new FoliagePlantInput(p, r.HeightM, effectiveRadius, p.y, r.Seed, r.IsTree,
                     (FoliageBiome)r.Meta.BiomeId, (FoliageLeafType)r.Meta.LeafType, r.Meta.Species);
             }
+            Array.Resize(ref inputs, index);
             _foliage.SetPlants(inputs, _pack.Size, _fitted);
 
             if (IsArenaPack && _pack.ArenaMask != null)
             {
-                _foliage.SetGrassTufts(FoliageLibrary.GenerateParkGrass(_pack.Mask, _pack.ArenaMask, _pack.Dem,
-                    MaskRes, DemRes, _pack.Size, IsArenaPack), _fitted);
+                var grass = FoliageLibrary.GenerateParkGrass(_pack.Mask, _pack.ArenaMask, _pack.Dem,
+                    MaskRes, DemRes, _pack.Size, IsArenaPack);
+                if (hybridOnly)
+                    grass = Array.FindAll(grass, g => IsHybridPlantAllowed(
+                        g.LocalPos.x / _pack.Size + .5f, g.LocalPos.z / _pack.Size + .5f));
+                _foliage.SetGrassTufts(grass, _fitted);
                 return;
             }
             _foliage.SetGrassTufts(SampleLawnGrass(), _fitted);
@@ -1046,6 +1080,7 @@ namespace LiftoffPassthru
         private struct Plant
         {
             internal Model Near, Far;
+            internal float U, V;
             internal Matrix4x4 Local, LocalFar, World, WorldFar;
 
             internal void Project(Matrix4x4 matrix)
@@ -1123,7 +1158,7 @@ namespace LiftoffPassthru
                 float root = h * Mathf.Min(near.Root / near.Height, far.Root / far.Height);
                 _cells[k].Local.Encapsulate(p + new Vector3(-effectiveRadius, root, -effectiveRadius));
                 _cells[k].Local.Encapsulate(p + new Vector3(effectiveRadius, h, effectiveRadius));
-                groups[k].Add(new Plant { Near = near, Far = far,
+                groups[k].Add(new Plant { Near = near, Far = far, U = u, V = v,
                     Local = near.Local(p, yaw, h, effectiveRadius), LocalFar = far.Local(p, yaw, h, effectiveRadius) });
             }
             for (int i = 0; i < _cells.Length; i++)
@@ -1178,6 +1213,7 @@ namespace LiftoffPassthru
 
         private bool CanGrowGrass(float u, float v)
         {
+            if (Mode == GreeneryMode.ArenaHybrid && !IsHybridPlantAllowed(u, v)) return false;
             if (_pack.Sample(u, v, 2) <= .5f || _pack.Sample(u, v, 0) > .5f) return false;
             int mx = Mathf.FloorToInt(u * (MaskRes - 1) + .5f), mz = Mathf.FloorToInt(v * (MaskRes - 1) + .5f);
             if (_pack.Mask[4 * (mz * MaskRes + mx) + 1] == 128) return false;
@@ -1240,6 +1276,15 @@ namespace LiftoffPassthru
                     false, null, LightProbeUsage.Off);
                 _stats.drawCalls++;
             }
+            bool hybrid = Mode == GreeneryMode.ArenaHybrid;
+            if (IsArenaPack && _foliage != null && _foliage.Ready && _foliageHybridFiltered != hybrid)
+                PopulateFoliage(hybrid);
+            if (_grassMode != Mode)
+            {
+                if (hybrid || _grassMode == GreeneryMode.ArenaHybrid)
+                    for (int i = 0; i < _grass.Length; i++) _grass[i].Index = -1;
+                _grassMode = Mode;
+            }
             if (ArenaDebugConfig.FoliageMode == 2) return;
             if (ArenaDebugConfig.FoliageMode == 0 && _foliage != null && _foliage.Ready)
             {
@@ -1259,6 +1304,7 @@ namespace LiftoffPassthru
                 for (int i = 0; i < cell.Count; i++)
                 {
                     ref var plant = ref cell.Plants[i];
+                    if (hybrid && !IsHybridPlantAllowed(plant.U, plant.V)) continue;
                     Vector3 position = plant.World.GetColumn(3);
                     float d2 = (position - eye).sqrMagnitude;
                     bool tree = plant.Near.Leaves == _treeLeaves;

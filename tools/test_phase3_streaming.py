@@ -90,6 +90,22 @@ class TileTests(unittest.TestCase):
                 self.assertGreaterEqual(len(surfaces), 5)
                 self.assertEqual(set(surfaces) - {216, 0, 64}, set())
                 stats = t["stats"]
+                with self.subTest(channel="park alpha"):
+                    alpha = p["arena_extra_rgba"][3::4]
+                    self.assertLessEqual(set(alpha), {0, 255})
+                    parks = alpha.count(255)
+                    self.assertEqual(parks, stats["soft_pixels"])
+                    if xy == (10473, 25330):
+                        self.assertEqual(parks, 0)
+                    elif xy[1] == 25332:
+                        self.assertEqual(parks, len(alpha))
+                    elif xy == CENTER:
+                        self.assertTrue(100_000 < parks < 220_000)
+                with self.subTest(section="junctions"):
+                    junctions = [c[5] for c in p["crosswalks"] if c[4] == 0]
+                    self.assertTrue(all(degree >= 3 for degree in junctions))
+                    if xy == CENTER:
+                        self.assertGreaterEqual(len(junctions), 10)
                 self.assertEqual(stats["anchor_other_count"], 0)
                 self.assertEqual(stats["anchor_road_count"], surfaces.count(216))
                 self.assertEqual(stats["anchor_park_count"], len(surfaces) - surfaces.count(216))
