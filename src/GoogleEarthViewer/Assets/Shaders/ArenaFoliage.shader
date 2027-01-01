@@ -36,6 +36,7 @@ Shader "Liftoff/ArenaFoliage"
         float4 _MainTex_ST, _BumpMap_ST;
         half4 _Color, _TranslucencyColor;
         half _BumpScale, _Cutoff, _Roughness, _TranslucencyStrength, _IsBark, _IsImpostor;
+        half _AlphaToMask;
         float _WindAmplitude;
         float4 _FoliageWindFlags; // wind enabled, translucency enabled, strength, reserved
         half4 _EnvTint, _EnvFogColor, _DroneLightColor;
@@ -222,7 +223,7 @@ Shader "Liftoff/ArenaFoliage"
             {
                 UNITY_SETUP_INSTANCE_ID(i);
                 half4 texSample;
-                float3 n;
+                float3 n, baseNormal;
                 if (_IsImpostor > 0.5)
                 {
                     float3 n0, n1, n2;
@@ -236,6 +237,7 @@ Shader "Liftoff/ArenaFoliage"
                     float3 nObj = n0 * weights.x + n1 * weights.y + n2 * weights.z;
                     nObj = dot(nObj, nObj) < 1e-8 ? float3(0,1,0) : normalize(nObj);
                     n = normalize(UnityObjectToWorldNormal(nObj));
+                    baseNormal = n;
                 }
                 else
                 {
@@ -244,12 +246,12 @@ Shader "Liftoff/ArenaFoliage"
                     map.xy *= _BumpScale;
                     if (facing < 0) map.xy = -map.xy;
                     map.z = sqrt(saturate(1 - dot(map.xy, map.xy)));
-                    float3 baseNormal = normalize(i.normal);
+                    baseNormal = normalize(i.normal);
                     float3 tangent = normalize(i.tangent.xyz);
                     float3 bitangent = cross(baseNormal, tangent) * i.tangent.w;
                     n = normalize(tangent * map.x + bitangent * map.y + baseNormal * map.z);
                 }
-                half outAlpha = _IsBark > 0.5 ? 1.0h : saturate((texSample.a - _Cutoff) / max(fwidth(texSample.a), 0.08) + 0.5);
+                half outAlpha = (_IsBark > 0.5 || _AlphaToMask < 0.5) ? 1.0h : saturate((texSample.a - _Cutoff) / max(fwidth(texSample.a), 0.08) + 0.5);
                 clip(texSample.a - _Cutoff);
                 ClipCoverage(i.pos.xy, i.tint.a);
                 if (i.tint.a < 0.0 && i.tint.g < 0.999) ClipCoverage(i.pos.xy, i.tint.g);
@@ -278,7 +280,26 @@ Shader "Liftoff/ArenaFoliage"
                 float3 sky = ArenaEvalSkyIbl(n, viewDir, max(roughness, 0.86))
                     * (_IsBark > 0.5 ? 0.04 : 0.08)
                     * lerp(half3(1,1,1), saturate(albedo * 4.0), _IsBark > 0.5 ? 0.0 : 0.45);
-                float3 ambient = (albedo * ArenaEvalHemisphere(n) + sky) * ao;
+                float3 ambient = albedo * ArenaEvalHemisphere(n) * ao;
+                if (_IsBark > 0.5)
+                {
+                    float3 barkDeltaN = n - baseNormal;
+                    float3 horizSun = float3(sunDir.x, 0.0, sunDir.z);
+                    horizSun *= rsqrt(max(dot(horizSun, horizSun), 1e-6));
+                    float3 horizCross = float3(-horizSun.z, 0.0, horizSun.x);
+                    float3 barkFillDir = normalize(horizSun * 0.55 + horizCross * 0.72 + float3(0.0, 0.28, 0.0));
+                    float barkHorizContrast = dot(barkDeltaN, barkFillDir);
+                    float barkViewContrast = dot(barkDeltaN, viewDir);
+                    float barkSlopeAo = lerp(0.76, 1.08, saturate(dot(n, baseNormal)));
+                    float barkLumaAo = lerp(0.70, 1.16, smoothstep(0.10h, 0.36h,
+                        dot(texSample.rgb, half3(0.2126h, 0.7152h, 0.0722h))));
+                    ambient *= clamp((1.0 + 0.55 * barkHorizContrast + 0.28 * barkViewContrast)
+                        * barkSlopeAo * barkLumaAo, 0.55, 1.45);
+                    ambient += pow(max(1e-5, 1.0 - saturate(dot(n, viewDir))), 3.0)
+                        * (0.55 + 0.45 * saturate(dot(n, barkFillDir) * 0.5 + 0.5))
+                        * _ArenaHorizonColor.rgb * albedo * (0.38 * ao * barkLumaAo);
+                }
+                ambient += sky * ao;
                 float3 color = (ambient + direct * _ArenaSunColor.rgb) * _EnvTint.rgb * _EnvExposure
                     + albedo * (ArenaNightFill(_EnvNightAmount) + ArenaHeadlight(i.world));
                 color = ArenaApplyAerialPerspective(color, distance(_WorldSpaceCameraPos, i.world),

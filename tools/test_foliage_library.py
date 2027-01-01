@@ -228,6 +228,13 @@ class FoliageTests(unittest.TestCase):
         self.assertNotRegex(shader, r"1\.08\s*,\s*1\.24\s*,\s*0\.96")
         self.assertIn("_ArenaPostProcessActive < 0.5 ? ArenaTonemap(color) : color", shader)
         self.assertIn("fwidth(texSample.a)", shader)
+        self.assertIn("half _AlphaToMask;", shader)
+        self.assertIn("(_IsBark > 0.5 || _AlphaToMask < 0.5) ? 1.0h", shader)
+        self.assertIn("clip(texSample.a - _Cutoff);", shader)
+        self.assertIn("dot(barkDeltaN, barkFillDir)", shader)
+        self.assertIn("0.55 * barkHorizContrast + 0.28 * barkViewContrast", shader)
+        self.assertIn("pow(max(1e-5, 1.0 - saturate(dot(n, viewDir))), 3.0)", shader)
+        self.assertIn("_ArenaHorizonColor.rgb * albedo * (0.38 * ao * barkLumaAo)", shader)
         self.assertIn("pow(max(", shader)
         self.assertNotRegex(shader, r"\bpow\((?!max\()")
         self.assertIn("HemiOctDecode(cell / 7.0)", shader)
@@ -253,37 +260,65 @@ class FoliageTests(unittest.TestCase):
         source = (ASSETS / "Scripts/FoliageLibrary.cs").read_text()
         for token in ("quality > 0 && distance < 68f", "!plant.Grass && quality >= 2 && distance < start01",
                       "GenerateParkGrass(", "lod == 0 && cast0", '"eucalyptus_coast"', "spec.impostor_norm",
-                      "start01 = plant.Tree ? 67", "end01 = plant.Tree ? 83",
-                      "start12 = plant.Tree ? 158", "end12 = plant.Tree ? 182"):
+                      "start01 = plant.Tree ? 95 : plant.Grass ? 26 : 52",
+                      "end01 = plant.Tree ? 108 : plant.Grass ? 36 : 62",
+                      "start12 = plant.Tree ? 158 : plant.Grass ? 54 : 90",
+                      "end12 = plant.Tree ? 182 : plant.Grass ? 66 : 110",
+                      'SetFloat("_AlphaToMask", (!bark && ArenaDebugConfig.MsaaLevel >= 4)',
+                      'SetFloat("_BumpScale", bark ? 1.35f', "grid = 240", "maxTufts = 24000",
+                      "byte[] arenaExtra = null", "arenaExtra.Length / 4",
+                      "arenaExtra[pixel + 3] > 127 : mask[pixel + 2] > 127",
+                      "if (!isPark || mask[pixel + 1] == 128) continue;",
+                      "if (arena && (arenaMask[pixel] >= 128 || arenaMask[pixel + 1] < 134)) continue;",
+                      "GrassCutoffM = 95f", "GrassSinkStartM = 68f",
+                      "Mathf.InverseLerp(GrassSinkStartM, cutoff, distance)",
+                      "sink * (plant.Height * 0.95f + 0.08f)"):
             self.assertIn(token, source)
 
     def test_fulton_park_grass(self):
         pack = decode_pack((ASSETS / "Resources/GreeneryPacks/sf_fulton_1km.bytes").read_bytes())
         mask, arena, res = pack["mask"], pack.get("arena_rgba"), pack["mask_res"]
         self.assertIsNotNone(arena, "Fulton must include the arena mask")
-        state = 1
+        extra = pack.get("arena_extra_rgba")
+        self.assertIsNotNone(extra, "Fulton must include the extra park mask")
 
-        def random01():
-            nonlocal state
-            state = (state * 1664525 + 1013904223) & 0xffffffff
-            return (state >> 8) / 16777216
+        def eligible(mask, arena, extra, p):
+            park = extra[p+3] > 127 if extra is not None else mask[p+2] > 127
+            return park and mask[p+1] != 128 and arena[p] < 128 and arena[p+1] >= 134
 
-        total = canopy = 0
-        for i in range(160*160):
-            cell = (i * 7919) % (160*160)
-            x = int((cell % 160 + random01()) / 160 * (res-1) + .5)
-            y = int((cell // 160 + random01()) / 160 * (res-1) + .5)
-            p = 4 * (y*res+x)
-            eligible = arena[p] < 128 and arena[p+1] >= 134 if arena else mask[p+2] > 127
-            if mask[p+1] == 128 or not eligible:
-                continue
-            total += 1
-            if mask[p] > 127 or (arena and (arena[p] >= 32 or arena[p+3] >= 16)):
-                canopy += 1
-            for _ in range(3):  # Species, height and radius advance the same generator.
-                random01()
-        self.assertGreaterEqual(total, 5000)
-        self.assertTrue(0 < canopy < total, (canopy, total))
+        soft = bytes((0, 255, 0, 0))
+        backyard = bytes(4)
+        lawn = bytes((0, 0, 255, 0))
+        self.assertFalse(eligible(backyard, soft, None, 0))
+        self.assertFalse(eligible(lawn, soft, backyard, 0))
+        self.assertTrue(eligible(lawn, soft, None, 0))
+        self.assertTrue(eligible(backyard, soft, bytes((0, 0, 0, 255)), 0))
+
+        for layer in (None, extra):
+            state = 1
+
+            def random01():
+                nonlocal state
+                state = (state * 1664525 + 1013904223) & 0xffffffff
+                return (state >> 8) / 16777216
+
+            total = canopy = 0
+            for i in range(240*240):
+                cell = (i * 7919) % (240*240)
+                x = int((cell % 240 + random01()) / 240 * (res-1) + .5)
+                y = int((cell // 240 + random01()) / 240 * (res-1) + .5)
+                p = 4 * (y*res+x)
+                if not eligible(mask, arena, layer, p):
+                    continue
+                total += 1
+                if mask[p] > 127 or arena[p] >= 32 or arena[p+3] >= 16:
+                    canopy += 1
+                for _ in range(3):  # Species, height and radius advance the same generator.
+                    random01()
+                if total == 24000:
+                    break
+            self.assertGreaterEqual(total, 5000)
+            self.assertTrue(0 < canopy < total, (canopy, total))
 
 
 if __name__ == "__main__":
