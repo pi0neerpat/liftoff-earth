@@ -20,6 +20,7 @@ Shader "Liftoff/ArenaTerrain"
 
             #include "ArenaLighting.cginc"
             half4 _ArenaPbrFlags;
+            float _ArenaVectorTrails;
 
             sampler2D _ArenaGrassTex;
             sampler2D _ArenaGrassNorm;
@@ -96,6 +97,7 @@ Shader "Liftoff/ArenaTerrain"
                 float2 p = i.region;
                 float2 rotated = float2(.798636*p.x-.601815*p.y,.601815*p.x+.798636*p.y);
                 // Neighboring fragments can take different surface branches.
+                float2 pWidth = fwidth(p);
                 float2 dpDx = ddx(p), dpDy = ddy(p);
                 float2 drDx = ddx(rotated), drDy = ddy(rotated);
                 float footprint = max(length(dpDx), length(dpDy));
@@ -104,6 +106,19 @@ Shader "Liftoff/ArenaTerrain"
                 float2 uv = p * _GreeneryGrid.x + 0.5;
                 float res = _GreeneryGrid.y;
                 float2 maskUV = GridUV(uv, _GreeneryGrid.y);
+                float4 field = tex2D(_ArenaMaskTex, maskUV);
+                float d = ArenaDistance(field.g);
+                float4 arenaExtra = tex2D(_ArenaExtraTex, maskUV);
+                bool hasExtra = _ArenaExtraParams.x > 0.5;
+                bool isPark = hasExtra ? (arenaExtra.a > 0.5) : (tex2D(_GreeneryMaskTex, maskUV).b > 0.5);
+                if (_GreeneryMode >= 4.5)
+                {
+                    float surface = ArenaMaskPoint(uv).r * 255.0;
+                    bool isWater = surface >= 236.0;
+                    bool isPath = (surface >= 112.0 && surface < 152.0) && (!hasExtra || isPark);
+                    bool isRoad = (surface >= 196.0 && surface < 236.0) && (d > 2.5);
+                    if (!((d > 2.5) && (isPark || isWater || isPath || isRoad))) clip(-1);
+                }
                 float2 grid = maskUV * res - 0.5;
                 float2 f = frac(grid);
                 uv = floor(grid) / (res - 1.0);
@@ -137,8 +152,6 @@ Shader "Liftoff/ArenaTerrain"
                 hard /= total;
                 soft /= total;
 
-                float4 field = tex2D(_ArenaMaskTex, maskUV);
-                float d = ArenaDistance(field.g);
                 float chm = field.a * 32.0;
                 UNITY_LIGHT_ATTENUATION(atten,i,i.worldPos);
                 float sunVisibility = _ArenaPbrFlags.w > 0 ? atten : 1;
@@ -152,6 +165,13 @@ Shader "Liftoff/ArenaTerrain"
                 float wLawnEff = soft.y * (1.0 - apron);
                 float wWoodEff = soft.x * (1.0 - apron);
                 float wGravelEff = hard.z * (1.0 - apron);
+                if (_ArenaVectorTrails > 0.5 && isPark && _ArenaPbrFlags.x >= 0.5)
+                {
+                    float toWood = smoothstep(2.0, 3.0, chm);
+                    wWoodEff += wGravelEff * toWood;
+                    wLawnEff += wGravelEff * (1.0 - toWood);
+                    wGravelEff = 0.0;
+                }
                 float wRoadEff = hard.x * (1.0 - buildingPad);
                 float3 n;
                 float roughness, fresnel;
@@ -225,7 +245,7 @@ Shader "Liftoff/ArenaTerrain"
 
                     float2 spacing = float2(1.5, 1.8), slab = p / spacing;
                     float2 edge = (frac(slab + .5) - .5) * spacing;
-                    float2 aa = max(.001, fwidth(p) * .5);
+                    float2 aa = max(.001, pWidth * .5);
                     float2 joint = (1 - smoothstep(.009 - aa, .009 + aa, abs(edge))) * (1 - smoothstep(.015, .11, aa));
                     float groove = max(joint.x, joint.y);
                     float tint = (GreeneryHash(floor(slab)) * 2 - 1) * (1 - smoothstep(.08, .4, max(aa.x, aa.y)));

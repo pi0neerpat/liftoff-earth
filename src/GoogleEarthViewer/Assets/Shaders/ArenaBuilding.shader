@@ -157,25 +157,21 @@ Shader "Liftoff/ArenaBuilding"
             #pragma fragment frag
             #pragma multi_compile_shadowcaster
             #include "UnityCG.cginc"
-            #include "GreeneryCommon.cginc"
 
             struct v2f
             {
                 V2F_SHADOW_CASTER;
-                float2 region : TEXCOORD5;
             };
 
             v2f vert(appdata_base v)
             {
                 v2f o;
-                o.region = mul(_GreeneryWorldToRegion, mul(unity_ObjectToWorld, v.vertex)).xz;
                 TRANSFER_SHADOW_CASTER_NORMALOFFSET(o)
                 return o;
             }
 
             float4 frag(v2f i) : SV_Target
             {
-                if (GreeneryDither(i.region) >= ArenaFade(i.region)) clip(-1);
                 SHADOW_CASTER_FRAGMENT(i)
             }
             ENDCG

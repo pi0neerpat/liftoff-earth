@@ -143,22 +143,24 @@ namespace LiftoffPassthru
             var g = new Geometry();
             void Ring(int part, float y, float top, float r, float end = -1, int sides = 12) =>
                 g.Tube(part,Vector3.up*y,Vector3.up*top,r,end,sides);
-            Ring(0,0,.09f,.19f); Ring(0,.09f,.57f,.123f);
+            Ring(1,0,.09f,.19f); Ring(1,.09f,.57f,.123f);
             for (int i = 0; i < 10; i++)
             {
                 float a = i*Mathf.PI/5;
                 var p = new Vector3(Mathf.Cos(a),0,Mathf.Sin(a))*.12f;
-                g.Tube(0,p+Vector3.up*.1f,p+Vector3.up*.34f,.015f,-1,6);
+                g.Tube(1,p+Vector3.up*.1f,p+Vector3.up*.34f,.015f,-1,6);
             }
             foreach (Vector3 dir in new[] { Vector3.left, Vector3.right, Vector3.forward })
             {
                 Vector3 p = Vector3.up*.43f;
-                g.Tube(0,p,p+dir*.2f,.075f);
-                g.Tube(1,p+dir*.2f,p+dir*.24f,.088f);
-                g.Tube(1,p+dir*.24f,p+dir*.27f,.038f,-1,6);
+                g.Tube(1,p,p+dir*.2f,.075f);
+                g.Tube(2,p+dir*.2f,p+dir*.24f,.088f);
+                g.Tube(2,p+dir*.24f,p+dir*.27f,.038f,-1,6);
             }
-            Ring(1,.56f,.62f,.16f); Ring(1,.62f,.71f,.145f,.075f); Ring(1,.71f,.78f,.052f,-1,6);
-            return g.Finish("Hydrant", (Color.white,.38f,.56f,0f), (new Color(.46f,.39f,.28f),.7f,.34f,0f));
+            Ring(0,.56f,.62f,.16f); Ring(0,.62f,.71f,.145f,.075f); Ring(2,.71f,.78f,.052f,-1,6);
+            return g.Finish("Hydrant", (Color.white,.08f,.32f,0f),
+                (new Color(0.87f, 0.84f, 0.77f),.05f,.36f,0f),
+                (new Color(.54f,.45f,.30f),.65f,.34f,0f));
         }
 
         static Mesh Bench()
@@ -250,19 +252,23 @@ namespace LiftoffPassthru
                 }
             }
             return g.Finish(sedan ? "Sedan" : suv ? "SUV" : "Hatchback",
-                (Color.white,.45f,.24f,0f),
-                (new Color(0.09f, 0.13f, 0.17f),0.15f,0.07f,0f),
+                (Color.white,.56f,.18f,0f),
+                (new Color(.06f,.10f,.14f),.08f,.06f,0f),
                 (new Color(.065f,.065f,.07f),0f,.85f,0f),
                 (new Color(.69f,.70f,.71f),.8f,.29f,0f),
                 (new Color(1f,.95f,.83f),.15f,.18f,0.22f),
                 (new Color(.76f,.035f,.07f),.12f,.22f,0.16f));
         }
 
+        static readonly Color[] Bonnet = {
+            new Color(.66f,.17f,.14f), new Color(.17f,.36f,.58f),
+            new Color(.16f,.17f,.19f), new Color(.74f,.57f,.20f) };
+
         static readonly Color32[] Paint = {
             new Color32(225,224,216,255), new Color32(158,164,169,255), new Color32(84,91,97,255),
-            new Color32(66,67,69,255), new Color32(43,56,74,255), new Color32(104,54,57,255),
+            new Color32(32,34,37,255), new Color32(43,56,74,255), new Color32(104,54,57,255),
             new Color32(106,119,109,255), new Color32(154,141,124,255), new Color32(80,102,122,255),
-            new Color32(40,43,45,255) };
+            new Color32(53,73,70,255) };
 
         static Mesh ShadowQuad()
         {
@@ -280,7 +286,9 @@ namespace LiftoffPassthru
         {
             internal readonly Matrix4x4 Matrix;
             internal readonly float Alpha;
-            internal ShadowInstance(Matrix4x4 matrix, float alpha) { Matrix = matrix; Alpha = alpha; }
+            internal readonly bool IsBox;
+            internal ShadowInstance(Matrix4x4 matrix, float alpha, bool isBox)
+                { Matrix = matrix; Alpha = alpha; IsBox = isBox; }
         }
 
         readonly struct Instance
@@ -331,7 +339,7 @@ namespace LiftoffPassthru
                 sharedShadowMat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
                 sharedShadowMat.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
                 sharedShadowMat.SetFloat("_ZWrite", 0);
-                sharedShadowMat.SetFloat("_ZOffset", -1);
+                sharedShadowMat.SetFloat("_ZOffset", -2f);
             }
             if (!sharedShadowQuad) sharedShadowQuad = ShadowQuad();
             if (sharedMeshes == null) sharedMeshes = new Mesh[groups.Length];
@@ -381,8 +389,10 @@ namespace LiftoffPassthru
                 bool Add(int kind, float offset, float radius, Vector3 forward, Color color)
                 {
                     bool car = kind >= 3;
-                    if (a.DistToIntersection < (car || kind == 0 ? 8.5f : 5.5f)) return false;
+                    if (a.DistToIntersection < (car ? 9f : kind == 0 ? 8.5f : 5.5f)) return false;
                     Vector3 p = a.LocalPos+a.Outward*offset;
+                    if (car && (roads.NearCrossing(new Vector2(p.x, p.z), 6.0f) ||
+                                roads.NearCrossing(new Vector2(center.x, center.z), 6.0f))) return false;
                     if (roads.SampleBuildingSdf(p.x,p.z) < (car ? .55f : .75f)) return false;
                     var cell = new Vector2Int(Mathf.FloorToInt(p.x/7),Mathf.FloorToInt(p.z/7));
                     for (int x = -1; x <= 1; x++)
@@ -411,13 +421,13 @@ namespace LiftoffPassthru
                     if (car)
                     {
                         float w = HalfWidth(kind-3), l = HalfLength(kind-3);
-                        scale = new Vector3(2*w + 0.36f, 1f, 2*l + 0.44f);
-                        alpha = 0.66f;
+                        scale = new Vector3(2*w + 0.22f, 1f, 2*l + 0.24f);
+                        alpha = .78f;
                     }
-                    else if (kind == 0) { scale = new Vector3(.95f,1f,.95f); alpha = .42f; }
-                    else if (kind == 1) { scale = new Vector3(.85f,1f,.85f); alpha = .46f; }
-                    else { scale = new Vector3(2.15f,1f,1.05f); alpha = .42f; }
-                    var shadow = new ShadowInstance(Matrix4x4.TRS(p+Vector3.up*.008f,rot,scale),alpha);
+                    else if (kind == 0) { scale = new Vector3(.72f,1f,.72f); alpha = .58f; }
+                    else if (kind == 1) { scale = new Vector3(.6f,1f,.6f); alpha = .62f; }
+                    else { scale = new Vector3(2f,1f,.85f); alpha = .58f; }
+                    var shadow = new ShadowInstance(Matrix4x4.TRS(p + Vector3.up * 0.012f,rot,scale),alpha,car || kind == 2);
                     groups[kind].Add(new Instance(Matrix4x4.TRS(p,rot,Vector3.one),color,shadow));
                     return true;
                 }
@@ -425,14 +435,13 @@ namespace LiftoffPassthru
                 {
                     if (gap.lamp <= 0 && Add(0,.55f,.24f,-a.Outward,new Color(.30f,.31f,.30f)))
                         gap.lamp = Next(30,34);
-                    if (gap.hydrant <= 0 && Add(1,.58f,.32f,-a.Outward,a.BlockSeed % 7 == 0
-                        ? new Color(.58f,.19f,.15f) : new Color(.76f,.74f,.69f)))
+                    if (gap.hydrant <= 0 && Add(1,.58f,.32f,-a.Outward,Bonnet[a.BlockSeed & 3]))
                         gap.hydrant = Next(60,72);
                     if (gap.bench <= 0 && a.IsParkAdjacent && a.SidewalkWidth >= 2 &&
                         Add(2,a.SidewalkWidth-.35f,1,-a.Outward,new Color(.48f,.33f,.22f)))
                         gap.bench = Next(22,28);
                 }
-                if (gap.parking > 0 || a.DistToIntersection < 8.5f) continue;
+                if (gap.parking > 0 || a.DistToIntersection < 9f) continue;
                 gap.parking = 6.8f;
                 if (random.NextDouble() < (a.IsMajor ? .2 : .45))
                     Add(3+random.Next(3),-1.15f,2.6f,a.Tangent*side,Paint[random.Next(Paint.Length)]);
@@ -494,7 +503,7 @@ namespace LiftoffPassthru
                     Color color = linear ? item.Color.linear : item.Color;
                     color.a = 1f;
                     shadowMatrices[shadowCount] = fitted*item.Shadow.Matrix;
-                    shadowColors[shadowCount++] = new Vector4(0,0,0,item.Shadow.Alpha);
+                    shadowColors[shadowCount++] = new Vector4(item.Shadow.IsBox ? 1f : 0f, 0f, 0f, item.Shadow.Alpha);
                     if (shadowCount == Limit) FlushShadows();
                     matrices[count] = fitted*item.Matrix;
                     parameters[count] = param;
