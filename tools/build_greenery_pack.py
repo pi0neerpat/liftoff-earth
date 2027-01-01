@@ -11,6 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import uuid
 import zlib
 from array import array
 from pathlib import Path
@@ -64,10 +65,56 @@ def mercator_to_lonlat(x, y):
     return math.degrees(x / _RADIUS), math.degrees(math.atan(math.sinh(y / _RADIUS)))
 
 
-def _tile_xy(lat, lon, z):
-    x, y = lonlat_to_mercator(lon, lat)
+def latlon_to_tile(lat, lon, z=16):
+    """Return the containing Slippy Map (x, y), clamped to the zoom level."""
+    x, y = lonlat_to_mercator(lon, max(-90, min(90, lat)))
     n = 1 << z
     return tuple(max(0, min(n - 1, int((1 + t / _HALF_WORLD) * n / 2))) for t in (x, -y))
+
+
+def tile_mercator_bounds(tx, ty, z=16):
+    """Return EPSG:3857 (west, south, east, north) in projected metres."""
+    # Compute each shared edge directly from its integer index on both tiles.
+    step = 2 * _HALF_WORLD / (1 << z)
+    return (tx*step - _HALF_WORLD, _HALF_WORLD - (ty+1)*step,
+            (tx+1)*step - _HALF_WORLD, _HALF_WORLD - ty*step)
+
+
+def tile_wgs84_bounds(tx, ty, z=16):
+    """Return (south, west, north, east) in degrees, in Overpass order."""
+    w, s, e, n = tile_mercator_bounds(tx, ty, z)
+    west, south = mercator_to_lonlat(w, s)
+    east, north = mercator_to_lonlat(e, n)
+    return south, west, north, east
+
+
+def tile_center_latlon(tx, ty, z=16):
+    """Return (latitude, longitude) at the projected tile midpoint."""
+    w, s, e, n = tile_mercator_bounds(tx, ty, z)
+    lon, lat = mercator_to_lonlat((w+e)/2, (s+n)/2)
+    return lat, lon
+
+
+def tile_enu_bounds(tx, ty, ref_lat, ref_lon, z=16):
+    """Project edge midpoints into the reference ENU frame as (west, south, east, north)."""
+    south, west, north, east = tile_wgs84_bounds(tx, ty, z)
+    lat, lon = tile_center_latlon(tx, ty, z)
+    return (wgs84_to_enu(lat, west, ref_lat, ref_lon)[0],
+            wgs84_to_enu(south, lon, ref_lat, ref_lon)[1],
+            wgs84_to_enu(lat, east, ref_lat, ref_lon)[0],
+            wgs84_to_enu(north, lon, ref_lat, ref_lon)[1])
+
+
+def tile_ground_size_m(tx, ty, z=16):
+    """Measure the east and north spans in metres in the tile-centred ENU frame."""
+    w, s, e, n = tile_enu_bounds(tx, ty, *tile_center_latlon(tx, ty, z), z)
+    return e-w, n-s
+
+
+def mercator_to_tile_local(mx, my, tx, ty, size_m, z=16):
+    """Map projected metres to the square GRPK frame, centred on the tile."""
+    w, s, e, n = tile_mercator_bounds(tx, ty, z)
+    return ((mx-w)/(e-w)-.5)*size_m, ((my-s)/(n-s)-.5)*size_m
 
 
 def _quadkey(x, y, z):
@@ -75,14 +122,14 @@ def _quadkey(x, y, z):
 
 
 def latlon_to_quadkey(lat, lon, z=9):
-    return _quadkey(*_tile_xy(lat, lon, z), z)
+    return _quadkey(*latlon_to_tile(lat, lon, z), z)
 
 
 def bbox_quadkeys(west, south, east, north, z=9):
     if east < west:
         return bbox_quadkeys(west, south, 180, north, z) + bbox_quadkeys(-180, south, east, north, z)
-    left, top = _tile_xy(north, west, z)
-    right, bottom = _tile_xy(south, east, z)
+    left, top = latlon_to_tile(north, west, z)
+    right, bottom = latlon_to_tile(south, east, z)
     return [_quadkey(x, y, z) for y in range(top, bottom + 1) for x in range(left, right + 1)]
 
 
@@ -277,6 +324,24 @@ def _project_grid(lat, lon, size, res):
     return xs, ys, (min(xs), min(ys), max(xs), max(ys))
 
 
+def _project_tile_grid(tx, ty, res, z=16, *, cell_centered=False):
+    """Return flat Mercator X/Y arrays and bounds, west to east then south to north.
+
+    DEM and CHM both include shared edge vertices unless cell centres are requested.
+    """
+    bounds = tile_mercator_bounds(tx, ty, z)
+    w, s, e, n = bounds
+
+    def axis(lo, hi):
+        if cell_centered:
+            return [lo + (hi-lo)*((i+.5)/res) for i in range(res)]
+        return [lo] + [lo + (hi-lo)*(i/(res-1)) for i in range(1, res-1)] + [hi]
+
+    xs = array('d', axis(w, e)) * res
+    ys = array('d', (y for y in axis(s, n) for _ in range(res)))
+    return xs, ys, bounds
+
+
 def _resample(window, xs, ys, output, clamp=False, shift=0):
     """Bilinear centre samples. Adjacent CHM tiles add their weights at seams."""
     w, h, data, west, north, dx, dy = window
@@ -336,7 +401,16 @@ def _fill_dem(samples, w, h):
 
 
 def fetch_dem(center_lat, center_lon, size_m, dem_res):
-    xs, ys, (west, south, east, north) = _project_grid(center_lat, center_lon, size_m, dem_res)
+    return _fetch_dem_grid(*_project_grid(center_lat, center_lon, size_m, dem_res), dem_res)
+
+
+def fetch_dem_tile(tx, ty, dem_res=129, z=16):
+    """Sample 3DEP at tile vertices, with a half-pixel export border."""
+    return _fetch_dem_grid(*_project_tile_grid(tx, ty, dem_res, z), dem_res)
+
+
+def _fetch_dem_grid(xs, ys, bounds, dem_res):
+    west, south, east, north = bounds
     # Extend by half a pixel so outer pixel centres land on the grid bounds.
     dx, dy = (east-west)/(dem_res-1), (north-south)/(dem_res-1)
     bounds = west-dx/2, south-dy/2, east+dx/2, north+dy/2
@@ -361,7 +435,16 @@ def fetch_dem(center_lat, center_lon, size_m, dem_res):
 
 
 def fetch_chm(center_lat, center_lon, size_m, mask_res):
-    xs, ys, (west, south, east, north) = _project_grid(center_lat, center_lon, size_m, mask_res)
+    return _fetch_chm_grid(*_project_grid(center_lat, center_lon, size_m, mask_res), mask_res)
+
+
+def fetch_chm_tile(tx, ty, mask_res=512, z=16):
+    """Sample the Meta/WRI canopy COGs on the same edge-inclusive Mercator grid."""
+    return _fetch_chm_grid(*_project_tile_grid(tx, ty, mask_res, z), mask_res)
+
+
+def _fetch_chm_grid(xs, ys, bounds, mask_res):
+    west, south, east, north = bounds
     margin = 2.0
     sw = mercator_to_lonlat(west-margin, south-margin)
     ne = mercator_to_lonlat(east+margin, north+margin)
@@ -391,6 +474,23 @@ def fetch_osm(center_lat, center_lon, size_m):
     half = size_m / 2 + 25
     south, west = enu_to_wgs84(-half, -half, center_lat, center_lon)
     north, east = enu_to_wgs84(half, half, center_lat, center_lon)
+    return _fetch_osm_bbox(south, west, north, east)
+
+
+def fetch_osm_tile(tx, ty, z=16, margin_m=25.0):
+    """Fetch Overpass elements within the tile plus a ground-distance margin."""
+    return _fetch_osm_tiles([(tx, ty)], z, margin_m)
+
+
+def _fetch_osm_tiles(tiles, z, margin_m):
+    bounds = [tile_wgs84_bounds(x, y, z) for x, y in tiles]
+    south, west, north, east = zip(*bounds)
+    south, west = enu_to_wgs84(-margin_m, -margin_m, min(south), min(west))
+    north, east = enu_to_wgs84(margin_m, margin_m, max(north), max(east))
+    return _fetch_osm_bbox(south, west, north, east)
+
+
+def _fetch_osm_bbox(south, west, north, east):
     bbox = f"({south},{west},{north},{east})"
     filters = ['["building"]', '["building:part"]', '["highway"]', '["railway"]',
                '["bridge"]', '["man_made"="bridge"]', '["layer"]',
@@ -529,7 +629,7 @@ def _road_dimensions(tags):
     return road, trail, width, radius, major
 
 
-def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res, arena=None):
+def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res, arena=None, project_fn=None):
     excluded, clip_excluded, water, soft = (bytearray(res * res) for _ in range(4))
     # Legacy multipolygons sometimes repeat their area tags on a closed outer way.
     member_tags = {}
@@ -547,7 +647,8 @@ def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res, arena=N
             points = []
             for p in part.get("geometry", []) + [None]:
                 if p:
-                    points.append(wgs84_to_enu(p["lat"], p["lon"], center_lat, center_lon))
+                    points.append(project_fn(p["lat"], p["lon"]) if project_fn else
+                                  wgs84_to_enu(p["lat"], p["lon"], center_lat, center_lon))
                 else:
                     if len(points) >= 2:
                         groups["inner" if part.get("role") == "inner" else "outer"].append(points)
@@ -833,6 +934,29 @@ def select_datum_anchors(chm, dem, exclusions, size_m, mask_res, dem_res, arena_
             if len(anchors) == 80:
                 break
     return anchors
+
+
+def _supplement_tile_anchors(anchors, chm, dem, excluded, texture, size_m, n, d):
+    """Keep clean arena anchors, then try flat open ground, then the least covered DEM vertices."""
+    for point in select_datum_anchors(chm, dem, excluded, size_m, n, d):
+        if point not in anchors:
+            anchors.append(point)
+            if len(anchors) == 5:
+                return
+
+    def rank(point):
+        u, v, _ = point
+        j = round(v*(n-1))*n + round(u*(n-1))
+        separation = min(((u-a)**2+(v-b)**2 for a, b, _ in anchors),
+                         default=-((u-.5)**2+(v-.5)**2))
+        return excluded[j], chm[j], -texture[4*j+1], -separation
+
+    candidates = [(x/(d-1), y/(d-1), dem[y*d+x]) for y in range(d) for x in range(d)]
+    candidates = [point for point in candidates if point not in anchors]
+    while candidates and len(anchors) < 5:
+        best = min(candidates, key=rank)
+        anchors.append(best)
+        candidates.remove(best)
 
 
 def _edt_line(values, np):
@@ -1136,12 +1260,12 @@ def _add_road(layers, path, tags, radius, major, trail, closed_area, size_m):
                                     2*radius, sidewalk, points[i:i+65535]))
 
 
-def _crosswalks(elements, lat, lon, size_m, roads, endpoints):
+def _crosswalks(elements, lat, lon, size_m, roads, endpoints, project_fn=None):
     candidates = []
     for e in elements:
         highway = e.get("tags", {}).get("highway")
         if e.get("type") == "node" and highway in ("crossing", "traffic_signals"):
-            p = wgs84_to_enu(e["lat"], e["lon"], lat, lon)
+            p = project_fn(e["lat"], e["lon"]) if project_fn else wgs84_to_enu(e["lat"], e["lon"], lat, lon)
             if max(map(abs, p)) <= size_m/2:
                 candidates.append((p, 1 if highway == "crossing" else 2, 0))
     for group in endpoints.values():
@@ -1184,14 +1308,14 @@ def infer_biome(lat, lon):
     return 0 if 36 <= lat <= 39 and -124 <= lon <= -121 else 1
 
 
-def _plant_metadata(elements, lat, lon, size_m, trees, shrubs):
+def _plant_metadata(elements, lat, lon, size_m, trees, shrubs, project_fn=None):
     biome = infer_biome(lat, lon)
     nodes = {}
     for e in elements:
         tags = e.get("tags", {})
         if e.get("type") != "node" or tags.get("natural") != "tree":
             continue
-        x, y = wgs84_to_enu(e["lat"], e["lon"], lat, lon)
+        x, y = project_fn(e["lat"], e["lon"]) if project_fn else wgs84_to_enu(e["lat"], e["lon"], lat, lon)
         name = next((tags[k].strip() for k in ("species", "genus", "species:en") if tags.get(k, "").strip()), "")
         name = name.encode()[:120].decode(errors="ignore")
         nodes.setdefault((math.floor(x/8), math.floor(y/8)), []).append(
@@ -1217,13 +1341,13 @@ def _plant_metadata(elements, lat, lon, size_m, trees, shrubs):
     return dict(default_biome=biome, species_table=species, tree_meta=records[:len(trees)], shrub_meta=records[len(trees):])
 
 
-def rasterize_arena(chm, elements, lat, lon, size_m, n, extra=None):
+def rasterize_arena(chm, elements, lat, lon, size_m, n, extra=None, project_fn=None):
     """RGBA rows follow v1, starting at southwest, columns east and rows north."""
     layers = {k: bytearray(n*n) for k in ("footprint", "edge", "road", "street", "path", "line")}
     layers["features"] = []
     if extra is not None:
         layers.update(heights=bytearray(n*n), roads=[], endpoints={})
-    masks = _rasterize_osm_layers(elements, lat, lon, size_m, n, layers)
+    masks = _rasterize_osm_layers(elements, lat, lon, size_m, n, layers, project_fn)
     excluded, _, water, _ = masks
     buildings, edge = layers["footprint"], layers["edge"]
     road, street = layers["road"], layers["street"]
@@ -1260,28 +1384,32 @@ def rasterize_arena(chm, elements, lat, lon, size_m, n, extra=None):
     if extra is not None:
         roads = sorted(layers["roads"])
         extra.update(arena_extra_rgba=_extra_texture(chm, layers, n, size_m),
-                     roads=roads, crosswalks=_crosswalks(elements, lat, lon, size_m, roads, layers["endpoints"]))
+                     roads=roads, crosswalks=_crosswalks(elements, lat, lon, size_m, roads, layers["endpoints"], project_fn))
     return bytes(texture), corridor, layers["features"], masks
 
 
 def build_greenery_data(chm, dem, osm_features, center_lat, center_lon, size_m, mask_res, dem_res,
-                        arena=False, *, legacy_arena=None):
+                        arena=False, *, legacy_arena=None, project_fn=None):
+    """Build pack records. An optional project_fn(lat, lon) returns local east and north metres."""
     n = mask_res
     if len(chm) != n*n or len(dem) != dem_res*dem_res:
         raise ValueError("CHM or DEM dimensions do not match resolution")
     extra = {}
     if arena or legacy_arena is not None:
         texture, _, features, masks = legacy_arena or rasterize_arena(
-            chm, osm_features, center_lat, center_lon, size_m, n, extra)
+            chm, osm_features, center_lat, center_lon, size_m, n, extra, project_fn)
         extra.update(arena_rgba=texture, arena_flags=14 if arena else 1, sdf_range_m=8.,
                      arena_version=3 if arena else 2, buildings=extract_buildings(features, dem, dem_res, size_m))
     else:
-        masks = _rasterize_osm_layers(osm_features, center_lat, center_lon, size_m, n)
+        masks = _rasterize_osm_layers(osm_features, center_lat, center_lon, size_m, n, project_fn=project_fn)
     excluded, clip_excluded, water, soft = masks
     trees, shrubs = extract_crowns(chm, excluded, size_m, n, soft)
     anchors = select_datum_anchors(chm, dem, excluded, size_m, n, dem_res, texture if arena else None, soft)
+    preferred = len(anchors)
+    if arena and project_fn is not None and preferred < 5:
+        _supplement_tile_anchors(anchors, chm, dem, excluded, texture, size_m, n, dem_res)
     if arena:
-        extra.update(_plant_metadata(osm_features, center_lat, center_lon, size_m, trees, shrubs))
+        extra.update(_plant_metadata(osm_features, center_lat, center_lon, size_m, trees, shrubs, project_fn))
     step = size_m / (n - 1)
     mask = bytearray(b"\0\0\0\xff" * (n*n))
     canopy = bytes(255 if h >= 2 else 0 for h in chm)
@@ -1325,9 +1453,9 @@ def build_greenery_data(chm, dem, osm_features, center_lat, center_lon, size_m, 
                  clip_only_pixels=sum(1 for e, c in zip(excluded, clip_excluded) if e and not c),
                  water_pixels=sum(water), soft_pixels=sum(soft))
     if arena:
-        roads = sum(texture[4*(round(v*(n-1))*n+round(u*(n-1)))] == 216 for u, v, _ in anchors)
+        roads = sum(texture[4*(round(v*(n-1))*n+round(u*(n-1)))] == 216 for u, v, _ in anchors[:preferred])
         stats.update(roads=len(extra["roads"]), crosswalks=len(extra["crosswalks"]), species=len(extra["species_table"]),
-                     anchor_road_count=roads, anchor_park_count=len(anchors)-roads, anchor_other_count=0)
+                     anchor_road_count=roads, anchor_park_count=preferred-roads, anchor_other_count=len(anchors)-preferred)
     return dict(mask=bytes(mask), dem=dem, anchors=anchors, trees=trees, shrubs=shrubs,
                 stats=stats, water=water, exclusions=excluded, clip_excluded=clip_excluded, chm=chm,
                 center_lat=center_lat, center_lon=center_lon, size_m=size_m, mask_res=n, dem_res=dem_res, **extra)
@@ -1636,13 +1764,152 @@ def render_preview_png(pack, compressed_size=None):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
+def _write_pack(pack, out, preview, verify):
+    data = encode_pack(pack)
+    decoded = decode_pack(data)
+    n = pack["mask_res"]
+    for key in ("trees", "shrubs"):
+        for u, v, *_ in decoded[key]:
+            if pack["exclusions"][round(v*(n-1))*n + round(u*(n-1))]:
+                raise ValueError(f"{key} center inside an exclusion")
+    if verify:
+        if decoded["mask"] != pack["mask"]:
+            raise ValueError("mask round-trip failed")
+        for key, record in (("anchors", _ANCHOR), ("trees", _CROWN), ("shrubs", _CROWN)):
+            if decoded[key] != [record.unpack(record.pack(*point)) for point in pack[key]]:
+                raise ValueError(f"{key} round-trip failed")
+        if pack.get("arena_version") == 3:
+            for key in ("arena_extra_rgba", "species_table", "default_biome", "tree_meta", "shrub_meta", "arena_flags"):
+                if decoded[key] != pack[key]:
+                    raise ValueError(f"{key} round-trip failed")
+            for expected, actual in zip(pack["roads"], decoded["roads"], strict=True):
+                points = expected[-1]
+                header = _ROAD.unpack(_ROAD.pack(*expected[:4], len(points), *expected[4:6]))
+                if actual[:6] != header[:4]+header[5:] or actual[6] != [_VERTEX.unpack(_VERTEX.pack(*v)) for v in points]:
+                    raise ValueError("arena road round-trip failed")
+            if decoded["crosswalks"] != [_CROSSING.unpack(_CROSSING.pack(*c)) for c in pack["crosswalks"]]:
+                raise ValueError("arena crosswalk round-trip failed")
+        if "arena_rgba" in pack:
+            if decoded["arena_rgba"] != pack["arena_rgba"]:
+                raise ValueError("arena texture round-trip failed")
+            for expected, actual in zip(pack["buildings"], decoded["buildings"], strict=True):
+                height, base, seed, vertices = expected
+                header = _BUILDING.unpack(_BUILDING.pack(height, base, seed, len(vertices)))
+                if actual[:3] != header[:3] or actual[3] != [_VERTEX.unpack(_VERTEX.pack(*v)) for v in vertices]:
+                    raise ValueError("arena building round-trip failed")
+        dem = pack["dem"]
+        tolerance = (max(dem) - min(dem))/65535 + max(1, max(map(abs, dem))) * 1e-7
+        if any(abs(a-b) > tolerance for a, b in zip(dem, decoded["dem"], strict=True)):
+            raise ValueError("DEM round-trip failed")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(data)
+    if preview:
+        preview.parent.mkdir(parents=True, exist_ok=True)
+        preview.write_bytes(render_preview_png(pack, decoded["compressed_size"]))
+    sizes = {key: decoded[key] for key in ("compressed_size", "uncompressed_size")}
+    print(json.dumps(dict(pack["stats"], **sizes, excluded_centers=0)))
+    return sizes
+
+
+def _write_meta(paths):
+    assets = Path(__file__).resolve().parents[1] / "src/GoogleEarthViewer/Assets"
+    used = set()
+    existing = set(assets.rglob("*.meta"))
+    metas = [Path(str(path) + ".meta") for path in paths]
+    existing.update(meta for meta in metas if meta.exists())
+    for meta in existing:
+        with meta.open(encoding="utf-8-sig") as stream:
+            for line in stream:
+                if line.startswith("guid:"):
+                    used.add(line[5:].strip().lower())
+                    break
+    for path, meta in zip(paths, metas):
+        if meta.exists():
+            continue
+        guid = uuid.uuid4().hex
+        while guid in used:
+            guid = uuid.uuid4().hex
+        used.add(guid)
+        importer = "folderAsset: yes\nDefaultImporter" if path.is_dir() else "TextScriptImporter"
+        with meta.open("x", encoding="utf-8") as stream:
+            stream.write(f"fileFormatVersion: 2\nguid: {guid}\n{importer}:\n"
+                         "  externalObjects: {}\n  userData:\n  assetBundleName:\n  assetBundleVariant:\n")
+
+
+def _tile_pairs(value):
+    numbers = [int(part) for part in re.split("[,;]", value)]
+    if len(numbers) % 2 or any(not 0 <= v < 65536 for v in numbers):
+        raise ValueError("expected z16 tile pairs X,Y in range 0..65535")
+    return list(zip(numbers[::2], numbers[1::2]))
+
+
+def _build_tiles(args):
+    if args.tile:
+        pairs = _tile_pairs(args.tile)
+        if len(pairs) != 1:
+            raise ValueError("--tile expects a single X,Y pair")
+        center = pairs[0]
+    else:
+        center = latlon_to_tile(args.lat, args.lon)
+    if args.grid is not None and not re.fullmatch(r"\d+[xX]\d+", args.grid):
+        raise ValueError("--grid expects WxH")
+    width, height = map(int, (args.grid or "1x1").lower().split("x"))
+    x, y = center
+    left, top = x-width//2, y-height//2
+    if min(width, height) < 1 or min(left, top) < 0 or max(left+width, top+height) > 65536:
+        raise ValueError("grid must be positive and fit within zoom 16")
+    tiles = [(i, j) for j in range(top, top+height) for i in range(left, left+width)]
+    if args.extra_tiles is not None:
+        tiles = list(dict.fromkeys(tiles + _tile_pairs(args.extra_tiles)))
+    batch = bool(args.grid or args.extra_tiles)
+    folder = args.out if batch else args.out.parent
+    outputs = [folder / f"z16_{i}_{j}.bytes" if batch else args.out for i, j in tiles]
+    manifest = args.manifest or (folder / "z16_manifest.json" if batch else None)
+    paths = outputs + ([manifest] if manifest else [])
+    targets = paths + ([args.preview] if args.preview else [])
+    if any(path.suffix.lower() == ".meta" for path in targets):
+        raise ValueError("output paths cannot overwrite Unity metadata")
+    if len({path.resolve() for path in targets}) != len(targets):
+        raise ValueError("pack, manifest and preview paths must be distinct")
+    osm = _fetch_osm_tiles(tiles, 16, 50) if batch else fetch_osm_tile(*center)
+    entries = []
+    for (tx, ty), out in zip(tiles, outputs):
+        lat, lon = tile_center_latlon(tx, ty)
+        east, north = tile_ground_size_m(tx, ty)
+
+        def project(lat, lon):
+            return mercator_to_tile_local(*lonlat_to_mercator(lon, lat), tx, ty, east)
+
+        chm = fetch_chm_tile(tx, ty, args.mask_res)
+        dem = fetch_dem_tile(tx, ty, args.dem_res)
+        pack = build_greenery_data(chm, dem, osm, lat, lon, east, args.mask_res, args.dem_res,
+                                   arena=True, project_fn=project)
+        sizes = _write_pack(pack, out, args.preview if (tx, ty) == center else None, args.verify)
+        entries.append(dict(x=tx, y=ty, filename=out.name, center_lat=lat, center_lon=lon,
+                            mercator_bounds=tile_mercator_bounds(tx, ty), wgs84_bounds=tile_wgs84_bounds(tx, ty),
+                            size_east_m=east, size_north_m=north, mask_res=args.mask_res, dem_res=args.dem_res,
+                            stats=pack["stats"], **sizes))
+    if manifest:
+        document = dict(zoom=16, center_tile=center, grid=[width, height], tiles=entries)
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    if args.write_meta:
+        _write_meta([folder.resolve(), *paths])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Build a GRPK greenery pack where USGS 3DEP terrain is available.")
-    parser.add_argument("--lat", type=float, required=True)
-    parser.add_argument("--lon", type=float, required=True)
+    parser.add_argument("--lat", type=float)
+    parser.add_argument("--lon", type=float)
+    parser.add_argument("--tile-z16", action="store_true", help="Build a zoom-16 GRPK v3 tile")
+    parser.add_argument("--tile", metavar="X,Y", help="Tile coordinates instead of --lat and --lon")
+    parser.add_argument("--grid", metavar="WxH", help="Write a centered grid into the --out directory")
+    parser.add_argument("--extra-tiles", metavar="X,Y;X,Y", help="Include additional tiles in the batch")
+    parser.add_argument("--manifest", type=Path, help="Override the batch z16_manifest.json path")
+    parser.add_argument("--write-meta", action="store_true", help="Create missing Unity asset metadata")
     parser.add_argument("--size-m", type=float, default=1024)
-    parser.add_argument("--mask-res", type=int, default=1024)
-    parser.add_argument("--dem-res", type=int, default=257)
+    parser.add_argument("--mask-res", type=int)
+    parser.add_argument("--dem-res", type=int)
     parser.add_argument("--out", type=Path, required=True)
     arena = parser.add_mutually_exclusive_group()
     arena.add_argument("--arena", action="store_true", help="Emit GRPK v3 with raw terrain and arena metadata")
@@ -1650,12 +1917,32 @@ def main(argv=None):
     parser.add_argument("--preview", type=Path)
     parser.add_argument("--verify", action="store_true", help="Check decoded records and DEM quantization")
     args = parser.parse_args(argv)
-    if not (-85 < args.lat < 85 and -180 <= args.lon <= 180):
-        parser.error("invalid geographic coordinates for Web Mercator")
+    if not args.tile_z16 and any((args.tile, args.grid, args.extra_tiles, args.manifest, args.write_meta)):
+        parser.error("tile options require --tile-z16")
+    if args.tile_z16 and args.arena_v2:
+        parser.error("--tile-z16 requires GRPK v3")
+    if args.tile is not None:
+        if args.lat is not None or args.lon is not None or not args.tile:
+            parser.error("choose either --tile X,Y or --lat and --lon")
+    elif args.lat is None or args.lon is None:
+        parser.error("--lat and --lon are required unless using --tile")
+    else:
+        valid_lat = -90 <= args.lat <= 90 if args.tile_z16 else -85 < args.lat < 85
+        if not valid_lat or not -180 <= args.lon <= 180:
+            parser.error("invalid geographic coordinates for Web Mercator")
+    if args.mask_res is None:
+        args.mask_res = 512 if args.tile_z16 else 1024
+    if args.dem_res is None:
+        args.dem_res = 129 if args.tile_z16 else 257
     if not math.isfinite(args.size_m) or args.size_m <= 0 or min(args.mask_res, args.dem_res) < 2:
         parser.error("size must be positive and resolutions must be at least 2")
     if args.preview and args.out.resolve() == args.preview.resolve():
         parser.error("choose different paths for pack and preview")
+    if args.tile_z16:
+        try:
+            return _build_tiles(args)
+        except (OSError, ValueError, RuntimeError) as error:
+            parser.error(str(error))
     area = args.lat, args.lon, args.size_m
     try:
         chm = fetch_chm(*area, args.mask_res)
@@ -1668,49 +1955,7 @@ def main(argv=None):
         legacy = rasterize_arena(chm, osm, *area, args.mask_res)
         dem = smooth_road_dem(dem, args.dem_res, legacy[1], args.mask_res)
     pack = build_greenery_data(chm, dem, osm, *area, args.mask_res, args.dem_res, arena=args.arena, legacy_arena=legacy)
-    data = encode_pack(pack)
-    decoded = decode_pack(data)
-    n = args.mask_res
-    for key in ("trees", "shrubs"):
-        for u, v, *_ in decoded[key]:
-            if pack["exclusions"][round(v*(n-1))*n + round(u*(n-1))]:
-                raise ValueError(f"{key} center inside an exclusion")
-    if args.verify:
-        if decoded["mask"] != pack["mask"]:
-            raise ValueError("mask round-trip failed")
-        for key, record in (("anchors", _ANCHOR), ("trees", _CROWN), ("shrubs", _CROWN)):
-            if decoded[key] != [record.unpack(record.pack(*point)) for point in pack[key]]:
-                raise ValueError(f"{key} round-trip failed")
-        if args.arena:
-            for key in ("arena_extra_rgba", "species_table", "default_biome", "tree_meta", "shrub_meta", "arena_flags"):
-                if decoded[key] != pack[key]:
-                    raise ValueError(f"{key} round-trip failed")
-            for expected, actual in zip(pack["roads"], decoded["roads"], strict=True):
-                points = expected[-1]
-                header = _ROAD.unpack(_ROAD.pack(*expected[:4], len(points), *expected[4:6]))
-                if actual[:6] != header[:4]+header[5:] or actual[6] != [_VERTEX.unpack(_VERTEX.pack(*v)) for v in points]:
-                    raise ValueError("arena road round-trip failed")
-            if decoded["crosswalks"] != [_CROSSING.unpack(_CROSSING.pack(*c)) for c in pack["crosswalks"]]:
-                raise ValueError("arena crosswalk round-trip failed")
-        if args.arena or args.arena_v2:
-            if decoded["arena_rgba"] != pack["arena_rgba"]:
-                raise ValueError("arena texture round-trip failed")
-            for expected, actual in zip(pack["buildings"], decoded["buildings"], strict=True):
-                height, base, seed, vertices = expected
-                header = _BUILDING.unpack(_BUILDING.pack(height, base, seed, len(vertices)))
-                if actual[:3] != header[:3] or actual[3] != [_VERTEX.unpack(_VERTEX.pack(*v)) for v in vertices]:
-                    raise ValueError("arena building round-trip failed")
-        dem = pack["dem"]
-        tolerance = (max(dem) - min(dem))/65535 + max(1, max(map(abs, dem))) * 1e-7
-        if any(abs(a-b) > tolerance for a, b in zip(dem, decoded["dem"], strict=True)):
-            raise ValueError("DEM round-trip failed")
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_bytes(data)
-    if args.preview:
-        args.preview.parent.mkdir(parents=True, exist_ok=True)
-        args.preview.write_bytes(render_preview_png(pack, decoded["compressed_size"]))
-    print(json.dumps(dict(pack["stats"], compressed_size=decoded["compressed_size"],
-                          uncompressed_size=decoded["uncompressed_size"], excluded_centers=0)))
+    _write_pack(pack, args.out, args.preview, args.verify)
 
 
 if __name__ == "__main__":
