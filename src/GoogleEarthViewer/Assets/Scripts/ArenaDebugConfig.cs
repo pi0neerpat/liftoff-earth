@@ -20,6 +20,8 @@ namespace LiftoffPassthru
         {
             public ArenaMode Mode = ArenaMode.Off;
             public bool LinearFilmicLighting = true;
+            public bool PostProcessSsaoBloom = true;
+            public bool Phase3Streaming = true;
             public int ShadowQualityLevel = 2;
             public int MsaaLevel = 2;
             public bool SkyIblReflections = true;
@@ -48,6 +50,16 @@ namespace LiftoffPassthru
         {
             get => Current.LinearFilmicLighting;
             set => Set(ref Current.LinearFilmicLighting, value);
+        }
+        public static bool PostProcessSsaoBloom
+        {
+            get => Current.PostProcessSsaoBloom;
+            set => Set(ref Current.PostProcessSsaoBloom, value);
+        }
+        public static bool Phase3Streaming
+        {
+            get => Current.Phase3Streaming;
+            set => Set(ref Current.Phase3Streaming, value);
         }
         public static int ShadowQualityLevel
         {
@@ -225,6 +237,8 @@ namespace LiftoffPassthru
             {
                 Mode = state.Mode;
                 LinearFilmicLighting = state.LinearFilmicLighting;
+                PostProcessSsaoBloom = state.PostProcessSsaoBloom;
+                Phase3Streaming = state.Phase3Streaming;
                 ShadowQualityLevel = state.ShadowQualityLevel;
                 MsaaLevel = state.MsaaLevel;
                 SkyIblReflections = state.SkyIblReflections;

@@ -32,6 +32,7 @@ namespace LiftoffPassthru
         }
 
         private Camera _cam;
+        private ArenaPostProcess _postProcess;
         private Vector3 _lastFpvCamPos;
         private Quaternion _lastFpvCamRot;
         private float _lastFpvFov, _lastFpvNear;
@@ -81,8 +82,21 @@ namespace LiftoffPassthru
                 _cam.fieldOfView = 70f;
                 _cam.transform.position = new Vector3(0f, 1.7f, -2f);
             }
-            _cam.allowHDR = false;
+            _postProcess = _cam.gameObject.GetComponent<ArenaPostProcess>();
+            if (!_postProcess) _postProcess = _cam.gameObject.AddComponent<ArenaPostProcess>();
+            ArenaDebugConfig.OnChanged += SyncPostProcess;
+            SyncPostProcess();
+        }
+
+        private void SyncPostProcess()
+        {
+            if (!_cam) return;
+            bool postEnabled = ArenaDebugConfig.PostProcessSsaoBloom;
+            _cam.allowHDR = postEnabled;
             _cam.allowMSAA = false;
+            _cam.depthTextureMode = postEnabled ? (_cam.depthTextureMode | DepthTextureMode.Depth)
+                : (_cam.depthTextureMode & ~DepthTextureMode.Depth);
+            if (_postProcess) _postProcess.enabled = postEnabled;
         }
 
         private void Update()
@@ -177,6 +191,14 @@ namespace LiftoffPassthru
 
         private void OnDestroy()
         {
+            ArenaDebugConfig.OnChanged -= SyncPostProcess;
+            // The Viewer camera can outlive the FlightCamera host.
+            if (_postProcess) _postProcess.enabled = false;
+            if (_cam)
+            {
+                _cam.allowHDR = false;
+                _cam.depthTextureMode &= ~DepthTextureMode.Depth;
+            }
             ResetFlightCursor();
             if (_teleportArrowGo) Destroy(_teleportArrowGo);
             if (_teleportArrowMesh) Destroy(_teleportArrowMesh);
