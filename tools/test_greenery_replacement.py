@@ -314,6 +314,11 @@ class SourceContracts(unittest.TestCase):
             self.assertEqual(terrain.count(derivative), 1)
             self.assertLess(terrain.index(derivative), clip)
         self.assertLess(clip, terrain.index("half3 lighting"))
+        shadow = terrain.split('Tags { "LightMode"="ShadowCaster" }', 1)[1]
+        self.contains(shadow, "#pragma multi_compile_shadowcaster", "TRANSFER_SHADOW_CASTER_NORMALOFFSET(o)",
+                      "cross(ddx(wp), ddy(wp))", "distance(wp, _WorldSpaceCameraPos) < 550.0",
+                      "tex2Dlod(_baseColorTexture, float4(i.uv, 0, 0))", "GreeneryClip(wp, albedo.rgb, worldN)",
+                      "SHADOW_CASTER_FRAGMENT(i)")
         self.contains(terrain, "float3 N = worldN", "UNITY_SHADOW_ATTENUATION(i, i.worldPos)",
                       "half weight = ArenaFade(q.xz)", "dh >= -0.5 && dh <= 1.2",
                       "lerp(0.64h, 1.0h, smoothstep(0.0, 1.2, dh))")
@@ -356,7 +361,9 @@ class SourceContracts(unittest.TestCase):
         self.contains(tour, "yield return CaptureFultonArena(home)", "fulton_street", "fulton_seam",
                       "fulton_overview", "_option3_modular", "_option4_hybrid", "new float[18]", "_report.arenaPerf.Add",
                       "ArenaPerf mode=", "fps={perf.fps")
-        self.assertRegex(tour, r"yield return CaptureFultonViews\(region\);\s*WriteReport\(\);")
+        self.assertRegex(tour, r'yield return CaptureFultonViews\(region\);\s*if \(!_fultonOnly && !_arenaSweep\)\s*WriteReport\("report_fulton.json"\);')
+        self.assertEqual(tour.count("WriteReport();"), 1)
+        self.contains(tour, 'WriteReport(string filename = "report.json")', "Path.Combine(_outDir, filename)")
 
     def test_fulton_inspection_views(self):
         tour = (ASSETS / "Scripts/UiTourRunner.cs").read_text()
@@ -372,16 +379,20 @@ class SourceContracts(unittest.TestCase):
                       "westTimeout = Mathf.Min(45f, RemainingSeconds)", "westDeadline = Time.realtimeSinceStartup + westTimeout",
                       "WaitForMapFullyLoaded(westTimeout)",
                       "if (WorldTiles.GroundAt(worldEye.x, worldEye.z", "mainOnly: true", "frame.inverse",
-                      "westEdgeDem + 18f", "-750f", "-685f", "dx = -0.70710678f", "dz = 0.70710678f",
+                      "region.SampleArenaDem(-750f, 88f)", "new Vector3(-750f, westEdgeDem + 18f, 88f)",
+                      "new Vector3(-685f, westEdgeDem + 6f, 92f)", "!ArenaTileStreamer.Instance.ReadyForFocus",
+                      "streamer.StreamingActive", "streamer.SampleArenaDem(sEye.x, sEye.z)",
+                      "streamer.SampleArenaDem(sAim.x, sAim.z)", "eye.y = localEyeDem + 5f", "aim.y = localAimDem + 6f",
+                      "dx = -0.70710678f", "dz = 0.70710678f",
                       "220f + dx * d, eyeY, -180f + dz * d", "220f, 9f, -180f, 54f",
                       "eye.y = localEyeGround + 5f", "aim.y = localEyeGround + 6f",
                       "if (WorldTiles.GroundAt(worldAim.x, worldAim.z", "Mathf.Abs(localAimGround - localEyeGround) <= 8f",
                       "aim.y = localAimGround + 6f", "eye.y = westEdgeDem + 5f", "aim.y = westEdgeDem + 6f",
                       "Mathf.Max(10f, Mathf.Min(18f, westDeadline - Time.realtimeSinceStartup))")
-        for direction, x, z, aim_x, aim_z in (("n", -12, 340, -12, 300), ("e", 36, 185, -4, 185),
-                                               ("s", -12, 128, -12, 168), ("w", -60, 185, -20, 185)):
-            self.assertIn(f'"fulton_bldg_{direction}", FultonAimPose(region, {x}f, 7.5f, {z}f, '
-                          f'{aim_x}f, 5f, {aim_z}f, 66f)', views)
+        for direction, x, z, aim_x, aim_z in (("n", -18, 340, -18, 300), ("e", 36, 185, -4, 185),
+                                               ("s", -18, 132, -18, 168), ("w", -60, 185, -20, 185)):
+            self.assertIn(f'"fulton_bldg_{direction}", FultonAimPose(region, {x}f, 8.5f, {z}f, '
+                          f'{aim_x}f, 6f, {aim_z}f, 66f)', views)
         for distance, height in ((180, 12), (135, 10.5), (70, 8.5), (45, 7.5), (20, 6)):
             self.assertIn(f'("fulton_tree_d{distance}", {distance}f, {height}f)', views)
 
