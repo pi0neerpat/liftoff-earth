@@ -83,7 +83,7 @@ Shader "Liftoff/ArenaTerrain"
                 #ifdef UNITY_COLORSPACE_GAMMA
                     c = GammaToLinearSpace(c);
                 #endif
-                c = 4.15 * c / (1.0 + 3.15 * c) * half3(.97,1,1.035);
+                c = 4.15 * c / (1.0 + 3.15 * c) * half3(1.0,0.995,0.985);
                 #ifdef UNITY_COLORSPACE_GAMMA
                     return LinearToGammaSpace(c);
                 #else
@@ -202,7 +202,7 @@ Shader "Liftoff/ArenaTerrain"
                     float curb = (1.0 - smoothstep(0.0, 0.14, abs(wRoad - 0.5))) * smoothstep(0.0, 0.3, wSide);
                     road *= 1.0 - 0.24 * curb;
                     concrete = lerp(concrete, half3(201,197,188), curb);
-                    half3 woodland = lerp(half3(42,56,31), half3(58,74,39), variation) * (1.0 - 0.32 * smoothstep(2.0, 19.0, chm));
+                    half3 woodland = lerp(half3(42,56,31), half3(58,74,39), variation) * (1.0 - 0.14 * smoothstep(2.0, 19.0, chm));
                     half3 lawn = lerp(half3(62,88,41), half3(84,110,54), variation);
                     half3 ground = soft.x * woodland + soft.y * lawn + hard.z * (half3(142,134,118) + grain * 12.0);
                     ground *= 1.0 + (variation - 0.5) * 0.18 + (detail - 0.5) * detailWeight * 0.12;
@@ -230,14 +230,26 @@ Shader "Liftoff/ArenaTerrain"
                     float groove = max(joint.x, joint.y);
                     float tint = (GreeneryHash(floor(slab)) * 2 - 1) * (1 - smoothstep(.08, .4, max(aa.x, aa.y)));
                     half3 concreteTint = (1 - .30 * groove) * (1 + tint * half3(.063,.05,.037));
-                    half3 woodTint = half3(1.02,1.02,1.0) * (1.0 - 0.28 * smoothstep(2.0, 19.0, chm));
+                    half3 woodTint = half3(1.02,1.02,1.0) * (1.0 - 0.12 * smoothstep(2.0, 19.0, chm));
+                    float lawnWeight = id0 == 0 ? w0 : (id1 == 0 ? w1 : 0);
+                    half3 lawnTint = half3(1.0,1.0,0.98);
+                    float lawnRoughness = .90;
+                    UNITY_BRANCH if (lawnWeight > 0)
+                    {
+                        float meadow = GreeneryNoise(p / 18.0) - .5;
+                        float clump = GreeneryNoise(rotated / 3.5) - .5;
+                        float clover = (GreeneryNoise(p / .7) - .5) * detailWeight;
+                        lawnTint += meadow * half3(.20,.12,.03) + clump * half3(.05,.18,.09)
+                                  + clover * half3(-.09,.14,.04);
+                        lawnRoughness += .05 * clump - .03 * clover;
+                    }
                     float2 perturb;
                     // Explicit gradients keep mip selection stable across divergent material branches.
                     UNITY_BRANCH if (id0 == 0)
                     {
-                        albedo = tex2Dgrad(_ArenaGrassTex, p/2.0, dpDx/2.0, dpDy/2.0).rgb * half3(1.0,1.0,0.98) * w0;
+                        albedo = tex2Dgrad(_ArenaGrassTex, p/2.0, dpDx/2.0, dpDy/2.0).rgb * lawnTint * w0;
                         perturb = UnpackNormal(tex2Dgrad(_ArenaGrassNorm, p/2.0, dpDx/2.0, dpDy/2.0)).xy * w0;
-                        roughness = .90 * w0;
+                        roughness = lawnRoughness * w0;
                     }
                     else if (id0 == 1)
                     {
@@ -247,7 +259,7 @@ Shader "Liftoff/ArenaTerrain"
                     }
                     else if (id0 == 2)
                     {
-                        albedo = tex2Dgrad(_ArenaGravelTex, p/3.0, dpDx/3.0, dpDy/3.0).rgb * half3(0.92,0.93,0.95) * w0;
+                        albedo = tex2Dgrad(_ArenaGravelTex, p/3.0, dpDx/3.0, dpDy/3.0).rgb * half3(0.98,0.975,0.96) * w0;
                         perturb = UnpackNormal(tex2Dgrad(_ArenaGravelNorm, p/3.0, dpDx/3.0, dpDy/3.0)).xy * w0;
                         roughness = .86 * w0;
                     }
@@ -259,7 +271,7 @@ Shader "Liftoff/ArenaTerrain"
                     }
                     else
                     {
-                        albedo = tex2Dgrad(_ArenaAsphaltTex, p/2.0, dpDx/2.0, dpDy/2.0).rgb * half3(0.86,0.89,0.94) * w0;
+                        albedo = tex2Dgrad(_ArenaAsphaltTex, p/2.0, dpDx/2.0, dpDy/2.0).rgb * half3(0.96,0.97,0.98) * w0;
                         perturb = UnpackNormal(tex2Dgrad(_ArenaAsphaltNorm, p/2.0, dpDx/2.0, dpDy/2.0)).xy * w0;
                         roughness = .72 * w0;
                     }
@@ -267,9 +279,9 @@ Shader "Liftoff/ArenaTerrain"
                     {
                         UNITY_BRANCH if (id1 == 0)
                         {
-                            albedo += tex2Dgrad(_ArenaGrassTex, p/2.0, dpDx/2.0, dpDy/2.0).rgb * half3(1.0,1.0,0.98) * w1;
+                            albedo += tex2Dgrad(_ArenaGrassTex, p/2.0, dpDx/2.0, dpDy/2.0).rgb * lawnTint * w1;
                             perturb += UnpackNormal(tex2Dgrad(_ArenaGrassNorm, p/2.0, dpDx/2.0, dpDy/2.0)).xy * w1;
-                            roughness += .90 * w1;
+                            roughness += lawnRoughness * w1;
                         }
                         else if (id1 == 1)
                         {
@@ -279,7 +291,7 @@ Shader "Liftoff/ArenaTerrain"
                         }
                         else if (id1 == 2)
                         {
-                            albedo += tex2Dgrad(_ArenaGravelTex, p/3.0, dpDx/3.0, dpDy/3.0).rgb * half3(0.92,0.93,0.95) * w1;
+                            albedo += tex2Dgrad(_ArenaGravelTex, p/3.0, dpDx/3.0, dpDy/3.0).rgb * half3(0.98,0.975,0.96) * w1;
                             perturb += UnpackNormal(tex2Dgrad(_ArenaGravelNorm, p/3.0, dpDx/3.0, dpDy/3.0)).xy * w1;
                             roughness += .86 * w1;
                         }
@@ -291,7 +303,7 @@ Shader "Liftoff/ArenaTerrain"
                         }
                         else
                         {
-                            albedo += tex2Dgrad(_ArenaAsphaltTex, p/2.0, dpDx/2.0, dpDy/2.0).rgb * half3(0.86,0.89,0.94) * w1;
+                            albedo += tex2Dgrad(_ArenaAsphaltTex, p/2.0, dpDx/2.0, dpDy/2.0).rgb * half3(0.96,0.97,0.98) * w1;
                             perturb += UnpackNormal(tex2Dgrad(_ArenaAsphaltNorm, p/2.0, dpDx/2.0, dpDy/2.0)).xy * w1;
                             roughness += .72 * w1;
                         }
@@ -302,7 +314,7 @@ Shader "Liftoff/ArenaTerrain"
                     half macroTint = lerp(.90, 1.10, macroLuma) + (mid - .5) * .08;
                     float d_bldg = d;
                     albedo *= lerp(0.60, 1.0, smoothstep(-0.5, 1.2, d_bldg)) * macroTint;
-                    roughness = clamp(roughness + lerp(-.08, .08, macroLuma), .18, 1);
+                    roughness = clamp(roughness + lerp(-.08, .08, macroLuma) * (1 - lawnWeight), .18, 1);
                     float3 delta = mul((float3x3)_GreeneryRegionToWorld,float3(perturb.x,0,perturb.y));
                     n = normalize(i.normal + delta*(0.85*detailWeight));
                     fresnel = pow(max(1e-5, 1-saturate(dot(n,view))),4);
@@ -343,6 +355,41 @@ Shader "Liftoff/ArenaTerrain"
                     _EnvFogColor.rgb, _EnvFogParams);
                 // ArenaLighting.cginc owns _ArenaPostProcessActive gating.
                 return half4(ArenaTonemap(result), 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Tags { "LightMode"="ShadowCaster" }
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vertShadow
+            #pragma fragment fragShadow
+            #pragma multi_compile_shadowcaster
+            #include "UnityCG.cginc"
+            #include "GreeneryCommon.cginc"
+
+            struct v2fShadow
+            {
+                V2F_SHADOW_CASTER;
+                float2 region : TEXCOORD1;
+                float normalY : TEXCOORD2;
+            };
+
+            v2fShadow vertShadow(appdata_base v)
+            {
+                v2fShadow o;
+                o.region = v.vertex.xz;
+                o.normalY = UnityObjectToWorldNormal(v.normal).y;
+                TRANSFER_SHADOW_CASTER_NORMALOFFSET(o)
+                return o;
+            }
+
+            float4 fragShadow(v2fShadow i) : SV_Target
+            {
+                if (abs(i.normalY) > 0.001 && GreeneryDither(i.region) >= ArenaFade(i.region)) clip(-1);
+                SHADOW_CASTER_FRAGMENT(i)
             }
             ENDCG
         }

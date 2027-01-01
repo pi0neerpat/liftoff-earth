@@ -80,8 +80,11 @@ namespace LiftoffPassthru
         readonly float[] heights;
         readonly int res, heightRes;
         readonly float size, range;
-        readonly Mesh[] meshes = new Mesh[4];
-        readonly Material[] materials = new Material[4];
+        readonly Mesh mesh;
+        readonly Shader shader;
+        bool disposed;
+        static int materialUsers;
+        static readonly Material[] materials = new Material[4];
         static readonly string[] Surfaces = { "Asphalt", "Sidewalk", "Curb", "Grass", "Woodland", "Gravel", "Macro" };
         static readonly string[] Maps = { "albedo", "normal", "roughness" };
         static readonly string[] Suffix = { "Tex", "Norm", "Rough" };
@@ -116,15 +119,14 @@ namespace LiftoffPassthru
         {
             mask = arenaMask; res = maskRes; heights = dem; heightRes = demRes; size = sizeM; range = sdfRangeM;
             BindGlobalPbrTextures(owner);
-            var shader = Shader.Find("Liftoff/ArenaRoad");
+            shader = Shader.Find("Liftoff/ArenaRoad");
             if (!shader || !shader.isSupported) throw new InvalidOperationException("Missing arena road shader");
             if (roads == null || roads.Length == 0) roads = Extract();
             if (crosswalks != null)
                 foreach (var node in crosswalks)
                     if (node.Kind == 0 || node.Degree >= 3) Junction(node.Position);
 
-            var chunks = new Chunk[4];
-            for (int i = 0; i < 4; i++) chunks[i] = new Chunk();
+            var chunk = new Chunk();
             var spans = new List<(Vector2[] path, int road, Arm first, Arm last)>();
             for (int i = 0; i < roads.Length; i++)
             {
@@ -173,7 +175,6 @@ namespace LiftoffPassthru
             {
                 var arms = junctions[j];
                 arms.Sort((a,b) => Mathf.Atan2(a.dir.y,a.dir.x).CompareTo(Mathf.Atan2(b.dir.y,b.dir.x)));
-                var chunk = chunks[Quadrant(intersections[j])];
                 bool shared = arms.Count >= 3;
                 for (int k = 0; k < arms.Count; k++)
                 {
@@ -188,17 +189,23 @@ namespace LiftoffPassthru
             {
                 var span = spans[i];
                 bool continues = i+1 < spans.Count && spans[i+1].road == span.road;
-                arc = Build(chunks,span.path,roads[span.road],span.road+1,crosswalks,span.first,span.last,arc,continues);
+                arc = Build(chunk,span.path,roads[span.road],span.road+1,crosswalks,span.first,span.last,arc,continues);
                 if (!continues) arc = 0;
             }
             junctions.Clear();
-            for (int i = 0; i < 4; i++)
+            mesh = chunk.Bake();
+            for (int i = 0; i < materials.Length; i++) SurfaceMaterial(i);
+            if (++materialUsers == 1) ArenaDebugConfig.OnChanged += SyncGlobalFlags;
+        }
+
+        Material SurfaceMaterial(int i)
+        {
+            if (!materials[i])
             {
-                meshes[i] = chunks[i].Bake();
                 materials[i] = new Material(shader);
                 materials[i].SetFloat("_SurfaceKind", i);
             }
-            ArenaDebugConfig.OnChanged += SyncGlobalFlags;
+            return materials[i];
         }
 
         void Junction(Vector2 p)
@@ -231,7 +238,6 @@ namespace LiftoffPassthru
         Vector3 Point(Vector2 p, float bias) => new Vector3(p.x, SampleDem(p.x, p.y) + bias, p.y);
         static Vector3 Flat(Vector2 p) => new Vector3(p.x, 0, p.y);
         static Vector2 Right(Vector2 t) => new Vector2(t.y, -t.x);
-        static int Quadrant(Vector2 p) => (p.x > 0 ? 1 : 0) + (p.y > 0 ? 2 : 0);
 
         // A one-cell empty border keeps all eight neighbour reads in bounds.
         const int N = 258;
@@ -488,7 +494,7 @@ namespace LiftoffPassthru
             return arm;
         }
 
-        float Build(Chunk[] chunks, Vector2[] path, RoadPolylineInput road, int seed, CrosswalkInput[] crossings,
+        float Build(Chunk chunk, Vector2[] path, RoadPolylineInput road, int seed, CrosswalkInput[] crossings,
             Arm firstArm, Arm lastArm, float origin, bool continues)
         {
             float half = road.WidthM * .5f, walk = Sidewalk(road);
@@ -508,7 +514,6 @@ namespace LiftoffPassthru
                 float length = Vector2.Distance(a,b);
                 if (length < .001f) continue;
                 Vector2 t = (b-a) / length;
-                var chunk = chunks[Quadrant((a+b)*.5f)];
                 float da = Distance(a, out float ra) - ra, db = Distance(b, out float rb) - rb;
                 const float trim = 3.6f;
                 Color Paint(float distance) => new Color(hash, Mathf.SmoothStep(0, 1, (distance - trim) / 3),
@@ -711,29 +716,33 @@ namespace LiftoffPassthru
 
         internal int Draw(Matrix4x4 fitted, Camera camera, Vector4 sunDir)
         {
-            if (!ArenaDebugConfig.VectorRoadsEnabled) return 0;
+            if (disposed || !mesh || !ArenaDebugConfig.VectorRoadsEnabled) return 0;
             SyncGlobalFlags();
             bool shadowOn = ArenaDebugConfig.ShadowQualityLevel > 0;
             int calls = 0;
             for (int i = 0; i < 4; i++)
             {
-                materials[i].SetVector(Sun,sunDir);
-                var cast = shadowOn && (i == 1 || i == 2) ? ShadowCastingMode.On : ShadowCastingMode.Off;
-                foreach (Mesh mesh in meshes)
-                {
-                    if (!mesh || mesh.GetIndexCount(i) == 0) continue;
-                    Graphics.DrawMesh(mesh,fitted,materials[i],0,camera,i,null,cast,shadowOn,null,LightProbeUsage.Off);
-                    calls++;
-                }
+                if (mesh.GetIndexCount(i) == 0) continue;
+                var material = SurfaceMaterial(i);
+                material.SetVector(Sun,sunDir);
+                Graphics.DrawMesh(mesh,fitted,material,0,camera,i,null,ShadowCastingMode.Off,shadowOn,null,LightProbeUsage.Off);
+                calls++;
             }
             return calls;
         }
 
         internal void Dispose()
         {
+            if (disposed) return;
+            disposed = true;
+            if (mesh) Object.Destroy(mesh);
+            if (--materialUsers != 0) return;
             ArenaDebugConfig.OnChanged -= SyncGlobalFlags;
-            foreach (var mesh in meshes) if (mesh) Object.Destroy(mesh);
-            foreach (var material in materials) if (material) Object.Destroy(material);
+            for (int i = 0; i < materials.Length; i++)
+            {
+                if (materials[i]) Object.Destroy(materials[i]);
+                materials[i] = null;
+            }
         }
     }
 }

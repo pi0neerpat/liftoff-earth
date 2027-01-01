@@ -244,7 +244,7 @@ class ViewerContracts(unittest.TestCase):
                       "_plane < 0 && !_dirty", "_owner.TourDatumLocked", "sampleTileDem = t.RoadMesh.SampleDem",
                       "new ArenaBuildings(_owner, t.Buildings, sampleTileDem)", '_terrain.SetVector("_SunDir", sunDir)',
                       "t.Mask != null && t.Arena != null", "FoliageLibrary.GenerateParkGrass(t.Mask, t.Arena",
-                      "drawCalls += t.Foliage.LastDrawCalls", "grassDrawn += t.Foliage.LastGrassDrawn"):
+                      "drawCalls += _foliage.LastDrawCalls", "grassDrawn += _foliage.LastGrassDrawn"):
             self.assertIn(token, streamer)
         for token in ("AddComponent<ArenaTileStreamer>()", "_streamer.UpdateStreaming(geo,",
                       "_streamer.BindShaderGlobals(true)", "_streamer.BindShaderGlobals(false)",
@@ -284,8 +284,13 @@ class ViewerContracts(unittest.TestCase):
         self.assertIn("if (Mathf.Abs(_targetDatumOffset - DatumOffset) > .015f) "
                       "DatumOffset += (_targetDatumOffset - DatumOffset) * "
                       "(1 - Mathf.Exp(-Time.unscaledDeltaTime / .65f));", streamer)
-        self.assertIn("if (t.LastLocal != local) { t.Foliage.Reproject(local); t.LastLocal = local; }", streamer)
-        self.assertIn("if (ArenaDebugConfig.FoliageMode != 2) t.Foliage.Draw(", streamer)
+        for token in ("Mathf.Abs(DatumOffset - _foliageDatumOffset) > 0.05f", "BaseWorldChanged(_world, _foliageWorld)",
+                      "_foliage.Reproject(_foliageFitted)", "UpdateDatum(); StepTilePreparation();",
+                      "if (_lastPreparation == Time.frameCount) return;", "foreach (int i in DatumTileOrder)",
+                      "tile.StitchedSlot != i", "!tile.StitchedCenter.Equals(_front.Center)",
+                      "tile.StitchedNeighbors != neighbors"):
+            self.assertIn(token, streamer)
+        self.assertIn("_foliage.Draw(camera, 650, 320, _foliageFitted)", streamer)
 
 
 if __name__ == "__main__":

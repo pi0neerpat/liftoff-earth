@@ -79,8 +79,9 @@ namespace LiftoffPassthru
             internal RoadPolylineInput[] Roads;
             internal CrosswalkInput[] Crossings;
             internal Mesh Floor;
-            internal FoliageLibrary Foliage;
-            internal Matrix4x4 LastLocal;
+            internal ArenaTileCoord StitchedCenter;
+            internal int StitchedSlot, StitchedNeighbors;
+            internal FoliagePlantInput[] GrassTufts; // Assigned last when roads, props and grass are ready.
             internal ArenaRoads RoadMesh;
             internal ArenaProps Props;
             internal ArenaBuildings Blocks;
@@ -88,7 +89,6 @@ namespace LiftoffPassthru
             internal void Release()
             {
                 if (Floor) Destroy(Floor);
-                Foliage?.Dispose();
                 Props?.Dispose();
                 RoadMesh?.Dispose();
                 if (Assets != null) foreach (var asset in Assets) Destroy(asset);
@@ -254,6 +254,12 @@ namespace LiftoffPassthru
         private Atlas _front, _back;
         private int _plane = -1, _lastUpload = -1;
         private bool _dirty;
+        private int _lastPreparation = -1;
+        private FoliageLibrary _foliage;
+        private bool _foliageDirty, _foliageHasTransform;
+        private ArenaTileCoord _foliageCenter;
+        private Matrix4x4 _foliageFitted, _foliageWorld;
+        private float _foliageDatumOffset;
         private Material _terrain;
         private Matrix4x4 _world, _inverse;
         private float _targetDatumOffset, _nextFit;
@@ -267,7 +273,8 @@ namespace LiftoffPassthru
         internal bool HasDatumFit => _hasDatumFit;
         internal ArenaTileCoord CenterCoord => _front?.Center ?? default;
         internal bool ReadyForFocus => StreamingActive && _plane < 0 && !_dirty &&
-            _front.Center.Equals(_center) && _front.Tiles[4] != null && _front.Tiles[4].Coord.Equals(_center);
+            _front.Center.Equals(_center) && _front.Tiles[4] != null && _front.Tiles[4].Coord.Equals(_center) &&
+            !_foliageDirty && Array.TrueForAll(_front.Tiles, t => t == null || !NeedsPreparation(t));
         internal Matrix4x4 FittedRegionToWorld => _world * Matrix4x4.Translate(Vector3.up * DatumOffset);
         internal Texture2D MaskAtlasTexture => _front?.Planes[0];
         internal Texture2D ArenaMaskAtlasTexture => _front?.Planes[1];
@@ -286,6 +293,9 @@ namespace LiftoffPassthru
             if (_fetcher == null) return;
             _fetcher.Dispose();
             _fetcher = null;
+            _foliage?.Dispose();
+            _foliage = null;
+            _foliageDirty = _foliageHasTransform = false;
             foreach (var tile in _front.Tiles) tile?.Release();
             _window.Clear();
             _front.Dispose();
@@ -406,6 +416,7 @@ namespace LiftoffPassthru
             _world = (float4x4)m;
             _inverse = (float4x4)math.inverse(m);
             UpdateDatum();
+            StepTilePreparation();
         }
 
         private void Stage()
@@ -494,14 +505,25 @@ namespace LiftoffPassthru
         internal int LoadedMask => _front?.Bits ?? 0;
         private bool Loaded(int x, int z) => (uint)x < 3 && (uint)z < 3 && (LoadedMask & (1 << (3 * z + x))) != 0;
 
+        private int NeighborMask(int sx, int sz)
+        {
+            int mask = 0;
+            for (int z = sz - 1; z <= sz + 1; z++)
+            for (int x = sx - 1; x <= sx + 1; x++)
+                if ((x != sx || z != sz) && Loaded(x, z)) mask |= 1 << (3 * z + x);
+            return mask;
+        }
+
         private void Publish()
         {
             (_front, _back) = (_back, _front);
-            if (!_front.Center.Equals(_back.Center)) _nextFit = 0f;
+            bool recentered = !_front.Center.Equals(_back.Center);
+            if (recentered) _nextFit = 0f;
+            if (recentered || _front.Bits != _back.Bits) _foliageDirty = true;
             _plane = -1;
             foreach (var old in _back.Tiles)
                 if (old != null && Array.IndexOf(_front.Tiles, old) < 0) old.Release();
-            Array.Clear(_back.Tiles, 0, 9);
+
             TotalTrees = 0;
             for (int i = 0; i < 9; i++)
             {
@@ -511,8 +533,19 @@ namespace LiftoffPassthru
                 _loaded[i / 3][i % 3] = tile == null ? 0 : 1;
                 if (tile == null) continue;
                 TotalTrees += tile.TreeCount;
-                StitchFloor(tile, i % 3, i / 3);
+                if (tile != _back.Tiles[i]) _foliageDirty = true;
+                int sx = i % 3, sz = i / 3;
+                int neighbors = NeighborMask(sx, sz);
+                if (!tile.Floor || !tile.StitchedCenter.Equals(_front.Center) ||
+                    tile.StitchedSlot != i || tile.StitchedNeighbors != neighbors)
+                {
+                    StitchFloor(tile, sx, sz);
+                    tile.StitchedCenter = _front.Center;
+                    tile.StitchedSlot = i;
+                    tile.StitchedNeighbors = neighbors;
+                }
             }
+            Array.Clear(_back.Tiles, 0, 9);
             _loaded[0].w = LoadedMask;
             _loaded[1].w = TileSizeM;
             _loaded[2].w = StreamingActive ? 1 : 0;
@@ -752,6 +785,107 @@ float ArenaFade3x3(float2 region)
             return p;
         }
 
+        private bool NeedsBlocks(Tile t) => _owner != null && _owner.Mode == GreeneryMode.ArenaModular &&
+            t.Buildings.Length > 0 && t.Assets == null;
+
+        private bool NeedsPreparation(Tile t) => t.GrassTufts == null || NeedsBlocks(t);
+
+        private void StepTilePreparation()
+        {
+            if (_lastPreparation == Time.frameCount) return;
+            _lastPreparation = Time.frameCount;
+            foreach (int i in DatumTileOrder)
+            {
+                var t = _front.Tiles[i];
+                if (t == null || t.GrassTufts != null) continue;
+                t.RoadMesh ??= new ArenaRoads(_owner, t.Arena, TileMaskRes, t.Dem, TileDemRes, t.Size, t.Roads, t.Crossings);
+                t.Props ??= new ArenaProps(t.RoadMesh);
+                t.GrassTufts = t.Mask != null && t.Arena != null
+                    ? FoliageLibrary.GenerateParkGrass(t.Mask, t.Arena, t.Dem, TileMaskRes, TileDemRes, t.Size, true)
+                    : Array.Empty<FoliagePlantInput>();
+                return;
+            }
+            foreach (int i in DatumTileOrder)
+            {
+                var t = _front.Tiles[i];
+                if (t == null || !NeedsBlocks(t)) continue;
+                BuildBlocks(t);
+                return;
+            }
+            SyncSharedFoliage();
+        }
+
+        private static bool BaseWorldChanged(Matrix4x4 a, Matrix4x4 b)
+        {
+            if ((a.GetColumn(3) - b.GetColumn(3)).sqrMagnitude > .01f * .01f) return true;
+            for (int i = 0; i < 3; i++)
+                if ((a.GetColumn(i) - b.GetColumn(i)).sqrMagnitude > 1e-10f) return true;
+            return false;
+        }
+
+        private bool FoliageTransformChanged() => !_foliageHasTransform ||
+            Mathf.Abs(DatumOffset - _foliageDatumOffset) > 0.05f || BaseWorldChanged(_world, _foliageWorld);
+
+        private void SyncSharedFoliage()
+        {
+            if (!_foliageDirty && _foliage == null) return;
+            if (FoliageTransformChanged())
+            {
+                _foliageWorld = _world;
+                _foliageDatumOffset = DatumOffset;
+                _foliageFitted = FittedRegionToWorld;
+                _foliageHasTransform = true;
+                if (!_foliageDirty) _foliage.Reproject(_foliageFitted);
+            }
+            if (!_foliageDirty) return;
+
+            _foliage ??= FoliageLibrary.TryCreate(out _);
+            if (_foliage == null)
+            {
+                _foliageDirty = false;
+                return;
+            }
+            int plants = 0, grass = 0;
+            foreach (var t in _front.Tiles)
+            {
+                if (t == null) continue;
+                plants += t.Plants.Length;
+                if (t.GrassTufts != null) grass += t.GrassTufts.Length;
+            }
+            var mergedPlants = new FoliagePlantInput[plants];
+            var mergedGrass = new FoliagePlantInput[grass];
+            int plantIndex = 0, grassIndex = 0;
+            for (int i = 0; i < 9; i++)
+            {
+                var t = _front.Tiles[i];
+                if (t == null) continue;
+                foreach (var p in t.Plants)
+                {
+                    var point = PlantPosition(p, i);
+                    float radius = p.IsTree ? Mathf.Max(1.35f * p.RadiusM, .26f * p.HeightM) : p.RadiusM;
+                    mergedPlants[plantIndex++] = new FoliagePlantInput(point, p.HeightM, radius, point.y, p.Seed,
+                        p.IsTree, (FoliageBiome)p.Meta.BiomeId, (FoliageLeafType)p.Meta.LeafType, p.Meta.Species);
+                }
+                if (t.GrassTufts != null)
+                {
+                    Vector3 offset = Offset(i);
+                    float scale = TileSizeM / t.Size;
+                    foreach (var g in t.GrassTufts)
+                    {
+                        Vector3 p = g.LocalPos;
+                        Vector3 point = offset + new Vector3(scale * p.x, p.y, scale * p.z);
+                        mergedGrass[grassIndex++] = new FoliagePlantInput(point, g.HeightM, g.CrownRadiusM,
+                            g.ElevationM, g.Seed, g.IsTree, g.Biome, g.LeafType, g.Species);
+                    }
+                }
+            }
+            var fitted = _foliageFitted;
+            _foliage.SetPlants(mergedPlants, 3f * TileSizeM, fitted);
+            _foliage.SetGrassTufts(mergedGrass, fitted);
+            _foliageCenter = _front.Center;
+            _foliageDirty = false;
+        }
+
         private void BuildBlocks(Tile t)
         {
             // Roads already sample t.Dem along the floor mesh's triangle diagonal.
@@ -811,54 +945,31 @@ float ArenaFade3x3(float2 region)
                 Graphics.DrawMesh(t.Floor, fitted, _terrain, 0, camera, 0, null, ShadowCastingMode.Off,
                     ArenaDebugConfig.ShadowQualityLevel > 0, null, LightProbeUsage.Off);
                 drawCalls++;
+                if (t.GrassTufts == null) continue;
                 var scale = new Vector3(TileSizeM / t.Size, 1, TileSizeM / t.Size);
                 Matrix4x4 local = fitted * Matrix4x4.TRS(offset, Quaternion.identity, scale);
-                if (t.RoadMesh == null)
-                {
-                    t.RoadMesh = new ArenaRoads(_owner, t.Arena, TileMaskRes, t.Dem, TileDemRes, t.Size, t.Roads, t.Crossings);
-                    t.Props = new ArenaProps(t.RoadMesh);
-                    if (t.Plants.Length > 0 || (t.Mask != null && t.Arena != null))
-                        t.Foliage = FoliageLibrary.TryCreate(out _);
-                    if (t.Foliage != null)
-                    {
-                        var inputs = new FoliagePlantInput[t.Plants.Length];
-                        for (int j = 0; j < inputs.Length; j++)
-                        {
-                            var p = t.Plants[j];
-                            var point = new Vector3((p.U - .5f) * t.Size, PlantPosition(p, i).y, (p.V - .5f) * t.Size);
-                            float radius = p.IsTree ? Mathf.Max(1.35f * p.RadiusM, .26f * p.HeightM) : p.RadiusM;
-                            inputs[j] = new FoliagePlantInput(point, p.HeightM, radius, point.y, p.Seed, p.IsTree,
-                                (FoliageBiome)p.Meta.BiomeId, (FoliageLeafType)p.Meta.LeafType, p.Meta.Species);
-                        }
-                        t.Foliage.SetPlants(inputs, t.Size, local);
-                        t.Foliage.SetGrassTufts(FoliageLibrary.GenerateParkGrass(t.Mask, t.Arena, t.Dem,
-                            TileMaskRes, TileDemRes, t.Size, true), local);
-                        t.LastLocal = local;
-                    }
-                }
                 drawCalls += t.RoadMesh.Draw(local, camera, sunDir);
                 if (worldBounds.SqrDistance(new Vector3(eye.x, worldBounds.center.y, eye.z)) <= 340f * 340f)
                     drawCalls += t.Props.Draw(local, camera, sunDir);
-                if (_owner != null && mode == GreeneryMode.ArenaModular && t.Buildings.Length > 0)
-                {
-                    if (t.Assets == null) BuildBlocks(t);
-                    if (t.Blocks != null) drawCalls += t.Blocks.Draw(local, camera, sunDir);
-                }
-                if (t.Foliage != null)
-                {
-                    if (t.LastLocal != local)
-                    {
-                        t.Foliage.Reproject(local);
-                        t.LastLocal = local;
-                    }
-                    if (ArenaDebugConfig.FoliageMode != 2) t.Foliage.Draw(camera, 650, 320, local);
-                    else continue;
-                    drawCalls += t.Foliage.LastDrawCalls;
-                    treesDrawn += t.Foliage.LastTreesDrawn;
-                    shrubsDrawn += t.Foliage.LastShrubsDrawn;
-                    grassDrawn += t.Foliage.LastGrassDrawn;
-                }
+                if (mode == GreeneryMode.ArenaModular && t.Blocks != null)
+                    drawCalls += t.Blocks.Draw(local, camera, sunDir);
             }
+            if (_foliage == null || ArenaDebugConfig.FoliageMode == 2) return;
+            // Keep the previous batch visible while new neighbors prepare in the same atlas frame.
+            if (!_foliageCenter.Equals(_front.Center)) return;
+            if (FoliageTransformChanged())
+            {
+                _foliageWorld = _world;
+                _foliageDatumOffset = DatumOffset;
+                _foliageFitted = fitted;
+                _foliageHasTransform = true;
+                _foliage.Reproject(_foliageFitted);
+            }
+            _foliage.Draw(camera, 650, 320, _foliageFitted);
+            drawCalls += _foliage.LastDrawCalls;
+            treesDrawn += _foliage.LastTreesDrawn;
+            shrubsDrawn += _foliage.LastShrubsDrawn;
+            grassDrawn += _foliage.LastGrassDrawn;
         }
 
         internal ArenaCollisionSnapshot BuildCollisionSnapshot()
