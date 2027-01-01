@@ -597,7 +597,8 @@ namespace LiftoffPassthru
                     float farFade = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(fadeStart, cutoff, distance));
                     if (farFade < 1e-4f) continue;
                     if (farFade >= .999f) farFade = 1f;
-                    bool cast0 = plant.Tree ? (quality > 0) : (!plant.Grass && quality >= 2);
+                    bool cast0 = plant.Tree ? (quality > 0 && distance < 68f)
+                                            : (!plant.Grass && quality >= 2 && distance < start01);
                     int lod = distance < end01 ? 0 : distance < end12 ? 1 : 2;
                     float a = lod == 0 ? start01 : start12, b = lod == 0 ? end01 : end12;
                     if (lod < 2 && distance > a)

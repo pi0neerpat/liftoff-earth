@@ -242,12 +242,12 @@ Shader "Liftoff/ArenaFoliage"
                     texSample = tex2D(_MainTex, i.uv.xy);
                     float3 map = UnpackNormal(tex2D(_BumpMap, i.uv.zw));
                     map.xy *= _BumpScale;
+                    if (facing < 0) map.xy = -map.xy;
                     map.z = sqrt(saturate(1 - dot(map.xy, map.xy)));
-                    float3 normal = normalize(i.normal);
+                    float3 baseNormal = normalize(i.normal);
                     float3 tangent = normalize(i.tangent.xyz);
-                    float3 bitangent = cross(normal, tangent) * i.tangent.w;
-                    n = normalize(tangent * map.x + bitangent * map.y + normal * map.z);
-                    if (facing < 0) n = -n;
+                    float3 bitangent = cross(baseNormal, tangent) * i.tangent.w;
+                    n = normalize(tangent * map.x + bitangent * map.y + baseNormal * map.z);
                 }
                 half outAlpha = _IsBark > 0.5 ? 1.0h : saturate((texSample.a - _Cutoff) / max(fwidth(texSample.a), 0.08) + 0.5);
                 clip(texSample.a - _Cutoff);
@@ -304,7 +304,6 @@ Shader "Liftoff/ArenaFoliage"
             {
                 V2F_SHADOW_CASTER;
                 float2 uv : TEXCOORD1;
-                float coverage : TEXCOORD2;
             };
 
             shadowV2f vertShadow(appdata_full v)
@@ -313,7 +312,6 @@ Shader "Liftoff/ArenaFoliage"
                 shadowV2f o;
                 ApplyWind(v, UNITY_ACCESS_INSTANCED_PROP(ArenaFoliageProps, _InstanceParams));
                 o.uv = TRANSFORM_TEX(v.texcoord, _MainTex);
-                o.coverage = UNITY_ACCESS_INSTANCED_PROP(ArenaFoliageProps, _PlantTint).a;
                 TRANSFER_SHADOW_CASTER_NORMALOFFSET(o)
                 return o;
             }
@@ -321,7 +319,6 @@ Shader "Liftoff/ArenaFoliage"
             float4 fragShadow(shadowV2f i) : SV_Target
             {
                 if (_IsBark <= 0.5) clip(tex2D(_MainTex, i.uv).a - _Cutoff);
-                ClipCoverage(i.pos.xy, i.coverage);
                 SHADOW_CASTER_FRAGMENT(i)
             }
             ENDCG

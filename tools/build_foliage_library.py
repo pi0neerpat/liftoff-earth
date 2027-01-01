@@ -343,7 +343,7 @@ def _skeleton(s, low, rng):
     wind, fork = s.id == 'cypress_coast', s.id == 'desert_quiver'
     street = s.id == 'broadleaf_street'
     length = .36 if fork else .57 if wind else .94 if pine or fir else .78
-    girth = h * (.064 if fork else .032 if wind else .014 if pine or fir else .024)
+    girth = 1.28 * h * (.064 if fork else .032 if wind else .014 if pine or fir else .024)
 
     def trunk(y):
         u = y / length
@@ -351,7 +351,7 @@ def _skeleton(s, low, rng):
         return _radial(.3) * lean[:, None] * r + _UP * (y * h)[:, None] + _radial(1.6) * (.04 * r * np.sin(6*u))[:, None]
 
     parts = [_wood(trunk(np.linspace(0, length, 7 if low else 12))[None],
-                   girth, .14 * girth, 6 if low else 10, True)]
+                   girth, .22 * girth, 6 if low else 10, True)]
     if fork:
         tips = trunk(np.array([length]))
         angles = np.array([.4])
@@ -386,14 +386,14 @@ def _skeleton(s, low, rng):
     arch = -.24 if fir else .11 if pine else -.32 if wind else .23
     path = bases[:, None] + (tips - bases)[:, None] * u + _UP * (arch * r * u * (1-u))
     width = girth * (.78 - .66*y)
-    parts.append(_wood(path, width, width * .21, 3 if low else 5))
+    parts.append(_wood(path, width, width * .28, 3 if low else 5))
     rep = 1 if fir or pine else 2
     angles = angles.repeat(rep) + np.resize([-.87, .87], 24)
     bases = path[:, path.shape[1] // 2].repeat(rep, axis=0)
     twigs = bases + _radial(angles) * r * (.21 if fir else .32) + _UP * h * (.045 if pine or fir else .12)
     u = np.linspace(0, 1, 2 if low else 4)[:, None]
     path = bases[:, None] + (twigs - bases)[:, None] * u + _UP * (.13 * r * u * (1-u))
-    parts.append(_wood(path, width.repeat(rep) * .38, girth * .033, 3 if low else 4))
+    parts.append(_wood(path, width.repeat(rep) * .44, girth * .05, 3 if low else 4))
     return parts, np.vstack((tips, twigs)), np.vstack((out, _radial(angles)))
 
 
@@ -402,7 +402,7 @@ def _foliage(s, low, rng, lobes=None, axes=None):
     fern = s.kind == 'fern'
     h, r = s.height, s.radius
     if tree:
-        count, steps = (80 if low else 240), 2
+        count, steps = (56 if low else 200), 2
     elif shrub:
         count, steps = (48 if low else 96), 3
     elif fern:
@@ -416,47 +416,53 @@ def _foliage(s, low, rng, lobes=None, axes=None):
     v = np.array([-.5, .5])[:, None]
     rand = lambda lo, hi: rng.uniform(lo, hi, (count, 1))
     if tree:
-        ids = np.arange(count) % len(lobes)
+        layer, ids = np.divmod(np.arange(count), len(lobes))
         center = lobes[ids]
         axis = axes[ids]
-        size = r * (1.48 if low else 1.)
-        length = size * rand(.33, .59)
-        direction = out + _UP * rand(-.45, 1.15)
-        spread, bend = .19, -.21
-        if s.id == 'cypress_coast':
-            direction = .66 * out + [.68, .26, 0] + _UP * rand(-.32, .32)
-            spread, bend = .15, -.08
-        elif s.id == 'eucalyptus_coast':
-            direction = .48 * out + _UP * rand(-1.75, -.43)
-            length *= 1.65
-            bend = -.52
-        elif s.id in ('conifer_fir', 'conifer_pine'):
-            direction = axis + out * .68 + _UP * rand(-.42, .45)
-            length *= 1.22  # Width below derives from the same length.
-            if s.id == 'conifer_fir':
-                length *= 1.25 - .79 * center[:, 1:2] / h
-                bend = .57
-            spread = .12
-        elif s.id == 'desert_quiver':
-            direction = out + _UP * rand(.13, 1.85)
-            length *= .61
-            spread, bend = .02, -.55
-        elif s.id == 'broadleaf_street':
-            direction[:, 1] += .75
-        base = center + _unit(rng.normal(size=center.shape)) * r * rand(.01, spread)
-        if s.id == 'cypress_coast':
-            # Reserve overlapping, nearly horizontal cards above the fork for steep views.
-            cap = slice(-16, None)
-            center[cap] = _radial(.3) * (.51 * r) + _UP * (.77 * h)
-            direction[cap] = out[cap] + _UP * .12
-            length[cap] = (1.15 if low else .98) * r
-            base[cap] = center[cap] - out[cap] * length[cap] * .5
-        mid = base[:, None, None] + _unit(direction)[:, None, None] * length[:, None, None] * u
-        mid += _UP * length[:, None, None] * bend * u * (u-1 if bend > 0 else u)
-        width = length * rand(.64, 1.11)
-        if s.id == 'eucalyptus_coast':
-            width *= .57
         crown = lobes.mean(0)
+        size = np.full((count, 1), r * (1.48 if low else 1.))
+        offset = out * rand(.04, .26) + _UP * rand(-.12, .22)
+        if s.id == 'cypress_coast':
+            offset[:, 0] += .13
+            offset[:, 1:2] = rand(-.06, .06)
+            # Fill the wind-swept crown between forks with small puffs.
+            cap = (ids + layer) % 4 == 2
+            center[cap] = .3 * center[cap] + .7 * (_radial(.3) * (.51 * r) + _UP * (.78 * h))
+        elif s.id == 'eucalyptus_coast':
+            # Trace hanging sprays from the tips, bending out then down.
+            drop = layer[:, None] / (3 if low else 5)
+            offset = .42 * offset + axis * (.24 * np.sin(2.3 * drop)) - _UP * (.80 * drop)
+        elif s.id == 'conifer_fir':
+            taper = 1.22 - .88 * center[:, 1:2] / h
+            offset = (offset + axis * rand(-.16, .16)) * taper
+            size *= taper
+        elif s.id == 'conifer_pine':
+            offset = offset * [1, .55, 1] + axis * rand(-.09, .18)
+        elif s.id == 'desert_quiver':
+            offset = .36 * offset + .05 * _UP
+            size *= .62
+        else:
+            offset += .12 * _UP
+        puff = center + r * offset
+        # Symmetric 45-degree tilts around the outward axis give an orthogonal pair.
+        n_out = _unit(.55 * _unit(offset) + .45 * _unit(puff - crown))
+        tilt = _unit(np.cross(n_out, rng.normal(size=n_out.shape)))
+        planes = np.stack((n_out + tilt, n_out - tilt), axis=1) / np.sqrt(2)
+        assert np.allclose((planes[:, 0] * planes[:, 1]).sum(-1), 0)
+        assert ((planes * n_out[:, None]).sum(-1) > 0).all()
+        plane = planes.reshape(-1, 3)
+        count *= 2
+        center = center.repeat(2, axis=0)
+        length = size.repeat(2, axis=0) * rand(.18, .30)
+        width = length * rand(.85, 1.15)
+        lateral = _unit(np.cross(rng.normal(size=plane.shape), plane))
+        along = np.cross(plane, lateral)
+        cup = rand(.14, .18)
+        # Anchor the middle row of both rounded cards at the same puff.
+        base = puff.repeat(2, axis=0) - plane * cup * length
+        mid = base[:, None, None] + (along * length)[:, None, None] * (u - .5)
+        mid += (plane * cup * length)[:, None, None] * 4 * u * (1 - u)
+        lateral = lateral[:, None, None]
     else:
         radius = rand(.03, .65 if shrub else .44)
         base = out * radius * r
@@ -486,21 +492,24 @@ def _foliage(s, low, rng, lobes=None, axes=None):
         mid = base[:, None, None] + out[:, None, None] * (r * reach[:, None, None] * u ** 1.65)
         mid += _UP * h * lift[:, None, None] * u * (1.45 - sag * u)
         width *= 1.32 if low else 1
-    # Roll and twist the ribbon along the stem. Keep basal rows on the ground.
-    roll = rand(-.54, .54)[:, None, None] * (1 if tree else u)
-    lateral = _unit(side[:, None, None] + _UP * roll + out[:, None, None] * (.42 * u))
+        # Keep basal rows on the ground.
+        roll = rand(-.54, .54)[:, None, None] * u
+        lateral = _unit(side[:, None, None] + _UP * roll)
     p = mid + lateral * width[:, None, None] * v
     if not tree:
         p[..., 1] = np.maximum(0, p[..., 1])
     card_n = _unit(np.cross(lateral, np.gradient(p, axis=1)))
     local = _unit(p - center[:, None, None])
     outer = _unit(p - crown)
-    radial = _unit(.58 * local + .42 * outer)
-    n = _unit(.22 * card_n + .78 * radial + .15 * _UP)
+    radial = _unit(.55 * local + .45 * outer)
+    card_n[(card_n * radial).sum(-1) < 0] *= -1
+    n = _unit(.12 * card_n + .88 * radial + .15 * _UP)
     uv = np.empty_like(p[..., :2])
     uv[..., 0] = [0, 1]
     uv[..., 1] = u[..., 0]
     tile = rng.integers(0, 4, count)
+    if tree:
+        tile[1::2] = (tile[::2] + rng.integers(1, 4, count // 2)) % 4
     uv = (uv * .996 + .002 + np.stack((tile % 2, tile // 2), axis=1)[:, None, None]) * .5
     color = np.empty_like(p[..., [0, 1, 2, 0]])
     color[..., 1] = .25 + .75 * u[..., 0]
@@ -524,16 +533,23 @@ def _model(s, reference=None):
         groups.setdefault(slot, []).append(faces + offset)
         offset += len(arrays[0])
     p, n, t, uv, c = [np.vstack(a) for a in zip(*(part[1] for part in parts))]
-    scale = [2*s.radius, s.height, 2*s.radius] / np.ptp(p, axis=0)
-    if low:
-        target = reference[0][0]
-        # Match the near silhouette on both sides while keeping the root at zero.
-        scale = np.broadcast_to(scale, p.shape).copy()
-        for axis in (0, 2):
-            v = p[:, axis]
-            scale[:, axis] = np.where(v < 0, target[:, axis].min() / v.min(),
-                                     target[:, axis].max() / v.max())
-    p *= scale
+    target = reference[0][0] if low else p * ([2*s.radius, s.height, 2*s.radius] / np.ptp(p, axis=0))
+    # Fit puff centers, never stretch the cards out of square during bounds matching.
+    anchor = p.copy()
+    if s.bark:
+        leaves = slice(-len(parts[-1][1][0]), None)
+        cards = anchor[leaves].reshape(-1, 6, 3)
+        cards[:] = cards[:, 2:4].mean(axis=1, keepdims=True)
+    delta = p - anchor
+    scale = np.ones_like(p)
+    for sign in (-1, 1):
+        mask = sign * anchor > 0
+        bound = sign * (sign * target).max(0)
+        limits = np.divide(bound - delta, anchor, where=mask, out=np.full_like(p, np.inf))
+        scale = np.where(mask, limits.min(0), scale)
+    p = anchor * scale + delta
+    if s.bark:
+        scale[leaves] = 1
     p[:, 1] -= p[:, 1].min()
     n = _unit(n / scale)
     t[:, :3] = _unit(t[:, :3] * scale)
