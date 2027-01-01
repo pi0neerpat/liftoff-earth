@@ -31,19 +31,19 @@ parser.add_argument("repo", metavar="REPO_DIR", nargs="?",
                     help="checkout to watch (defaults to HARNESS_REPO or the script's parent checkout)")
 parser.add_argument("--once", action="store_true", help="check once for a request")
 parser.add_argument("--poll-seconds", type=positive, default=1, metavar="N")
-parser.add_argument("--timeout", type=positive, default=150, metavar="N")
+parser.add_argument("--timeout", type=positive, default=210, metavar="N")
 parser.add_argument("--build-timeout", type=positive, default=900, metavar="N")
 args = parser.parse_args(sys.argv[2:])
 repo = Path(args.repo or os.environ.get("HARNESS_REPO") or Path(sys.argv[1]).resolve().parent.parent).resolve()
 build = repo / "Build"
 harness = build / ".harness"
-out = harness / "out"
+runs = harness / "runs"
 player_log = harness / "Player.log"
 viewer = "Liftoff Earth"
 app = build / (viewer + ".app")
 dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 file_flags = os.O_NOFOLLOW | os.O_NONBLOCK
-entries = ("request", "request.active", "out", "build.log", "Player.log", "status", "done")
+entries = ("request", "request.active", "out", "runs", "build.log", "Player.log", "status", "done")
 common_environment = {key: os.environ[key] for key in
                       ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "GOOGLE_MAPS_KEY") if key in os.environ}
 build_environment = dict(common_environment, **{key: os.environ[key] for key in
@@ -90,9 +90,9 @@ def check_paths(fd, *, allow_request_link=False):
             continue
         if stat.S_ISLNK(info.st_mode):
             raise UnsafePath(f"refusing symlink at Build/.harness/{name}")
-        if name == "out":
+        if name in ("out", "runs"):
             if not stat.S_ISDIR(info.st_mode):
-                raise UnsafePath("Build/.harness/out must be a directory")
+                raise UnsafePath(f"Build/.harness/{name} must be a directory")
         elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise UnsafePath(f"expected a regular file at Build/.harness/{name}")
 
@@ -172,32 +172,84 @@ def read_request(fd):
     return None, "invalid window size"
 
 
-def scan_output(fd, *, clean=False):
+@contextmanager
+def open_dir(fd, name):
+    child_fd = os.open(name, dir_flags, dir_fd=fd)
+    try:
+        yield child_fd
+    finally:
+        os.close(child_fd)
+
+
+def scan_dir(fd, label, *, clean=False):
     for name in os.listdir(fd):
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
-            raise UnsafePath("refusing symlink inside Build/.harness/out")
+            raise UnsafePath(f"refusing symlink inside {label}")
         if stat.S_ISDIR(info.st_mode):
-            child_fd = os.open(name, dir_flags, dir_fd=fd)
-            try:
-                scan_output(child_fd, clean=clean)
-            finally:
-                os.close(child_fd)
+            with open_dir(fd, name) as child_fd:
+                scan_dir(child_fd, label, clean=clean)
             if clean:
                 os.rmdir(name, dir_fd=fd)
         elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise UnsafePath("out entries must be regular files with one link")
+            raise UnsafePath(f"{label} entries must be regular files with one link")
         elif clean:
             os.unlink(name, dir_fd=fd)
 
 
-def check_output(fd, *, clean=False):
+@contextmanager
+def open_runs(fd):
     check_paths(fd)
-    out_fd = os.open("out", dir_flags, dir_fd=fd)
+    if entry_info(fd, "out") is not None:
+        with open_dir(fd, "out") as legacy_fd:
+            scan_dir(legacy_fd, "Build/.harness/out")
+    with suppress(FileExistsError):
+        os.mkdir("runs", dir_fd=fd)
+    with open_dir(fd, "runs") as runs_fd:
+        scan_dir(runs_fd, "Build/.harness/runs")
+        yield runs_fd
+
+
+def create_run(runs_fd):
+    base = datetime.now(timezone.utc).strftime("run_%Y%m%d_%H%M%S_%f_") + str(os.getpid())
+    run_id = base
+    suffix = 0
+    while True:
+        try:
+            os.mkdir(run_id, dir_fd=runs_fd)
+            break
+        except FileExistsError:
+            suffix += 1
+            run_id = f"{base}_{suffix}"
     try:
-        scan_output(out_fd, clean=clean)
-    finally:
-        os.close(out_fd)
+        previous = sorted(name for name in os.listdir(runs_fd)
+                          if name != run_id and re.fullmatch(r"run_[0-9]{8}_[0-9]{6}_[0-9]{6}_[0-9]+(?:_[0-9]+)?", name)
+                          and stat.S_ISDIR(os.stat(name, dir_fd=runs_fd, follow_symlinks=False).st_mode))
+    except OSError as error:
+        print(f"Cannot list old tours: {error}", file=sys.stderr)
+        return run_id
+    for name in previous[:-9]:
+        try:
+            with open_dir(runs_fd, name) as old_fd:
+                scan_dir(old_fd, "Build/.harness/runs", clean=True)
+            os.rmdir(name, dir_fd=runs_fd)
+        except OSError as error:
+            print(f"Cannot prune {name}: {error}", file=sys.stderr)
+    return run_id
+
+
+def latest_run(run_fd):
+    with suppress(OSError, UnsafePath):
+        info = entry_info(run_fd, "latest_run.txt")
+        if info is None or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 128:
+            return None
+        with open_regular(run_fd, "latest_run.txt", os.O_RDONLY) as marker_fd:
+            marker = os.read(marker_fd, 129)
+        if len(marker) <= 128 and re.fullmatch(rb"r_[0-9]{8}_[0-9]{6}(?:_[0-9]+)?(?:\r?\n)?", marker):
+            name = marker.rstrip().decode("ascii")
+            with open_dir(run_fd, name):
+                return name
+    return None
 
 
 def stop_group(process, *, graceful):
@@ -215,20 +267,18 @@ def stop_group(process, *, graceful):
     process.wait()
 
 
-def run_tour(fd, pinned, size, mode):
-    check_paths(fd)
-    with suppress(FileExistsError):
-        os.mkdir("out", dir_fd=fd)
-    check_output(fd)
-    check_output(fd, clean=True)
+def run_tour(fd, pinned, size, mode, run_dir, run_fd):
     write_file(fd, "Player.log", b"")
     write_file(fd, "status", f"running mode={mode}\n".encode())
-    check_output(fd)
+    check_paths(fd)
+    if not os.path.samestat(run_dir.lstat(), os.fstat(run_fd)):
+        raise UnsafePath("tour output directory changed before launch")
+    scan_dir(run_fd, "Build/.harness/runs")
     if stopping:
         return None, False
     try:
         process = subprocess.Popen(
-            [str(pinned), "-ui-tour", str(out), "-ui-tour-size", size, "-logFile", str(player_log)],
+            [str(pinned), "-ui-tour", str(run_dir), "-ui-tour-size", size, "-logFile", str(player_log)],
             cwd=pinned.parents[3], env=tour_environment, stdin=subprocess.DEVNULL, start_new_session=True,
         )
     except OSError as error:
@@ -255,10 +305,8 @@ def build_viewer(fd, mode):
     if (script_info is None or not stat.S_ISREG(script_info.st_mode) or script_info.st_nlink != 1
             or not script.resolve().is_relative_to(repo)):
         raise UnsafePath("build.sh must be a regular file inside the checkout")
-    with suppress(FileExistsError):
-        os.mkdir("out", dir_fd=fd)
-    check_output(fd)
-    write_file(fd, "build.log", b"")
+    with open_runs(fd):
+        write_file(fd, "build.log", b"")
     with open_regular(fd, "build.log", os.O_WRONLY) as log_fd:
         command = ["/bin/sh", str(script)]
         if mode == "viewer+tour":
@@ -324,6 +372,7 @@ def serve(pinned, private):
                         request, error = read_request(fd)
                         size, mode = request if request else (None, None)
                         tour_exit, build_exit, timed_out = None, None, False
+                        run_id = run_subdir = out = None
                         if not error and size is not None:
                             try:
                                 if mode in ("viewer+tour", "build+tour"):
@@ -339,8 +388,14 @@ def serve(pinned, private):
                                 if not error and not stopping and pinned is None:
                                     error = "Viewer is not built. Submit viewer+tour or build+tour first."
                                 if not error and not stopping:
-                                    tour_exit, tour_timed_out = run_tour(fd, pinned, size, mode)
-                                    timed_out = timed_out or tour_timed_out
+                                    with open_runs(fd) as runs_fd:
+                                        run_id = create_run(runs_fd)
+                                        out = runs / run_id
+                                        with open_dir(runs_fd, run_id) as run_fd:
+                                            tour_exit, timed_out = run_tour(fd, pinned, size, mode, out, run_fd)
+                                            run_subdir = latest_run(run_fd)
+                                            if run_subdir:
+                                                out = out / run_subdir
                             except (OSError, UnsafePath, subprocess.CalledProcessError) as problem:
                                 error = str(problem)
                         if not stopping and (size is not None or error):
@@ -348,8 +403,12 @@ def serve(pinned, private):
                                       "exit_code": build_exit if build_exit not in (None, 0) else (2 if error else tour_exit),
                                       "build_exit": build_exit, "build_log": str(harness / "build.log"), "tour_exit": tour_exit,
                                       "timed_out": timed_out, "timestamp": datetime.now(timezone.utc).isoformat(),
-                                      "out_dir": str(out), "report_path": str(out / "report.json"),
+                                      "run_id": run_id, "runs_dir": str(runs),
+                                      "out_dir": str(out) if out else None,
+                                      "report_path": str(out / "report.json") if out else None,
                                       "player_log": str(player_log)}
+                            if run_subdir:
+                                result["run_subdir"] = run_subdir
                             if error:
                                 result["error"] = error
                             write_file(fd, "done", (json.dumps(result, indent=2) + "\n").encode("utf-8"))

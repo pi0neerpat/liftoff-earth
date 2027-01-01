@@ -514,7 +514,7 @@ exec /bin/mv "$@"
         harness, app, env = self.host_harness_fixture(b"tour\n1280x720\n")
         out = harness / "out"
         out.mkdir()
-        (out / "old.png").touch()
+        (out / "old.png").write_text("previous tour")
         log = harness / "Player.log"
         log.write_text("stale log")
         done_path = harness / "done"
@@ -524,17 +524,71 @@ exec /bin/mv "$@"
         result = self.run_host_harness(env, "--once")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         capture = pathlib.Path(self.tmp.name) / "tour args"
-        self.assertEqual(["-ui-tour", str(out.resolve()), "-ui-tour-size", "1280x720", "-logFile", str(log.resolve())], capture.read_text().splitlines())
+        done = json.loads(done_path.read_text())
+        self.assertRegex(done["run_id"], r"^run_[0-9]{8}_[0-9]{6}_[0-9]{6}_[0-9]+(?:_[0-9]+)?$")
+        run = harness.resolve() / "runs" / done["run_id"]
+        self.assertEqual(str(run.parent), done["runs_dir"])
+        self.assertEqual(str(run), done["out_dir"])
+        self.assertEqual(str(run / "report.json"), done["report_path"])
+        self.assertEqual(["-ui-tour", str(run), "-ui-tour-size", "1280x720", "-logFile", str(log.resolve())], capture.read_text().splitlines())
         self.assertFalse((self.root / "Build/build-ran").exists())
-        done = json.loads((harness / "done").read_text())
         self.assertEqual("tour", done["mode"])
         self.assertEqual(0, done["exit_code"])
         self.assertEqual(0, done["tour_exit"])
         self.assertIsNone(done["build_exit"])
         self.assertEqual(str((harness / "build.log").resolve()), done["build_log"])
-        self.assertTrue((out / "report.json").is_file())
+        self.assertTrue((run / "report.json").is_file())
+        self.assertEqual("previous tour", (out / "old.png").read_text())
+        self.assertEqual([out / "old.png"], list(out.iterdir()))
         self.assertEqual(inodes, [out.stat().st_ino, log.stat().st_ino, done_path.stat().st_ino])
         self.assertFalse((harness / "build.log").exists())
+
+    def test_host_harness_resolves_only_safe_latest_run(self):
+        child = "r_20260505_135534_1"
+        for marker, valid in ((f'echo {child} > latest_run.txt', True),
+                              ('echo ../out > latest_run.txt', False),
+                              (r"printf '\377' > latest_run.txt", False),
+                              ('echo r_20260505_000000 > latest_run.txt', False),
+                              ('ln -s marker latest_run.txt', False),
+                              ('ln marker latest_run.txt', False),
+                              (f'mv {child} actual && ln -s actual {child} && mv marker latest_run.txt', False)):
+            with self.subTest(marker=marker):
+                harness, app, env = self.host_harness_fixture(b"tour\n", f"""#!/bin/sh
+set -e
+cd "$2"
+mkdir {child}
+echo '{{}}' > {child}/report.json
+echo {child} > marker
+{marker}
+""")
+                result = self.run_host_harness(env, "--once")
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                done = json.loads((harness / "done").read_text())
+                self.assertEqual(0, done["tour_exit"], done)
+                run = harness.resolve() / "runs" / done["run_id"]
+                self.assertEqual(child if valid else None, done.get("run_subdir"))
+                out = run / child if valid else run
+                self.assertEqual(str(out), done["out_dir"])
+                self.assertEqual(str(out / "report.json"), done["report_path"])
+                shutil.rmtree(run)
+
+    def test_host_harness_keeps_ten_newest_runs_and_unrelated_entries(self):
+        harness, app, env = self.host_harness_fixture(b"tour\n")
+        runs = harness / "runs"
+        previous = [runs / f"run_20000101_000000_{i:06d}_1" for i in range(12)]
+        for run in previous:
+            (run / "nested").mkdir(parents=True)
+            (run / "nested/report.json").write_text("saved")
+        (runs / "run_notes").mkdir()
+        (runs / "notes").write_text("keep")
+        result = self.run_host_harness(env, "--once")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        done = json.loads((harness / "done").read_text())
+        self.assertEqual(0, done["tour_exit"], done)
+        self.assertEqual(set(previous[-9:] + [runs / done["run_id"], runs / "run_notes", runs / "notes"]),
+                         set(runs.iterdir()))
+        for run in previous[-9:]:
+            self.assertEqual("saved", (run / "nested/report.json").read_text())
 
     def test_host_harness_rejects_invalid_requests_without_launching(self):
         invalid = [b"build+tour --install\n", b"viewer+tour\n1280x720\n--install\n", b"viewer+tour; touch pwn\n", b"tour; id\n", b"tour\n1280x720; touch pwn\n", b"tour\n1280x720\nextra\n", b"tour\n" + b"x" * 129, b"tour\n639x480\n", b"tour\n3841x720\n", b"tour\n1280x479\n", b"tour\n1280x2161\n", b"tour\n\n", b"tour \n", b"tour\t\n", b"tour\x01\n", b"tour\x00\n", b"tour\xff\n"]
@@ -605,28 +659,26 @@ exec /bin/mv "$@"
             self.assertEqual(2, result.returncode)
 
     def test_host_harness_rejects_request_and_output_symlinks(self):
-        for target_name in ("Player.log", "out", "out/nested", "done", "build.log", "status"):
+        for target_name in ("Player.log", "out", "out/nested", "runs", "runs/sub/nested", "done", "build.log", "status"):
             with self.subTest(target=target_name):
                 shutil.rmtree(self.root / "Build", ignore_errors=True)
                 harness, app, env = self.host_harness_fixture(b"tour\n")
                 external = pathlib.Path(self.tmp.name) / ("external-" + target_name.replace("/", "-"))
                 external.write_text("preserve me")
                 path = harness / target_name
-                if target_name == "out/nested":
-                    (harness / "out").mkdir()
-                    (harness / "out/sibling.png").write_text("keep sibling")
-                else:
-                    path.parent.mkdir(parents=True, exist_ok=True)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if "/" in target_name:
+                    (path.parent / "sibling.png").write_text("keep sibling")
                 path.symlink_to(external)
                 result = self.run_host_harness(env, "--once")
                 self.assertEqual("preserve me", external.read_text())
-                if target_name == "out/nested":
+                if "/" in target_name:
                     self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                     done = json.loads((harness / "done").read_text())
                     self.assertEqual("tour", done["mode"])
                     self.assertEqual(2, done["exit_code"])
                     self.assertIsNone(done["tour_exit"])
-                    self.assertEqual("keep sibling", (harness / "out/sibling.png").read_text())
+                    self.assertEqual("keep sibling", (path.parent / "sibling.png").read_text())
                 else:
                     self.assertEqual(2, result.returncode)
 
@@ -3208,6 +3260,24 @@ class SourceChecks(unittest.TestCase):
         self.assertLess(places.index('"+ Add place"'), places.index("UiTourRunner.BeginScrollView("))
         self.assertIn("i == n ? DrawMoonCard(i, card)", places)
         self.assertIn('GUI.Label(l.Footer, "↑↓ choose   Enter fly   Click place to preview", HomeSkin.Hint);', home)
+
+    def test_arena_tour_output_and_limits(self):
+        config = (self.scripts / "ArenaDebugConfig.cs").read_text()
+        for marker in ("class ArenaDebugConfig", "PlatformPaths.DataRoot", '"arena_debug.json"', "ArenaMode.Off"):
+            self.assertIn(marker, config)
+        self.assertRegex((self.scripts / "ArenaDebugConfig.cs.meta").read_text(), r"(?m)^guid: [0-9a-f]{32}$")
+        tour = (self.scripts / "UiTourRunner.cs").read_text()
+        for flag in ("--fulton-only", "-fulton-only", "--arena-sweep", "-arena-sweep"):
+            self.assertIn(f'"{flag}"', tour)
+        for marker in ("_baseOutDir", "latest_run.txt", "public string runDir;", "CaptureFultonViews", "_greeneryRetryCount",
+                       "Mathf.Min(30f, RemainingSeconds)", "TourBudgetSeconds = 180"):
+            self.assertIn(marker, tour)
+        ordinary = tour.split("private IEnumerator Tour(", 1)[1].split('Capture("01_home.png")', 1)[1]
+        self.assertLess(ordinary.index("yield return CaptureFultonArena(home)"),
+                        ordinary.index("yield return CaptureGoldenGateGreenery(home)"))
+        harness = (REPO / "tools/host_harness.sh").read_text()
+        self.assertIn('harness / "runs"', harness)
+        self.assertIn('"--timeout", type=positive, default=210', harness)
 
     def test_ui_tour_is_opt_in_and_drives_the_existing_controls(self):
         runner = (self.scripts / "UiTourRunner.cs").read_text()

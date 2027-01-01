@@ -15,9 +15,11 @@ namespace LiftoffPassthru
         internal static int TrackedRecentIndex { get; private set; } = -1;
 
         private static UiTourRunner _instance;
+        private const double TourBudgetSeconds = 180.0;
         private double _tourDeadline;
         private float RemainingSeconds => (float)(_tourDeadline - Time.realtimeSinceStartupAsDouble);
-        private static string _outDir;
+        private static string _baseOutDir, _outDir;
+        private static bool _fultonOnly, _arenaSweep;
         private static Vector2Int _size = new Vector2Int(1280, 720);
         private static bool _prepared;
         private Vector2 _originOffset;
@@ -65,6 +67,7 @@ namespace LiftoffPassthru
         private sealed class ArenaPerf
         {
             public string mode, pose;
+            public string toggle = "";
             public int frames, treesDrawn, shrubsDrawn, grassDrawn, buildings, drawCalls;
             public float avgFrameMs, p95FrameMs, fps;
         }
@@ -74,6 +77,7 @@ namespace LiftoffPassthru
         {
             public bool passed;
             public int width, height;
+            public string runDir;
             public string fullScreenMode;
             public float dpi;
             public int cameraPixelWidth, cameraPixelHeight;
@@ -91,6 +95,7 @@ namespace LiftoffPassthru
         {
             if (_prepared) return;
             _prepared = true;
+            _fultonOnly = _arenaSweep = false;
             string[] args = System.Environment.GetCommandLineArgs();
             for (int i = 1; i < args.Length; i++)
             {
@@ -106,6 +111,8 @@ namespace LiftoffPassthru
                     Active = true;
                     _outDir = arg.Substring("-ui-tour=".Length);
                 }
+                else if (arg == "--fulton-only" || arg == "-fulton-only") _fultonOnly = true;
+                else if (arg == "--arena-sweep" || arg == "-arena-sweep") _arenaSweep = true;
                 else if (arg == "-ui-tour-size" && i + 1 < args.Length)
                 {
                     string[] size = args[i + 1].Split('x');
@@ -125,9 +132,38 @@ namespace LiftoffPassthru
             {
                 if (string.IsNullOrWhiteSpace(_outDir))
                     throw new ArgumentException("-ui-tour requires an output directory.");
-                _outDir = Path.GetFullPath(_outDir);
-                Directory.CreateDirectory(_outDir);
+                _baseOutDir = Path.GetFullPath(_outDir);
+                Directory.CreateDirectory(_baseOutDir);
+                string stem = DateTime.UtcNow.ToString("r_yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+                // Unix rename cannot replace a nonempty directory, even for simultaneous tours.
+                string staging = Path.Combine(_baseOutDir, Guid.NewGuid().ToString("N"));
+                string orbit = Path.Combine(staging, "orbit");
+                try
+                {
+                    Directory.CreateDirectory(orbit);
+                    for (int i = 0; ; i++)
+                    {
+                        _outDir = Path.Combine(_baseOutDir, i == 0 ? stem : stem + "_" + i.ToString(CultureInfo.InvariantCulture));
+                        if (Directory.Exists(_outDir) || File.Exists(_outDir)) continue;
+                        try { Directory.Move(staging, _outDir); break; }
+                        catch (IOException) when (Directory.Exists(_outDir) || File.Exists(_outDir)) { }
+                    }
+                }
+                finally
+                {
+                    if (Directory.Exists(orbit)) Directory.Delete(orbit);
+                    if (Directory.Exists(staging)) Directory.Delete(staging);
+                }
                 _instance = host.AddComponent<UiTourRunner>();
+                _instance._report.runDir = Path.GetFileName(_outDir);
+                try
+                {
+                    File.WriteAllText(Path.Combine(_baseOutDir, "latest_run.txt"), _instance._report.runDir + "\n");
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    Debug.LogWarning("UI tour latest_run.txt: " + ViewerKey.Mask(e.Message));
+                }
             }
             catch (Exception e)
             {
@@ -475,7 +511,13 @@ namespace LiftoffPassthru
         private IEnumerator Capture(string filename)
         {
             string path = Path.Combine(_outDir, filename);
-            if (File.Exists(path)) File.Delete(path);
+            string stem = Path.GetFileNameWithoutExtension(filename);
+            string extension = Path.GetExtension(filename);
+            for (int i = 1; File.Exists(path) || Directory.Exists(path); i++)
+            {
+                filename = stem + "_" + i.ToString(CultureInfo.InvariantCulture) + extension;
+                path = Path.Combine(_outDir, filename);
+            }
             yield return new WaitForEndOfFrame();
             if (_stillValid != null && !_stillValid()) yield break;
             ScreenCapture.CaptureScreenshot(path);
@@ -865,16 +907,13 @@ namespace LiftoffPassthru
         }
 
         private bool _retryGreenery;
+        private int _greeneryRetryCount;
 
         private bool RetryGreeneryGroup(int firstStep)
         {
             if (!_retryGreenery) return false;
             Debug.Log($"UI tour geometry changed, repeating {_report.steps[firstStep].name}.");
-            for (int i = firstStep; i < _report.steps.Count; i++)
-            {
-                string filename = _report.steps[i].screenshot;
-                if (filename.Length > 0) File.Delete(Path.Combine(_outDir, filename));
-            }
+            _greeneryRetryCount++;
             _report.steps.RemoveRange(firstStep, _report.steps.Count - firstStep);
             _retryGreenery = false;
             return true;
@@ -917,7 +956,9 @@ namespace LiftoffPassthru
                 {
                     VerifyMapStillSettled(filename);
                     _stillValid = StillValid;
-                    yield return Capture(filename);
+                    yield return Capture(_greeneryRetryCount == 0 ? filename :
+                        Path.GetFileNameWithoutExtension(filename) + "_r" +
+                        _greeneryRetryCount.ToString(CultureInfo.InvariantCulture) + ".png");
                     _stillValid = null;
                 }
                 if (StillValid())
@@ -1027,6 +1068,7 @@ namespace LiftoffPassthru
                 !ResearchTileCacheHost.Enabled, "Greenery requires an unlinked Earth view with Tile cache off.");
             if (!region.HasPackNamed(id))
             {
+                Require(!arena || !(_fultonOnly || _arenaSweep), "Missing " + id);
                 _step.skipped = true;
                 _step.after = "Missing " + id;
                 yield break;
@@ -1131,6 +1173,7 @@ namespace LiftoffPassthru
             } while (RetryGreeneryGroup(firstStep));
 
             _greeneryPose = Close;
+            _greeneryRetryCount = 0;
             do
             {
                 firstStep = _report.steps.Count;
@@ -1175,7 +1218,7 @@ namespace LiftoffPassthru
                 region.SetMode(GreeneryMode.Original);
                 _greeneryPose = view;
                 yield return null;
-                float deadline = Time.realtimeSinceStartup + Mathf.Min(22f, RemainingSeconds * 0.25f);
+                float deadline = Time.realtimeSinceStartup + Mathf.Min(30f, RemainingSeconds);
                 do
                 {
                     yield return WaitForMapFullyLoaded(deadline - Time.realtimeSinceStartup);
@@ -1189,27 +1232,71 @@ namespace LiftoffPassthru
                 _step.passed = true;
                 foreach (var (mode, suffix) in modes)
                 {
-                    string name = pose + suffix;
-                    BeginStep(name, "capture");
-                    region.SetMode(mode);
-                    yield return Frames(2);
-                    CheckGreeneryView(mode);
-                    if (pose != "fulton_seam") yield return MeasureArena(region, mode, pose);
-                    region.LogTelemetryNow(name);
-                    _stillValid = () =>
-                    {
-                        CheckGreeneryView(mode);
-                        VerifyMapStillSettled(name, geometryOnly: true);
-                        return true;
-                    };
-                    yield return Capture(name + ".png");
-                    _stillValid = null;
-                    _step.passed = true;
+                    yield return CaptureArenaView(region, mode, pose, pose + suffix);
                 }
+                if (_arenaSweep && pose == "fulton_street") yield return SweepArena(region, pose);
             }
         }
 
-        private IEnumerator MeasureArena(RegionGreenery region, GreeneryMode mode, string pose)
+        private IEnumerator CaptureArenaView(RegionGreenery region, GreeneryMode mode, string pose,
+            string name, string toggle = "")
+        {
+            BeginStep(name, "capture");
+            region.SetMode(mode);
+            yield return Frames(2);
+            CheckGreeneryView(mode);
+            if (pose != "fulton_seam" || _fultonOnly || _arenaSweep)
+                yield return MeasureArena(region, mode, pose, toggle);
+            region.LogTelemetryNow(name);
+            _stillValid = () =>
+            {
+                CheckGreeneryView(mode);
+                VerifyMapStillSettled(name, geometryOnly: true);
+                return true;
+            };
+            yield return Capture(name + ".png");
+            _stillValid = null;
+            _step.passed = true;
+        }
+
+        private IEnumerator SweepArena(RegionGreenery region, string pose)
+        {
+            var toggles = new (string name, Action<bool> set)[]
+            {
+                (nameof(ArenaDebugConfig.LinearFilmicLighting), on => ArenaDebugConfig.LinearFilmicLighting = on),
+                (nameof(ArenaDebugConfig.ShadowQualityLevel), on => ArenaDebugConfig.ShadowQualityLevel = on ? 2 : 0),
+                (nameof(ArenaDebugConfig.MsaaLevel), on => ArenaDebugConfig.MsaaLevel = on ? 2 : 0),
+                (nameof(ArenaDebugConfig.SkyIblReflections), on => ArenaDebugConfig.SkyIblReflections = on),
+                (nameof(ArenaDebugConfig.VectorRoadsEnabled), on => ArenaDebugConfig.VectorRoadsEnabled = on),
+                (nameof(ArenaDebugConfig.PbrGroundTextures), on => ArenaDebugConfig.PbrGroundTextures = on),
+                (nameof(ArenaDebugConfig.StreetPropsEnabled), on => ArenaDebugConfig.StreetPropsEnabled = on),
+                (nameof(ArenaDebugConfig.FoliageMode), on => ArenaDebugConfig.FoliageMode = on ? 0 : 2),
+                (nameof(ArenaDebugConfig.FoliageWindAndTranslucency), on => ArenaDebugConfig.FoliageWindAndTranslucency = on),
+                (nameof(ArenaDebugConfig.BuildingPolish), on => ArenaDebugConfig.BuildingPolish = on),
+                (nameof(ArenaDebugConfig.ArenaCollisions), on => ArenaDebugConfig.ArenaCollisions = on),
+            };
+            string snapshot = ArenaDebugConfig.CaptureState();
+            try
+            {
+                foreach (var (name, set) in toggles)
+                foreach (bool on in new[] { false, true })
+                {
+                    ArenaDebugConfig.BeginBatch();
+                    try
+                    {
+                        ArenaDebugConfig.ResetDefaults();
+                        ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid;
+                        set(on);
+                    }
+                    finally { ArenaDebugConfig.EndBatch(); }
+                    string toggle = name + (on ? "_on" : "_off");
+                    yield return CaptureArenaView(region, GreeneryMode.ArenaHybrid, pose, "sweep_" + toggle, toggle);
+                }
+            }
+            finally { ArenaDebugConfig.RestoreState(snapshot); }
+        }
+
+        private IEnumerator MeasureArena(RegionGreenery region, GreeneryMode mode, string pose, string toggle)
         {
             var end = new WaitForEndOfFrame();
             const int sampleCount = 12;
@@ -1229,7 +1316,7 @@ namespace LiftoffPassthru
             var stats = region.Stats;
             _report.arenaPerf.Add(new ArenaPerf
             {
-                mode = mode.ToString(), pose = pose, frames = sampleCount,
+                mode = mode.ToString(), pose = pose, toggle = toggle, frames = sampleCount,
                 avgFrameMs = total / sampleCount, fps = 1000f * sampleCount / total,
                 p95FrameMs = samples[Mathf.CeilToInt(.95f * sampleCount) - 1],
                 treesDrawn = stats.treesDrawn, shrubsDrawn = stats.shrubsDrawn, grassDrawn = stats.grassDrawn,
@@ -1239,13 +1326,21 @@ namespace LiftoffPassthru
 
         private IEnumerator Tour(HomeMenu home, Action restoreDetail, Action restoreEnvironment)
         {
-            string thumbnailFiles = ThumbnailFileState();
-            BeginStep("Home layout", "inspect");
+            bool focused = _fultonOnly || _arenaSweep;
+            string thumbnailFiles = focused ? null : ThumbnailFileState();
+            if (focused) BeginStep("Wait for Home", "inspect");
+            else BeginStep("Home layout", "inspect");
             float deadline = Time.realtimeSinceStartup + 3f;
             while (!KeyPrompt.Active && (!HomeMenu.Open || !_controls.ContainsKey("home.places.panel")) &&
                 Time.realtimeSinceStartup < deadline) yield return null;
             Require(!KeyPrompt.Active, "Home is blocked. Configure the Google Maps API key in the Viewer before running the tour.");
             Require(HomeMenu.Open, "Home did not open before the tour timed out.");
+            if (focused)
+            {
+                _step.passed = true;
+                yield return CaptureFultonArena(home);
+                yield break;
+            }
             CheckHomeLayout(requireThumbnail: true);
             yield return Capture("01_home.png");
             _step.passed = true;
@@ -1405,8 +1500,8 @@ namespace LiftoffPassthru
             yield return Change("Restore map layer", satellite ? "picker.satellite" : "picker.map", () => home.PickerIsSatelliteForTour, satellite);
             yield return Change("Cancel map picker", "picker.cancel", () => home.PickerOpenForTour, false);
 
-            yield return CaptureGoldenGateGreenery(home);
             yield return CaptureFultonArena(home);
+            yield return CaptureGoldenGateGreenery(home);
             BeginStep("Restore detail and environment", "restore");
             restoreDetail();
             restoreEnvironment();
@@ -1417,7 +1512,7 @@ namespace LiftoffPassthru
             if (originalIndex >= 0) world.SetPreset(originalIndex);
             else
             {
-                // The park created the first tileset. Restore custom detail on it while Home keeps it inactive.
+                // Restore custom detail on the first tileset while Home keeps it inactive.
                 var tiles = world.Tileset;
                 var cfg = ViewerKey.Config;
                 tiles.maximumScreenSpaceError = cfg.maximumScreenSpaceError * Mathf.Max(1f, Screen.height / 1080f);
@@ -1655,7 +1750,7 @@ namespace LiftoffPassthru
 
         private IEnumerator Start()
         {
-            _tourDeadline = Time.realtimeSinceStartupAsDouble + 138.0;
+            _tourDeadline = Time.realtimeSinceStartupAsDouble + TourBudgetSeconds;
             Application.logMessageReceived += CaptureException;
             try { yield return RunTour(); }
             finally
@@ -1720,7 +1815,7 @@ namespace LiftoffPassthru
                         if (RemainingSeconds <= 0f)
                         {
                             string reason = CheckSettlement(out var state, out float progress, out int created);
-                            throw new TimeoutException($"138s tour deadline in {_step?.name}: {reason ?? "settled"} " +
+                            throw new TimeoutException($"{TourBudgetSeconds}s tour deadline in {_step?.name}: {reason ?? "settled"} " +
                                 $"progress={progress} created={created} active={state.Active} sig={state.Sig:X16}");
                         }
                         if (!routine.MoveNext())

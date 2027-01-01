@@ -358,7 +358,7 @@ class SourceContracts(unittest.TestCase):
             self.assertIn('"ggp_' + name + '.png"', tour)
         self.contains(tour, "yield return CaptureGoldenGateGreenery(home)", "world.SetPreset(1)",
                       "frame < 90", "frame_{frame:0000}.jpg", "rgb.EncodeToJPG(92)", "rgb.ReadPixels",
-                      "_tourDeadline = Time.realtimeSinceStartupAsDouble + 138.0", "region.TourDatumLocked = true",
+                      "_tourDeadline = Time.realtimeSinceStartupAsDouble + TourBudgetSeconds", "region.TourDatumLocked = true",
                       "WaitForMapFullyLoaded", "VerifyMapStillSettled", "baseline.Matches(current)", "SameGeometry(other)",
                       "region.LogTelemetryNow(Path.GetFileNameWithoutExtension(filename))", 'region.LogTelemetryNow("orbit")',
                       "ScrollPauseEnvironmentToBottomForTour", "10b_overcast_clouds.png")
