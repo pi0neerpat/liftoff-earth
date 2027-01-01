@@ -62,9 +62,9 @@ namespace LiftoffPassthru
                 Join(part,lo,hi,true,true);
             }
 
-            internal void Box(int part, Vector3 center, float w, float h, float d, float tilt = 0)
+            internal void Box(int part, Vector3 center, float w, float h, float d, float tilt = 0, float yaw = 0)
             {
-                var rot = Quaternion.Euler(tilt,0,0);
+                var rot = Quaternion.Euler(tilt,yaw,0);
                 Vector3 Corner(int x, int y, int z) => center + rot*new Vector3(x*w,y*h,z*d)*.5f;
                 Vector3[] Ring(int y) => new[] { Corner(-1,y,-1), Corner(-1,y,1), Corner(1,y,1), Corner(1,y,-1) };
                 Join(part,Ring(-1),Ring(1),true,true);
@@ -85,15 +85,32 @@ namespace LiftoffPassthru
                 }
             }
 
-            internal Mesh Finish(string name, int count = 2, float aoHeight = 0.45f)
+            internal Mesh Finish(string name, params (Color tint, float metallic, float roughness, float emission)[] parts)
             {
-                var mesh = new Mesh { name = name, subMeshCount = count };
+                const float aoHeight = .45f;
+                var mesh = new Mesh { name = name };
                 mesh.SetVertices(vertices);
-                var colors = new List<Color>(vertices.Count);
-                foreach (var v in vertices)
-                    colors.Add(new Color(1f,1f,1f,Mathf.Lerp(0.32f,1f,Mathf.SmoothStep(0f,1f,v.y/aoHeight))));
-                mesh.SetColors(colors);
-                for (int i = 0; i < count; i++) mesh.SetTriangles(faces[i],i,false);
+                var colors = new Color[vertices.Count];
+                var uv = new Vector2[vertices.Count];
+                var uv2 = new Vector2[vertices.Count];
+                var triangles = new List<int>();
+                // Each face owns its vertices. Only part zero takes the instance paint.
+                for (int part = 0; part < parts.Length; part++)
+                {
+                    var surface = parts[part];
+                    triangles.AddRange(faces[part]);
+                    foreach (int i in faces[part])
+                    {
+                        colors[i] = surface.tint;
+                        colors[i].a = Mathf.Lerp(0.32f, 1f, Mathf.SmoothStep(0f, 1f, vertices[i].y / aoHeight));
+                        uv[i] = new Vector2(surface.metallic, surface.roughness);
+                        uv2[i] = new Vector2(surface.emission, part == 0 ? 1f : 0f);
+                    }
+                }
+                mesh.colors = colors;
+                mesh.uv = uv;
+                mesh.uv2 = uv2;
+                mesh.SetTriangles(triangles, 0, false);
                 mesh.RecalculateNormals(); mesh.RecalculateBounds(); mesh.UploadMeshData(true);
                 return mesh;
             }
@@ -118,7 +135,7 @@ namespace LiftoffPassthru
             g.Shell(0,new Vector4(.17f,6.68f,1.42f,2.17f),new Vector4(.19f,6.76f,1.4f,2.2f),
                 new Vector4(.15f,6.84f,1.46f,2.14f));
             g.Box(1,new Vector3(0,6.657f,1.83f),.27f,.05f,.53f);
-            return g.Finish("Streetlight");
+            return g.Finish("Streetlight", (Color.white,.68f,.42f,0f), (new Color(.92f,.88f,.78f),0f,.35f,.22f));
         }
 
         static Mesh Hydrant()
@@ -141,7 +158,7 @@ namespace LiftoffPassthru
                 g.Tube(1,p+dir*.24f,p+dir*.27f,.038f,-1,6);
             }
             Ring(1,.56f,.62f,.16f); Ring(1,.62f,.71f,.145f,.075f); Ring(1,.71f,.78f,.052f,-1,6);
-            return g.Finish("Hydrant");
+            return g.Finish("Hydrant", (Color.white,.38f,.56f,0f), (new Color(.46f,.39f,.28f),.7f,.34f,0f));
         }
 
         static Mesh Bench()
@@ -161,7 +178,7 @@ namespace LiftoffPassthru
                 g.Tube(1,new Vector3(x,.41f,.2f),new Vector3(x,.69f,.2f),.029f);
                 g.Tube(1,new Vector3(x,.69f,.2f),new Vector3(x,.69f,-.3f),.035f);
             }
-            return g.Finish("Park bench");
+            return g.Finish("Park bench", (Color.white,0f,.68f,0f), (new Color(.17f,.18f,.18f),.55f,.71f,0f));
         }
 
         static float HalfLength(int type) => type == 0 ? 2.31f : type == 2 ? 2.38f : 2.03f;
@@ -173,51 +190,72 @@ namespace LiftoffPassthru
             bool suv = type == 2, sedan = type == 0;
             float l = HalfLength(type), w = HalfWidth(type);
             float belt = suv ? 1.08f : .92f, roof = sedan ? 1.39f : suv ? 1.76f : 1.5f;
-            float rear = sedan ? -1.65f : -l+.12f, back = sedan ? -.93f : rear+.29f;
-            g.Shell(0,new Vector4(w-.09f,.32f,-l+.1f,l-.1f),new Vector4(w,.5f,-l,l),
-                new Vector4(w,belt-.13f,-l+.03f,l-.04f),new Vector4(w-.08f,belt,-l+.15f,l-.23f));
-            float front = suv ? 1.31f : 1.4f, brow = suv ? .71f : .48f;
-            g.Shell(1,new Vector4(w-.09f,belt-.01f,rear,front),
-                new Vector4(w-.16f,Mathf.Lerp(belt,roof,.58f),Mathf.Lerp(rear,back,.5f),Mathf.Lerp(front,brow,.53f)),
-                new Vector4(w-.23f,roof,back,brow));
-            g.Shell(0,new Vector4(w-.22f,roof-.02f,back-.03f,brow+.03f),
-                new Vector4(w-.26f,roof+.052f,back+.05f,brow-.05f));
-            g.Box(2,new Vector3(0,.31f,0),w*1.84f,.2f,2*l-.3f);
-            float r = suv ? .36f : .31f, wheelZ = l-.78f;
+            float rear = sedan ? -1.62f : -l+.19f, back = sedan ? -.87f : rear+(suv ? .34f : .46f);
+            float front = suv ? 1.28f : sedan ? 1.30f : 1.18f, brow = suv ? .64f : .43f;
+            float r = suv ? .36f : .31f, wheelZ = l-(sedan ? .91f : .79f);
+            // Pull the upper nose back to the windshield for a sloping hood.
+            g.Shell(0,new Vector4(w-.08f,.28f,-l+.09f,l-.1f),new Vector4(w,.47f,-l,l),
+                new Vector4(w,belt-.22f,-l+.01f,l-.025f),
+                new Vector4(w-.035f,belt-.12f,-l+.045f,l-.13f),
+                new Vector4(w-.08f,belt,-l+.15f,front));
+            g.Shell(1,new Vector4(w-.085f,belt-.015f,rear,front),
+                new Vector4(w-.15f,Mathf.Lerp(belt,roof,.60f),Mathf.Lerp(rear,back,.53f),Mathf.Lerp(front,brow,.56f)),
+                new Vector4(w-.235f,roof,back,brow));
+            g.Shell(0,new Vector4(w-.233f,roof-.018f,back-.022f,brow+.022f),
+                new Vector4(w-.30f,roof+.044f,back+.09f,brow-.09f));
+            g.Box(2,new Vector3(0,.28f,0),w*1.8f,.15f,2*l-.36f);
+            g.Box(2,new Vector3(0,.54f,l-.012f),w*.95f,.19f,.06f);
+            g.Box(2,new Vector3(0,.30f,l-.04f),2*w-.26f,.07f,.18f);
+            g.Box(2,new Vector3(0,.34f,-l+.035f),2*w-.36f,.12f,.16f);
             foreach (int side in new[] { -1,1 })
             {
-                g.Box(0,new Vector3(0,.45f,side*(l-.04f)),2*w-.24f,.17f,.18f);
-                g.Box(2,new Vector3(side*(w-.055f),.345f,0),.12f,.105f,2*(wheelZ-r));
-                g.Box(0,new Vector3(side*(w+.01f),belt+.095f,.94f),.25f,.105f,.145f);
-                g.Box(1,new Vector3(side*(w+.035f),belt+.095f,.862f),.175f,.075f,.02f);
-                g.Box(4,new Vector3(side*.55f,belt-.21f,l-.025f),.38f,.105f,.085f);
-                g.Box(5,new Vector3(side*.55f,belt-.21f,-l+.02f),.35f,.13f,.085f);
+                g.Box(2,new Vector3(side*(w-.055f),.315f,0),.12f,.105f,2*(wheelZ-r));
                 Vector3 outward = Vector3.right*side;
+                var mirror = new Vector3(side*(w+.06f),belt+.11f,front-.33f);
+                g.Tube(2,mirror-outward*.21f-Vector3.up*.06f,mirror,.026f,sides:6);
+                g.Box(0,mirror,.235f,.106f,.135f,yaw:side*22);
+                g.Box(1,mirror-outward*.025f-Vector3.forward*.066f,.19f,.077f,.016f,yaw:side*22);
+                float lampY = belt-.24f;
+                g.Box(4,new Vector3(side*(w-.31f),lampY,l-.035f),.39f,.104f,.095f);
+                g.Box(4,new Vector3(side*(w-.066f),lampY,l-.115f),.25f,.092f,.078f,yaw:side*46);
+                g.Box(5,new Vector3(side*(w-.32f),lampY,-l+.024f),.42f,.13f,.083f);
+                g.Box(5,new Vector3(side*(w-.068f),lampY,-l+.1f),.24f,.12f,.077f,yaw:-side*46);
                 foreach (int axle in new[] { -1,1 })
                 {
-                    var p = new Vector3(side*(w-.2f),r,axle*wheelZ);
-                    g.Tube(2,p,p+outward*.235f,r,-1,20);
-                    g.Tube(3,p+outward*.23f,p+outward*.245f,r*.68f,-1,20);
-                    g.Tube(2,p+outward*.244f,p+outward*.248f,r*.54f,-1,20);
-                    g.Tube(3,p+outward*.247f,p+outward*.26f,r*.21f,-1,10);
+                    // The well clears the widest body panel by 20 mm, recessed behind the tire and lip.
+                    var p = new Vector3(side*(w-.18f),r,axle*wheelZ);
+                    g.Tube(2,p,p+outward*.218f,r,-1,20);
+                    g.Tube(3,p+outward*.217f,p+outward*.228f,r*.68f,-1,20);
+                    g.Tube(2,p+outward*.227f,p+outward*.231f,r*.54f,-1,20);
+                    g.Tube(3,p+outward*.23f,p+outward*.247f,r*.21f,-1,10);
                     // Only the outboard faces of the spokes and wheel arch are visible.
                     Vector3 WheelPoint(float a, float radius, float x) =>
                         p+outward*x+new Vector3(0,Mathf.Sin(a),side*Mathf.Cos(a))*radius;
                     for (int k = 0; k < 5; k++)
                     {
                         float a = k*Mathf.PI*.4f;
-                        g.Face(3,WheelPoint(a-.28f,r*.15f,.25f),WheelPoint(a+.28f,r*.15f,.25f),
-                            WheelPoint(a+.11f,r*.57f,.25f),WheelPoint(a-.11f,r*.57f,.25f));
+                        g.Face(3,WheelPoint(a-.28f,r*.15f,.234f),WheelPoint(a+.28f,r*.15f,.234f),
+                            WheelPoint(a+.11f,r*.57f,.234f),WheelPoint(a-.11f,r*.57f,.234f));
                     }
                     for (int k = 0; k < 10; k++)
                     {
                         float a = k*Mathf.PI/10, b = (k+1)*Mathf.PI/10;
-                        g.Face(2,WheelPoint(a,r,.235f),WheelPoint(b,r,.235f),
-                            WheelPoint(b,r+.064f,.195f),WheelPoint(a,r+.064f,.195f));
+                        g.Face(2,WheelPoint(a,r-.005f,.20f),WheelPoint(b,r-.005f,.20f),
+                            WheelPoint(b,r+.045f,.20f),WheelPoint(a,r+.045f,.20f));
+                        g.Face(2,WheelPoint(a,r+.045f,.20f),WheelPoint(b,r+.045f,.20f),
+                            WheelPoint(b,r+.048f,.226f),WheelPoint(a,r+.048f,.226f));
+                        g.Face(suv ? 2 : 0,WheelPoint(a,r+.048f,.226f),WheelPoint(b,r+.048f,.226f),
+                            WheelPoint(b,r+.078f,.175f),WheelPoint(a,r+.078f,.175f));
                     }
                 }
             }
-            return g.Finish(sedan ? "Sedan" : suv ? "SUV" : "Hatchback",6);
+            return g.Finish(sedan ? "Sedan" : suv ? "SUV" : "Hatchback",
+                (Color.white,.45f,.24f,0f),
+                (new Color(0.09f, 0.13f, 0.17f),0.15f,0.07f,0f),
+                (new Color(.065f,.065f,.07f),0f,.85f,0f),
+                (new Color(.69f,.70f,.71f),.8f,.29f,0f),
+                (new Color(1f,.95f,.83f),.15f,.18f,0.22f),
+                (new Color(.76f,.035f,.07f),.12f,.22f,0.16f));
         }
 
         static readonly Color32[] Paint = {
@@ -258,34 +296,49 @@ namespace LiftoffPassthru
             }
         }
 
-        readonly Mesh[] meshes;
         readonly List<Instance>[] groups = new List<Instance>[6];
-        readonly List<int> casters = new List<int>();
-        readonly Material material, shadowMat;
-        readonly Mesh shadowQuad = ShadowQuad();
-        readonly MaterialPropertyBlock block = new MaterialPropertyBlock();
+        bool disposed;
+        static int refCount;
+        static Mesh[] sharedMeshes;
+        static Material sharedMaterial, sharedShadowMat;
+        static Mesh sharedShadowQuad;
+
+        // The Viewer submits tile draws sequentially on the main thread.
+        static readonly List<int> casters = new List<int>();
+        static readonly MaterialPropertyBlock block = new MaterialPropertyBlock();
         const int Limit = 1023;
-        readonly Matrix4x4[] matrices = new Matrix4x4[Limit];
-        readonly Matrix4x4[] shadowMatrices = new Matrix4x4[Limit];
-        readonly Vector4[] shadowColors = new Vector4[Limit];
-        readonly Vector4[] colors = new Vector4[Limit], parameters = new Vector4[Limit];
+        static readonly Matrix4x4[] matrices = new Matrix4x4[Limit];
+        static readonly Matrix4x4[] shadowMatrices = new Matrix4x4[Limit];
+        static readonly Vector4[] shadowColors = new Vector4[Limit];
+        static readonly Vector4[] colors = new Vector4[Limit], parameters = new Vector4[Limit];
         static readonly int ColorId = Shader.PropertyToID("_PropColor"), ParamsId = Shader.PropertyToID("_PropParams");
 
         internal ArenaProps(ArenaRoads roads)
         {
-            var source = Resources.Load<Material>("ArenaPropInstanced");
-            material = source ? new Material(source) : new Material(Shader.Find("Liftoff/ArenaRoad"));
-            material.enableInstancing = true;
-            material.SetFloat("_SurfaceKind", 4);
-            shadowMat = new Material(material) { renderQueue = 2990, enableInstancing = true };
-            shadowMat.SetFloat("_SurfaceKind", 5);
-            shadowMat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
-            shadowMat.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
-            shadowMat.SetFloat("_ZWrite", 0);
-            shadowMat.SetFloat("_ZOffset", -1);
-            meshes = new[] { Light(), Hydrant(), Bench(), Car(0), Car(1), Car(2) };
             for (int i = 0; i < groups.Length; i++) groups[i] = new List<Instance>();
             Place(roads);
+            if (!sharedMaterial)
+            {
+                var source = Resources.Load<Material>("ArenaPropInstanced");
+                sharedMaterial = source ? new Material(source) : new Material(Shader.Find("Liftoff/ArenaRoad"));
+                sharedMaterial.enableInstancing = true;
+                sharedMaterial.SetFloat("_SurfaceKind", 4);
+            }
+            if (!sharedShadowMat)
+            {
+                sharedShadowMat = new Material(sharedMaterial) { renderQueue = 2990, enableInstancing = true };
+                sharedShadowMat.SetFloat("_SurfaceKind", 5);
+                sharedShadowMat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+                sharedShadowMat.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+                sharedShadowMat.SetFloat("_ZWrite", 0);
+                sharedShadowMat.SetFloat("_ZOffset", -1);
+            }
+            if (!sharedShadowQuad) sharedShadowQuad = ShadowQuad();
+            if (sharedMeshes == null) sharedMeshes = new Mesh[groups.Length];
+            for (int i = 0; i < sharedMeshes.Length; i++)
+                if (!sharedMeshes[i])
+                    sharedMeshes[i] = i switch { 0 => Light(), 1 => Hydrant(), 2 => Bench(), _ => Car(i-3) };
+            refCount++;
             if (FlightCamera.ViewerDiagnostics || UiTourRunner.Active)
                 Debug.Log($"Arena props placed lamps={groups[0].Count} hydrants={groups[1].Count} benches={groups[2].Count} cars={groups[3].Count + groups[4].Count + groups[5].Count}");
         }
@@ -358,8 +411,8 @@ namespace LiftoffPassthru
                     if (car)
                     {
                         float w = HalfWidth(kind-3), l = HalfLength(kind-3);
-                        scale = new Vector3(2*w+.55f,1f,2*l+.65f);
-                        alpha = .56f;
+                        scale = new Vector3(2*w + 0.36f, 1f, 2*l + 0.44f);
+                        alpha = 0.66f;
                     }
                     else if (kind == 0) { scale = new Vector3(.95f,1f,.95f); alpha = .42f; }
                     else if (kind == 1) { scale = new Vector3(.85f,1f,.85f); alpha = .46f; }
@@ -386,56 +439,31 @@ namespace LiftoffPassthru
             }
         }
 
-        int Flush(int kind, int count, Camera camera, bool cast, bool receive)
-        {
-            Mesh mesh = meshes[kind];
-            for (int part = 0; part < mesh.subMeshCount; part++)
-            {
-                Vector4 param;
-                Color tint = Color.white;
-                if (part == 0)
-                    param = kind == 0 ? new Vector4(.68f,.42f,0,1) : kind == 1 ? new Vector4(.38f,.56f,0,0)
-                        : kind == 2 ? new Vector4(0,.68f,0,0) : new Vector4(.45f,.24f,0,0);
-                else if (kind == 0) { tint = new Color(.92f,.88f,.78f); param = new Vector4(0,.35f,.22f,0); }
-                else if (kind == 1) { tint = new Color(.46f,.39f,.28f); param = new Vector4(.7f,.34f,0,0); }
-                else if (kind == 2) { tint = new Color(.17f,.18f,.18f); param = new Vector4(.55f,.71f,0,0); }
-                else if (part == 1) { tint = new Color(.13f,.18f,.21f); param = new Vector4(.1f,.08f,0,0); }
-                else if (part == 2) { tint = new Color(.09f,.09f,.095f); param = new Vector4(0,.85f,0,0); }
-                else if (part == 3) { tint = new Color(.69f,.70f,.71f); param = new Vector4(.8f,.29f,0,0); }
-                else if (part == 4) { tint = new Color(.93f,.9f,.81f); param = new Vector4(.15f,.18f,.14f,0); }
-                else { tint = new Color(.58f,.09f,.12f); param = new Vector4(.12f,.22f,.1f,0); }
-                if (QualitySettings.activeColorSpace == ColorSpace.Linear) tint = tint.linear;
-                for (int i = 0; i < count; i++)
-                {
-                    if (part != 0) colors[i] = tint;
-                    parameters[i] = param;
-                }
-                block.SetVectorArray(ColorId,colors);
-                block.SetVectorArray(ParamsId,parameters);
-                Graphics.DrawMeshInstanced(mesh,part,material,matrices,count,block,
-                    cast ? ShadowCastingMode.On : ShadowCastingMode.Off,receive,0,camera,LightProbeUsage.Off);
-            }
-            block.SetVectorArray(ColorId,shadowColors);
-            Graphics.DrawMeshInstanced(shadowQuad,0,shadowMat,shadowMatrices,count,block,
-                ShadowCastingMode.Off,receiveShadows:false,layer:0,camera:camera,lightProbeUsage:LightProbeUsage.Off);
-            return mesh.subMeshCount + 1;
-        }
-
         internal int Draw(Matrix4x4 fitted, Camera camera, Vector4 sunDir)
         {
-            if (!ArenaDebugConfig.StreetPropsEnabled) return 0;
+            if (disposed || !sharedMaterial || !ArenaDebugConfig.StreetPropsEnabled) return 0;
             ArenaRoads.SyncGlobalFlags();
-            material.SetVector(ArenaRoads.Sun,sunDir);
+            sharedMaterial.SetVector(ArenaRoads.Sun,sunDir);
             bool shadows = ArenaDebugConfig.ShadowQualityLevel > 0;
             bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
             Vector3 eye = camera.transform.position;
             Vector3 camFwd = camera.transform.forward;
-            int calls = 0;
+            int calls = 0, shadowCount = 0;
+            void FlushShadows()
+            {
+                block.SetVectorArray(ColorId,shadowColors);
+                Graphics.DrawMeshInstanced(sharedShadowQuad,0,sharedShadowMat,shadowMatrices,shadowCount,block,
+                    ShadowCastingMode.Off,receiveShadows:false,layer:0,camera:camera,lightProbeUsage:LightProbeUsage.Off);
+                shadowCount = 0;
+                calls++;
+            }
+
             for (int kind = 0; kind < groups.Length; kind++)
             {
                 var group = groups[kind];
                 float limit = kind switch { 0 => 320f, 1 => 150f, 2 => 160f, _ => 280f };
                 bool canCast = shadows && (kind == 0 || kind >= 3);
+                var param = new Vector4(-1f, 0f, 0f, kind == 0 ? 1f : 0f);
                 int count = 0;
                 casters.Clear();
                 for (int i = 0; i < group.Count; i++)
@@ -447,31 +475,49 @@ namespace LiftoffPassthru
                     if (canCast && d <= 65f * 65f) casters.Add(i);
                     else Add(item, false);
                 }
-                if (count > 0) calls += Flush(kind,count,camera,false,shadows);
-                count = 0;
+                if (count > 0) FlushProps(false);
                 foreach (int i in casters) Add(group[i], true);
-                if (count > 0) calls += Flush(kind,count,camera,true,shadows);
+                if (count > 0) FlushProps(true);
+
+                void FlushProps(bool cast)
+                {
+                    block.SetVectorArray(ColorId,colors);
+                    block.SetVectorArray(ParamsId,parameters);
+                    Graphics.DrawMeshInstanced(sharedMeshes[kind],0,sharedMaterial,matrices,count,block,
+                        cast ? ShadowCastingMode.On : ShadowCastingMode.Off,shadows,0,camera,LightProbeUsage.Off);
+                    count = 0;
+                    calls++;
+                }
 
                 void Add(in Instance item, bool cast)
                 {
                     Color color = linear ? item.Color.linear : item.Color;
                     color.a = 1f;
-                    shadowMatrices[count] = fitted*item.Shadow.Matrix;
-                    shadowColors[count] = new Vector4(0,0,0,item.Shadow.Alpha);
+                    shadowMatrices[shadowCount] = fitted*item.Shadow.Matrix;
+                    shadowColors[shadowCount++] = new Vector4(0,0,0,item.Shadow.Alpha);
+                    if (shadowCount == Limit) FlushShadows();
                     matrices[count] = fitted*item.Matrix;
+                    parameters[count] = param;
                     colors[count++] = color;
-                    if (count == Limit) { calls += Flush(kind,count,camera,cast,shadows); count = 0; }
+                    if (count == Limit) FlushProps(cast);
                 }
             }
+            if (shadowCount > 0) FlushShadows();
             return calls;
         }
 
         internal void Dispose()
         {
-            foreach (var mesh in meshes) Object.Destroy(mesh);
-            Object.Destroy(shadowQuad);
-            Object.Destroy(shadowMat);
-            Object.Destroy(material);
+            if (disposed) return;
+            disposed = true;
+            if (--refCount != 0) return;
+            foreach (var mesh in sharedMeshes) Object.Destroy(mesh);
+            Object.Destroy(sharedShadowQuad);
+            Object.Destroy(sharedShadowMat);
+            Object.Destroy(sharedMaterial);
+            sharedMeshes = null;
+            sharedShadowQuad = null;
+            sharedMaterial = sharedShadowMat = null;
         }
     }
 }

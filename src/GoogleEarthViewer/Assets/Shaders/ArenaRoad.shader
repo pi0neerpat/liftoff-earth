@@ -135,10 +135,19 @@ Shader "Liftoff/ArenaRoad"
                 if (_SurfaceKind == 4)
                 {
                     baseColor = propColor.rgb;
-                    ao = lerp(1.0,saturate(i.color.a),1.0);
+                    ao = saturate(i.color.a);
                     float4 paramsPbr = UNITY_ACCESS_INSTANCED_PROP(Props,_PropParams);
                     metallic = paramsPbr.x; rough = paramsPbr.y; emission = paramsPbr.z;
-                    if (paramsPbr.w > .5)
+                    float paintMask = 1.0;
+                    if (paramsPbr.x < -0.5)
+                    {
+                        paintMask = saturate(i.road.w);
+                        baseColor = lerp(Working(i.color.rgb), propColor.rgb, paintMask);
+                        metallic = saturate(i.road.x);
+                        rough = clamp(i.road.y, 0.06, 1.0);
+                        emission = max(0.0, i.road.z);
+                    }
+                    if (paramsPbr.w > .5 && paintMask > .5)
                     {
                         float2 steel = float2(p.x+.65*p.y,i.worldPos.y)*24;
                         float zinc = (GreeneryNoise(steel)-.5)*saturate(1-length(fwidth(steel)));
@@ -183,12 +192,13 @@ Shader "Liftoff/ArenaRoad"
                         float lane = max(1,width/max(1,lanes));
                         float wheel = abs(frac(across/lane+.5)-.5)*lane;
                         float tracks = (1-smoothstep(.09,.32,abs(wheel-abs(.5*lane-.76))))*i.color.g;
+                        tracks *= lerp(0.35, 1.0, GreeneryNoise(p * 0.14 + float2(variation, 0))) * lerp(0.5, 1.0, GreeneryNoise(p * 0.8));
                         float oil = smoothstep(.78,.94,GreeneryNoise(p*1.3+variation));
                         float repair = smoothstep(.68,.73,GreeneryNoise(p*.36+.08*grime));
                         float aggregate = (GreeneryNoise(p*17)-.5)*saturate(1-length(fwidth(p))*12);
-                        rough -= .18*tracks+.09*oil-.045*repair;
+                        rough -= .045*tracks+.09*oil-.045*repair;
                         float wear = smoothstep(.35,.5,abs(uv.y-.5))*i.color.b*i.color.g;
-                        baseColor *= half3(0.86,0.89,0.94)*(1-.09*tracks-.08*wear-.14*oil-.065*repair+.12*aggregate);
+                        baseColor *= half3(0.96,0.97,0.98)*(1-.09*tracks-.08*wear-.14*oil-.065*repair+.12*aggregate);
                         float aa = max(.008,fwidth(across)*.6);
                         float dash = 1-smoothstep(.34,.36,frac(uv.x/8));
                         bool major = frac(i.road.w) > .25 || lanes >= 4;
@@ -205,7 +215,7 @@ Shader "Liftoff/ArenaRoad"
                         baseColor = Working(half3(.7,.69,.67));
                         if (_ArenaPbrFlags.x >= .5)
                         {
-                            baseColor = tex2D(_ArenaCurbTex,uv/2.4).rgb*half3(.98,1,1.02);
+                            baseColor = tex2D(_ArenaCurbTex,uv/2.4).rgb*half3(1.0,0.995,0.985);
                             bump = UnpackNormal(tex2D(_ArenaCurbNorm,uv/2.4));
                             rough = tex2D(_ArenaCurbRough,uv/2.4).r;
                         }
@@ -225,7 +235,7 @@ Shader "Liftoff/ArenaRoad"
                             #ifdef UNITY_COLORSPACE_GAMMA
                                 concrete = GammaToLinearSpace(concrete);
                             #endif
-                            baseColor = 4.15 * concrete / (1.0 + 3.15 * concrete) * half3(.97,1,1.035);
+                            baseColor = 4.15 * concrete / (1.0 + 3.15 * concrete) * half3(1.0,0.995,0.985);
                             #ifdef UNITY_COLORSPACE_GAMMA
                                 baseColor = LinearToGammaSpace(baseColor);
                             #endif
@@ -260,7 +270,7 @@ Shader "Liftoff/ArenaRoad"
                 #ifdef UNITY_COLORSPACE_GAMMA
                     baseColor = GammaToLinearSpace(baseColor);
                 #endif
-                rough = clamp(rough,.08,1);
+                rough = _SurfaceKind == 0 ? clamp(rough, 0.62, 1.0) : clamp(rough, 0.06, 1.0);
                 float3 l = _ArenaSunDir.xyz, h = normalize(l+view);
                 float nl = saturate(dot(n,l)), nv = saturate(dot(n,view)), nh = saturate(dot(n,h));
                 float a2 = rough*rough*rough*rough;
@@ -270,9 +280,10 @@ Shader "Liftoff/ArenaRoad"
                 float3 f = f0+(1-f0)*pow(max(1e-5, 1-saturate(dot(view,h))),5);
                 float3 spec = f*a2/(4*UNITY_PI*den*den*lerp(nv,1,k)*lerp(nl,1,k));
                 float3 diffuse = baseColor * (1 - metallic);
+                float iblGain = _SurfaceKind == 4 ? 1.0 : 0.15;
                 float3 lit = diffuse * ArenaEvalHemisphere(n) * .69
                     + (diffuse + spec) * _ArenaSunColor.rgb * nl * sunVisibility
-                    + ArenaEvalSkyIbl(n, view, rough);
+                    + ArenaEvalSkyIbl(n, view, rough) * iblGain;
                 half3 c = lit * ao * _EnvTint.rgb * _EnvExposure
                     + baseColor * (ArenaNightFill(_EnvNightAmount) + ArenaHeadlight(i.worldPos) + emission);
                 c = ArenaApplyAerialPerspective(c, distance(i.worldPos, _WorldSpaceCameraPos),
