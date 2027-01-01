@@ -11,7 +11,7 @@ namespace LiftoffPassthru
 
         public static EnvironmentController Instance { get; private set; }
 
-        private const float Dawn = 6.15f, Day = 13f, Golden = 17.55f, Dusk = 18.70f, Night = 23f;
+        private const float Dawn = 6.15f, Day = 15.5f, Golden = 17.55f, Dusk = 18.70f, Night = 23f;
         private float _timeOfDayHours = Day;
 
         private readonly struct TimePalette
@@ -33,7 +33,7 @@ namespace LiftoffPassthru
         private static readonly TimePalette[] TimePalettes =
         {
             new TimePalette(Dawn, new Color(0.24f, 0.34f, 0.58f), new Color(0.95f, 0.62f, 0.64f), new Color(0.96f, 0.84f, 0.86f), 0.74f, 0f),
-            new TimePalette(Day, new Color(0.16f, 0.44f, 0.80f), new Color(0.64f, 0.80f, 0.92f), Color.white, 1f, 0f),
+            new TimePalette(Day, new Color(0.11f, 0.35f, 0.78f), new Color(0.52f, 0.72f, 0.89f), new Color(1.0f, 0.985f, 0.96f), 1.0f, 0f),
             new TimePalette(Golden, new Color(0.19f, 0.33f, 0.58f), new Color(0.98f, 0.56f, 0.24f), new Color(1.05f, 0.82f, 0.58f), 0.82f, 0f),
             new TimePalette(Dusk, new Color(0.07f, 0.10f, 0.26f), new Color(0.48f, 0.24f, 0.42f), new Color(0.66f, 0.62f, 0.82f), 0.46f, 0.35f),
             new TimePalette(Night, new Color(0.012f, 0.020f, 0.055f), new Color(0.035f, 0.055f, 0.11f), new Color(0.45f, 0.60f, 0.88f), 0.16f, 1f),
@@ -94,6 +94,7 @@ namespace LiftoffPassthru
         private static readonly int ArenaHorizonColor = Shader.PropertyToID("_ArenaHorizonColor");
         private static readonly int ArenaGroundBounce = Shader.PropertyToID("_ArenaGroundBounce");
         private static readonly int ArenaSunDir = Shader.PropertyToID("_ArenaSunDir");
+        private static readonly int ArenaFogHeightParams = Shader.PropertyToID("_ArenaFogHeightParams");
         private static readonly int ArenaSunColor = Shader.PropertyToID("_ArenaSunColor");
 
         private static readonly Vector4 HeadlightBeam = new Vector4(110f, 0.883f, 2.3f, 0.966f);
@@ -174,18 +175,18 @@ namespace LiftoffPassthru
                 if (level > 0)
                 {
                     QualitySettings.shadowCascades = level == 1 ? 1 : 2;
-                    QualitySettings.shadowDistance = level == 1 ? 80f : level == 2 ? 150f : 220f;
+                    QualitySettings.shadowDistance = level == 1 ? 75f : level == 2 ? 110f : 180f;
                     QualitySettings.shadowResolution = level == 1 ? ShadowResolution.Medium :
                         level == 2 ? ShadowResolution.High : ShadowResolution.VeryHigh;
                 }
-                QualitySettings.shadowCascade2Split = 0.28f;
+                QualitySettings.shadowCascade2Split = 0.22f;
                 QualitySettings.shadowNearPlaneOffset = 2f;
                 if (_sun)
                 {
                     _sun.shadows = level == 0 ? LightShadows.None : level == 1 ? LightShadows.Hard : LightShadows.Soft;
-                    _sun.shadowBias = 0.04f;
-                    _sun.shadowNormalBias = 0.35f;
-                    _sun.shadowStrength = 0.78f;
+                    _sun.shadowBias = 0.02f;
+                    _sun.shadowNormalBias = 0.18f;
+                    _sun.shadowStrength = 0.82f;
                 }
             }
             if (QualitySettings.antiAliasing != ArenaDebugConfig.MsaaLevel)
@@ -221,9 +222,10 @@ namespace LiftoffPassthru
         {
             Shader.SetGlobalVector(ArenaLightingFlags, new Vector4(ArenaDebugConfig.LinearFilmicLighting ? 1f : 0f,
                 (!_isMoon && ArenaDebugConfig.SkyIblReflections) ? 1f : 0f, ArenaDebugConfig.BuildingPolish ? 1f : 0f, 0f));
-            Shader.SetGlobalColor(ArenaSkyColor, zenith);
-            Shader.SetGlobalColor(ArenaHorizonColor, horizon);
-            Shader.SetGlobalColor(ArenaGroundBounce, groundBounce);
+            // Global colors bypass the sky material's sRGB-to-linear conversion.
+            Shader.SetGlobalColor(ArenaSkyColor, zenith.linear);
+            Shader.SetGlobalColor(ArenaHorizonColor, horizon.linear);
+            Shader.SetGlobalColor(ArenaGroundBounce, groundBounce.linear);
             Shader.SetGlobalVector(ArenaSunDir, new Vector4(sunDirection.x, sunDirection.y, sunDirection.z, daylight));
             Shader.SetGlobalVector(ArenaSunColor, new Vector4(sunColor.r, sunColor.g, sunColor.b, 1f));
             if (!_isMoon && ArenaDebugConfig.LinearFilmicLighting)
@@ -338,7 +340,7 @@ namespace LiftoffPassthru
                     terrainCloudShade = 0f; haze = 1f; fogStart = 110f; fogEnd = 600f;
                     break;
                 default:
-                    terrainCloudShade = 0.24f; fogStart = 350f; fogEnd = 1600f;
+                    terrainCloudShade = 0.14f; fogStart = 350f; fogEnd = 1600f;
                     cloudCoverage = 0.48f;
                     break;
             }
@@ -357,6 +359,7 @@ namespace LiftoffPassthru
                 FogEndDistance = 0f;
                 Shader.SetGlobalColor(EnvFogColor, Color.clear);
                 Shader.SetGlobalVector(EnvFogParams, Vector4.zero);
+                Shader.SetGlobalVector(ArenaFogHeightParams, Vector4.zero);
                 Shader.SetGlobalColor(EnvTint, Color.white);
                 Shader.SetGlobalFloat(EnvExposure, 1f);
                 Shader.SetGlobalFloat(EnvNightAmount, 0f);
@@ -379,7 +382,9 @@ namespace LiftoffPassthru
             RenderSettings.fogStartDistance = fogStart;
             RenderSettings.fogEndDistance = fogEnd;
             FogEndDistance = fogEnd;
-            Shader.SetGlobalColor(EnvFogColor, horizon);
+            Shader.SetGlobalColor(EnvFogColor, horizon.linear);
+            Shader.SetGlobalVector(ArenaFogHeightParams, new Vector4(0f, 0.0085f,
+                Mathf.Lerp(0.32f, 0.58f, haze) * daylight, Mathf.Lerp(0.55f, 1.85f, haze)));
             Shader.SetGlobalVector(EnvFogParams, new Vector4(fogStart, fogEnd, FogEnabled ? 1f : 0f, haze));
 
             Shader.SetGlobalColor(EnvTint, terrainTint);
@@ -401,7 +406,7 @@ namespace LiftoffPassthru
                 SkyMaterial.SetColor(ZenithColor, zenith);
                 SkyMaterial.SetColor(HorizonColor, horizon);
                 SkyMaterial.SetColor(GroundColor, horizon * 0.48f);
-                SkyMaterial.SetFloat(HorizonExponent, Mathf.Lerp(0.55f, 2.0f, haze));
+                SkyMaterial.SetFloat(HorizonExponent, Mathf.Lerp(0.55f, 1.85f, haze));
                 SkyMaterial.SetVector(SunDir, sunDirection);
                 SkyMaterial.SetColor(SunColor, sunColor);
                 SkyMaterial.SetFloat(SunSize, 0.014f);
@@ -417,7 +422,7 @@ namespace LiftoffPassthru
                 SkyMaterial.SetColor(CloudShadowColor, Color.Lerp(cloudShadow, zenith * 0.48f, night));
             }
             Color groundBounce = Color.Lerp(horizon, terrainTint * exposure, 0.45f) * 0.48f;
-            ApplyArenaLighting(zenith, horizon, groundBounce, activeDirection, daylight, activeTint.linear * intensity);
+            ApplyArenaLighting(zenith, horizon, groundBounce, activeDirection, daylight, activeTint.linear * (intensity * 1.25f));
             ApplyHeadlight();
         }
 
@@ -451,6 +456,7 @@ namespace LiftoffPassthru
             ArenaDebugConfig.OnChanged -= ApplyAll;
             Instance = null;
             Shader.SetGlobalVector(ArenaLightingFlags, Vector4.zero);
+            Shader.SetGlobalVector(ArenaFogHeightParams, Vector4.zero);
             RenderSettings.defaultReflectionMode = _originalReflectionMode;
             RenderSettings.reflectionIntensity = _originalReflectionIntensity;
             RestoreAmbient();

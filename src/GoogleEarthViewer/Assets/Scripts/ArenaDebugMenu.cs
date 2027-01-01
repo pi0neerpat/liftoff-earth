@@ -9,7 +9,7 @@ namespace LiftoffPassthru
     {
         private static ArenaDebugMenu _instance;
         private static readonly string[] Modes = { "Off", "Trees", "Modular", "Hybrid" };
-        private static readonly string[] Shadows = { "Off", "Low 80m", "Med 150m", "High 220m" };
+        private static readonly string[] Shadows = { "Off", "Low 75m", "Med 110m", "High 180m" };
         private static readonly string[] Samples = { "0x", "2x", "4x" };
         private static readonly string[] Foliage = { "Scanned", "Legacy", "Off" };
         private readonly float[] _frames = new float[120], _sorted = new float[120];
@@ -187,7 +187,7 @@ namespace LiftoffPassthru
                 EnsureStyles();
                 GUI.depth = -10;
                 const float margin = 12f, width = 304f, top = 34f, header = 36f;
-                const float contentHeight = 60f + 4 * 49f + 8 * 28f + 40f;
+                const float contentHeight = 60f + 4 * 49f + 10 * 28f + 40f;
                 float h = ViewerUi.Height;
                 float bottom = HomeMenu.Paused ? h - margin - HomeMenu.HotkeysHeight - margin : h - 140f;
                 float height = Mathf.Min(header + contentHeight, bottom - top);
@@ -214,9 +214,11 @@ namespace LiftoffPassthru
                     SyncMode();
                 }
                 ArenaDebugConfig.LinearFilmicLighting = Row(ref y, w, "Lighting & ACES Filmic", ArenaDebugConfig.LinearFilmicLighting);
+                ArenaDebugConfig.PostProcessSsaoBloom = Row(ref y, w, "HDR PostFX (SSAO+Bloom)", ArenaDebugConfig.PostProcessSsaoBloom);
                 ArenaDebugConfig.ShadowQualityLevel = Choices(ref y, w, "Shadows", Shadows, ArenaDebugConfig.ShadowQualityLevel);
                 ArenaDebugConfig.MsaaLevel = 2 * Choices(ref y, w, "MSAA", Samples, ArenaDebugConfig.MsaaLevel / 2);
                 ArenaDebugConfig.SkyIblReflections = Row(ref y, w, "Sky IBL Reflections", ArenaDebugConfig.SkyIblReflections);
+                ArenaDebugConfig.Phase3Streaming = Row(ref y, w, "Phase 3 Tile Streaming", ArenaDebugConfig.Phase3Streaming);
                 ArenaDebugConfig.VectorRoadsEnabled = Row(ref y, w, "Vector 3D Roads & Curbs", ArenaDebugConfig.VectorRoadsEnabled);
                 ArenaDebugConfig.PbrGroundTextures = Row(ref y, w, "PBR Ground Textures", ArenaDebugConfig.PbrGroundTextures);
                 ArenaDebugConfig.StreetPropsEnabled = Row(ref y, w, "Street Props", ArenaDebugConfig.StreetPropsEnabled);
