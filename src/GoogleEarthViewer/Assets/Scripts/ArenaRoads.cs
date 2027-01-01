@@ -54,6 +54,8 @@ namespace LiftoffPassthru
     {
         readonly List<CurbAnchor> anchors = new List<CurbAnchor>();
         readonly List<Vector2> intersections = new List<Vector2>();
+        readonly List<Vector2> crossingCenters = new List<Vector2>();
+        internal IReadOnlyList<Vector2> CrossingCenters => crossingCenters;
         readonly List<float> radii = new List<float>();
         readonly List<List<Arm>> junctions = new List<List<Arm>>();
 
@@ -61,6 +63,7 @@ namespace LiftoffPassthru
         {
             internal Vector2 node, dir;
             internal bool duplicate, shared;
+            internal bool leftFillet, rightFillet;
             internal float mouth => Mathf.Max(left,right);
             internal Vector2? leftJoin, rightJoin;
             internal Vector2 Curb(bool isLeft) => (isLeft ? leftJoin : rightJoin) ??
@@ -76,6 +79,8 @@ namespace LiftoffPassthru
         internal IReadOnlyList<CurbAnchor> CurbAnchors => anchors;
         internal IReadOnlyList<Vector2> Intersections => intersections;
 
+        internal ArenaBuildings Buildings { get; set; }
+        readonly RegionGreenery localOwner;
         readonly byte[] mask;
         readonly float[] heights;
         readonly int res, heightRes;
@@ -84,7 +89,7 @@ namespace LiftoffPassthru
         readonly Shader shader;
         bool disposed;
         static int materialUsers;
-        static readonly Material[] materials = new Material[4];
+        static readonly Material[] materials = new Material[5];
         static readonly string[] Surfaces = { "Asphalt", "Sidewalk", "Curb", "Grass", "Woodland", "Gravel", "Macro" };
         static readonly string[] Maps = { "albedo", "normal", "roughness" };
         static readonly string[] Suffix = { "Tex", "Norm", "Rough" };
@@ -109,14 +114,21 @@ namespace LiftoffPassthru
             SyncGlobalFlags();
         }
 
-        internal static void SyncGlobalFlags() => Shader.SetGlobalVector(Pbr, new Vector4(
-            ArenaDebugConfig.PbrGroundTextures && texturesLoaded ? 1 : 0,
-            ArenaDebugConfig.LinearFilmicLighting ? 1 : 0, ArenaDebugConfig.SkyIblReflections ? 1 : 0,
-            ArenaDebugConfig.ShadowQualityLevel));
+        static readonly int VectorTrails = Shader.PropertyToID("_ArenaVectorTrails");
+
+        internal static void SyncGlobalFlags()
+        {
+            Shader.SetGlobalFloat(VectorTrails, ArenaDebugConfig.VectorRoadsEnabled ? 1f : 0f);
+            Shader.SetGlobalVector(Pbr, new Vector4(
+                ArenaDebugConfig.PbrGroundTextures && texturesLoaded ? 1 : 0,
+                ArenaDebugConfig.LinearFilmicLighting ? 1 : 0, ArenaDebugConfig.SkyIblReflections ? 1 : 0,
+                ArenaDebugConfig.ShadowQualityLevel));
+        }
 
         internal ArenaRoads(RegionGreenery owner, byte[] arenaMask, int maskRes, float[] dem, int demRes,
             float sizeM, RoadPolylineInput[] roads = null, CrosswalkInput[] crosswalks = null, float sdfRangeM = 8f)
         {
+            if (owner != null && ReferenceEquals(dem, owner.Dem)) localOwner = owner;
             mask = arenaMask; res = maskRes; heights = dem; heightRes = demRes; size = sizeM; range = sdfRangeM;
             BindGlobalPbrTextures(owner);
             shader = Shader.Find("Liftoff/ArenaRoad");
@@ -124,7 +136,10 @@ namespace LiftoffPassthru
             if (roads == null || roads.Length == 0) roads = Extract();
             if (crosswalks != null)
                 foreach (var node in crosswalks)
+                {
                     if (node.Kind == 0 || node.Degree >= 3) Junction(node.Position);
+                    if (node.Kind == 1 || node.Kind == 2) crossingCenters.Add(node.Position);
+                }
 
             var chunk = new Chunk();
             var spans = new List<(Vector2[] path, int road, Arm first, Arm last)>();
@@ -135,7 +150,11 @@ namespace LiftoffPassthru
                     !(road.WidthM > 0 && road.WidthM <= size) || !(road.SidewalkWidthM <= size)) continue;
                 bool isVehicleRoad = (road.HighwayClass >= 1 && road.HighwayClass <= 9) ||
                     (road.HighwayClass == 0 && road.WidthM >= 5.0f);
-                if (!isVehicleRoad) continue;
+                if (!isVehicleRoad)
+                {
+                    Trail(chunk,road);
+                    continue;
+                }
                 var path = Smooth(road.Points);
                 if (path.Length < 2) continue;
                 var nodes = new SortedDictionary<int,int>();
@@ -161,6 +180,13 @@ namespace LiftoffPassthru
                     int reach = Mathf.Min(4, first >= 0 && last >= 0 ? Mathf.Max(1,(end-start)/2) : end-start);
                     Arm from = Incident(points,first,0,reach,road,i+1);
                     Arm to = Incident(points,last,points.Length-1,-reach,road,i+1);
+                    if (from != null && to != null)
+                    {
+                        float usable = 0;
+                        for (int k = 1; k < points.Length; k++) usable += Vector2.Distance(points[k-1],points[k]);
+                        from.available = Mathf.Min(from.available,usable*.5f);
+                        to.available = Mathf.Min(to.available,usable*.5f);
+                    }
                     spans.Add((points,i,from,to));
                 }
                 foreach (var node in nodes)
@@ -175,15 +201,36 @@ namespace LiftoffPassthru
             {
                 var arms = junctions[j];
                 arms.Sort((a,b) => Mathf.Atan2(a.dir.y,a.dir.x).CompareTo(Mathf.Atan2(b.dir.y,b.dir.x)));
-                bool shared = arms.Count >= 3;
+                if (arms.Count < 3) continue;
+                bool anyFillet = false;
                 for (int k = 0; k < arms.Count; k++)
                 {
-                    bool valid = Fillet(chunk,intersections[j],arms[k],arms[(k+1)%arms.Count]);
-                    shared &= valid && !arms[k].duplicate;
+                    Arm a = arms[k], b = arms[(k+1)%arms.Count];
+                    bool valid = Fillet(chunk, intersections[j], a, b);
+                    if (valid)
+                    {
+                        a.leftFillet = b.rightFillet = true;
+                        anyFillet = true;
+                    }
+                    else
+                    {
+                        a.left = Mathf.Min(a.available, Mathf.Max(0f,b.halfWidth));
+                        b.right = Mathf.Min(b.available, Mathf.Max(0f,a.halfWidth));
+                    }
                 }
-                if (shared)
-                    foreach (Arm arm in arms) FillMouth(chunk,arm);
+                if (!anyFillet) continue;
+                for (int k = 0; k < arms.Count; k++)
+                {
+                    Arm a = arms[k], b = arms[(k+1)%arms.Count];
+                    if (!a.duplicate) FillMouth(chunk,a);
+                    if (!a.leftFillet) Fan(chunk, intersections[j], a.Curb(true), b.Curb(false));
+                }
             }
+            // Register every approach before any span samples its paint mask.
+            foreach (var span in spans)
+                for (int i = 1; i < span.path.Length; i++)
+                    if (Approach(span.path[i-1],span.path[i],out var center,out _,out _))
+                        crossingCenters.Add(center);
             float arc = 0;
             for (int i = 0; i < spans.Count; i++)
             {
@@ -203,7 +250,15 @@ namespace LiftoffPassthru
             if (!materials[i])
             {
                 materials[i] = new Material(shader);
-                materials[i].SetFloat("_SurfaceKind", i);
+                materials[i].SetFloat("_SurfaceKind", i == 4 ? 6 : i);
+                if (i == 4)
+                {
+                    materials[i].renderQueue = 2005;
+                    materials[i].SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+                    materials[i].SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+                    materials[i].SetFloat("_ZWrite", 0);
+                    materials[i].SetFloat("_ZOffset", 0);
+                }
             }
             return materials[i];
         }
@@ -379,19 +434,26 @@ namespace LiftoffPassthru
             else { Simplify(path, a, split, result); Simplify(path, split, b, result); }
         }
 
-        static Vector2[] Smooth(Vector2[] path)
+        static List<Vector2> Chaikin(IList<Vector2> path)
         {
             var cuts = new List<Vector2> { path[0] };
-            for (int i = 1; i < path.Length; i++)
+            for (int i = 1; i < path.Count; i++)
             {
                 cuts.Add(Vector2.Lerp(path[i-1], path[i], .25f));
                 cuts.Add(Vector2.Lerp(path[i-1], path[i], .75f));
             }
-            cuts.Add(path[path.Length-1]);
+            cuts.Add(path[path.Count-1]);
+            return cuts;
+        }
+
+        static Vector2[] Smooth(Vector2[] path, bool trail = false)
+        {
+            var cuts = Chaikin(path);
+            if (trail) cuts = Chaikin(cuts);
             float length = 0;
             for (int i = 1; i < cuts.Count; i++) length += Vector2.Distance(cuts[i-1], cuts[i]);
             if (length < .01f) return Array.Empty<Vector2>();
-            int steps = Mathf.Max(1, Mathf.RoundToInt(length / 3.5f));
+            int steps = Mathf.Max(1, Mathf.RoundToInt(length / (trail ? 1.8f : 3.5f)));
             var output = new List<Vector2> { path[0] };
             float arc = 0;
             for (int i = 1; i < cuts.Count; i++)
@@ -405,24 +467,55 @@ namespace LiftoffPassthru
             return output.ToArray();
         }
 
+        void Trail(Chunk chunk, RoadPolylineInput road)
+        {
+            var path = Smooth(road.Points, true);
+            int last = path.Length-1;
+            if (last < 1) return;
+            const int strips = 2;
+            float halfWidth = Mathf.Clamp(road.WidthM, 2.4f, 4.5f)*.5f;
+            float cap = .45f*halfWidth;
+            Vector2 Tangent(int i) => (path[Math.Min(last,i+1)]-path[Math.Max(0,i-1)]).normalized;
+            float arc = 0;
+            for (int i = 0; i <= last+1; i++)
+            {
+                Vector2 ta = Tangent(Math.Max(0,i-1)), tb = Tangent(Math.Min(last,i));
+                Vector2 a = i == 0 ? path[0]-ta*cap : path[i-1];
+                Vector2 b = i > last ? path[last]+tb*cap : path[i];
+                Vector2 mid = (a+b)*.5f;
+                float length = Vector2.Distance(a,b);
+                if (length < .001f || SampleSurface(mid.x,mid.y) == 255 || SampleBuildingSdf(mid.x,mid.y) < 1.2f) continue;
+                Vector3 At(Vector2 center, Vector2 dir, int k) =>
+                    Point(center + Right(dir)*((k-1)*halfWidth), 0.035f);
+                Color ca = Color.white, cb = Color.white;
+                if (i == 0) ca.a = 0;
+                if (i > last) cb.a = 0;
+                for (int k = 0; k < strips; k++)
+                    chunk.Quad(4,At(a,ta,k),At(b,tb,k),At(b,tb,k+1),At(a,ta,k+1),
+                        new Vector2(arc,k*.5f),new Vector2(arc+length,(k+1)*.5f),Vector2.zero,ca,cb);
+                arc += length;
+            }
+        }
+
         sealed class Chunk
         {
             readonly List<Vector3> vertices = new List<Vector3>();
             readonly List<Vector2> uv = new List<Vector2>(), data = new List<Vector2>();
             readonly List<Color> colors = new List<Color>();
-            readonly List<int>[] indices = { new List<int>(), new List<int>(), new List<int>(), new List<int>() };
+            readonly List<int>[] indices = { new List<int>(), new List<int>(), new List<int>(), new List<int>(), new List<int>() };
 
             // Vertices run along the path first, then across it. Each face owns its hard edges.
             internal void Quad(int kind, Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector2 start,
-                Vector2 end, Vector2 info, Color ca, Color cb, bool reverse = false, float outerAo = 1)
+                Vector2 end, Vector2 info, Color ca, Color cb, bool reverse = false, float outerAo = 1,
+                Color? cc = null, Color? cd = null)
             {
                 int n = vertices.Count;
                 vertices.Add(a); vertices.Add(b); vertices.Add(c); vertices.Add(d);
                 uv.Add(start); uv.Add(new Vector2(end.x, start.y)); uv.Add(end); uv.Add(new Vector2(start.x, end.y));
                 for (int i = 0; i < 4; i++) data.Add(info);
                 colors.Add(ca); colors.Add(cb);
-                ca.a = cb.a = outerAo;
-                colors.Add(cb); colors.Add(ca);
+                if (kind != 4) ca.a = cb.a = outerAo;
+                colors.Add(cc ?? cb); colors.Add(cd ?? ca);
                 var list = indices[kind];
                 int x = reverse ? n+3 : n+1, y = reverse ? n+1 : n+3;
                 // Corner fans and tapered sidewalks can end in a triangle.
@@ -433,9 +526,9 @@ namespace LiftoffPassthru
             internal Mesh Bake()
             {
                 if (vertices.Count == 0) return null;
-                var mesh = new Mesh { name = "Arena streets", indexFormat = IndexFormat.UInt32, subMeshCount = 4 };
+                var mesh = new Mesh { name = "Arena streets", indexFormat = IndexFormat.UInt32, subMeshCount = 5 };
                 mesh.SetVertices(vertices); mesh.SetUVs(0, uv); mesh.SetUVs(1, data); mesh.SetColors(colors);
-                for (int i = 0; i < 4; i++) mesh.SetTriangles(indices[i], i, false);
+                for (int i = 0; i < indices.Length; i++) mesh.SetTriangles(indices[i], i, false);
                 mesh.RecalculateNormals(); mesh.RecalculateTangents(); mesh.RecalculateBounds();
                 mesh.UploadMeshData(true);
                 return mesh;
@@ -452,6 +545,37 @@ namespace LiftoffPassthru
                 if (d < best) { best = d; radius = radii[i]; }
             }
             return Mathf.Sqrt(best);
+        }
+
+        internal bool NearCrossing(Vector2 p, float radiusM)
+        {
+            foreach (Vector2 center in crossingCenters)
+                if ((p-center).sqrMagnitude <= radiusM*radiusM) return true;
+            return false;
+        }
+
+        float PaintMask(Vector2 p)
+        {
+            float d = Distance(p,out float r)-r;
+            float intMask = Mathf.SmoothStep(0,1,Mathf.InverseLerp(4.5f,6.5f,d));
+            float best = 7.2f*7.2f;
+            foreach (Vector2 center in crossingCenters)
+                best = Mathf.Min(best,(p-center).sqrMagnitude);
+            float crossMask = Mathf.SmoothStep(0,1,Mathf.InverseLerp(5.5f,7.2f,Mathf.Sqrt(best)));
+            return Mathf.Min(intMask, crossMask);
+        }
+
+        bool Approach(Vector2 a, Vector2 b, out Vector2 center, out Vector2 dir, out bool leaving)
+        {
+            const float trim = 3.6f;
+            float da = Distance(a,out float ra)-ra, db = Distance(b,out float rb)-rb;
+            leaving = db >= trim;
+            dir = leaving ? (b-a).normalized : (a-b).normalized;
+            center = default;
+            if ((da >= trim) == leaving || (a-b).sqrMagnitude < .000001f) return false;
+            Vector2 edge = Vector2.Lerp(a,b,(trim-da)/(db-da));
+            center = edge - dir * 1.65f;
+            return true;
         }
 
         float Walk(Vector2 back, Vector2 side, float width)
@@ -487,9 +611,17 @@ namespace LiftoffPassthru
                     other.duplicate = true;
                     return other;
                 }
+            float available = length;
+            int step = Math.Sign(reach);
+            for (int k = index+reach+step; k >= 0 && k < path.Length; k += step)
+            {
+                Vector2 next = path[k]-path[k-step];
+                if (Vector2.Dot(next.normalized,dir) < .999f) break;
+                available += next.magnitude;
+            }
             var arm = new Arm { node = origin, dir = dir, halfWidth = half, blockSeed = seed,
                 sidewalkWidth = walk, leftWalk = walk, rightWalk = walk,
-                available = length * (path.Length == 2 ? .5f : 1f) - .02f };
+                available = Mathf.Max(0, available * (path.Length == 2 ? .5f : 1f) - .02f) };
             junctions[node].Add(arm);
             return arm;
         }
@@ -507,6 +639,8 @@ namespace LiftoffPassthru
             int strips = Strips(half);
             float begin = firstArm?.shared == true ? origin+firstArm.mouth : float.NegativeInfinity;
             float finish = lastArm?.shared == true ? total-lastArm.mouth : float.PositiveInfinity;
+            var splits = new List<float>();
+            var row = new (Vector3 pos, Color paint)[strips+1];
             Vector2 Side(int i) => Right((path[Math.Min(path.Length-1,i+1)] - path[Math.Max(0,i-1)]).normalized);
             for (int i = 1; i < path.Length; i++)
             {
@@ -514,31 +648,69 @@ namespace LiftoffPassthru
                 float length = Vector2.Distance(a,b);
                 if (length < .001f) continue;
                 Vector2 t = (b-a) / length;
-                float da = Distance(a, out float ra) - ra, db = Distance(b, out float rb) - rb;
-                const float trim = 3.6f;
-                Color Paint(float distance) => new Color(hash, Mathf.SmoothStep(0, 1, (distance - trim) / 3),
-                    .65f + .35f * hash, 1);
                 // Clip only the asphalt. Markings and anchors retain their full road arc.
                 float x0 = Mathf.Max(arc,begin), x1 = Mathf.Min(arc+length,finish);
                 if (x1 > x0)
                 {
-                    Vector3 Start(int k) => x0 == begin ? Point(firstArm.Mouth(k,strips),.047f)
-                        : Point(a+sa*((2f*k/strips-1)*half),.045f);
-                    Vector3 End(int k) => x1 == finish ? Point(lastArm.Mouth(strips-k,strips),.047f)
-                        : Point(b+sb*((2f*k/strips-1)*half),.045f);
-                    Color ca = Paint(Mathf.Lerp(da,db,(x0-arc)/length));
-                    Color cb = Paint(Mathf.Lerp(da,db,(x1-arc)/length));
-                    for (int k = 0; k < strips; k++)
-                        chunk.Quad(0,Start(k),End(k),End(k+1),Start(k+1),
-                            new Vector2(x0,(float)k/strips),new Vector2(x1,(float)(k+1)/strips),info,ca,cb);
+                    Vector2 Center(float x) => a+t*(x-arc);
+                    Vector2 Start(int k) => x0 == begin ? firstArm.Mouth(k,strips)
+                        : a+sa*((2f*k/strips-1)*half);
+                    Vector2 End(int k) => x1 == finish ? lastArm.Mouth(strips-k,strips)
+                        : b+sb*((2f*k/strips-1)*half);
+                    Vector3 At(int k, float x)
+                    {
+                        Vector2 pos = x == x0 ? Start(k) : x == x1 ? End(k)
+                            : Vector2.Lerp(Start(k),End(k),(x-x0)/(x1-x0));
+                        return Point(pos,x == begin || x == finish ? .047f : .045f);
+                    }
+                    float Along(Vector2 p) => arc+Vector2.Dot(p-a,t);
+                    float Gap(Vector2 p) => (Center(Mathf.Clamp(Along(p),x0,x1))-p).sqrMagnitude;
+                    bool dense = PaintMask(Center(x0)) != PaintMask(Center(x1));
+                    for (int j = 0; j < intersections.Count && !dense; j++)
+                        dense = Gap(intersections[j]) <= (radii[j]+9f+half)*(radii[j]+9f+half);
+                    splits.Clear();
+                    void Split(float x) { if (x > x0 && x < x1) splits.Add(x); }
+                    foreach (Vector2 crossing in crossingCenters)
+                    {
+                        if (Gap(crossing) > (9f+half)*(9f+half)) continue;
+                        dense = true;
+                        float along = Along(crossing);
+                        Split(along-5.5f); Split(along-2.0f);
+                        Split(along+2.0f); Split(along+5.5f);
+                    }
+                    int steps = dense ? Mathf.CeilToInt((x1-x0)/.75f) : 1;
+                    for (int j = 1; j < steps; j++) Split(Mathf.Lerp(x0,x1,(float)j/steps));
+                    splits.Add(x1);
+                    splits.Sort();
+                    // The centerline also suppresses edge stripes across wide stop bars.
+                    (Vector3 pos, Color paint) Vertex(int k, float x, float centerMask)
+                    {
+                        Vector3 pos = At(k,x);
+                        float g = Mathf.Min(centerMask,PaintMask(new Vector2(pos.x,pos.z)));
+                        return (pos,new Color(hash,g,.65f+.35f*hash,1));
+                    }
+                    float u = x0, maskU = PaintMask(Center(u));
+                    for (int k = 0; k <= strips; k++) row[k] = Vertex(k,u,maskU);
+                    foreach (float v in splits)
+                    {
+                        if (v <= u) continue;
+                        float maskV = PaintMask(Center(v));
+                        var left = Vertex(0,v,maskV);
+                        for (int k = 0; k < strips; k++)
+                        {
+                            var right = Vertex(k+1,v,maskV);
+                            chunk.Quad(0,row[k].pos,left.pos,right.pos,row[k+1].pos,
+                                new Vector2(u,(float)k/strips),new Vector2(v,(float)(k+1)/strips),info,
+                                row[k].paint,left.paint,cc:right.paint,cd:row[k+1].paint);
+                            row[k] = left;
+                            left = right;
+                        }
+                        row[strips] = left;
+                        u = v;
+                    }
                 }
-                if ((da >= trim) != (db >= trim))
-                {
-                    bool leaving = db >= trim;
-                    Vector2 dir = leaving ? t : -t;
-                    Vector2 edge = Vector2.Lerp(a,b,(trim-da)/(db-da));
-                    Crossing(chunk, edge - dir * 1.65f, dir, road.WidthM, !oneWay || !leaving, oneWay);
-                }
+                if (Approach(a,b,out var approach,out var direction,out bool leaving))
+                    Crossing(chunk, approach, direction, road.WidthM, !oneWay || !leaving, oneWay);
                 if (crossings != null)
                     foreach (var node in crossings)
                     {
@@ -569,8 +741,10 @@ namespace LiftoffPassthru
                         r = -Right(lastArm.dir)*sign;
                         walkQ = sign < 0 ? lastArm.rightWalk : lastArm.leftWalk;
                     }
-                    Vector2 curbP = firstArm?.shared == true && from >= arc ? firstArm.Curb(sign < 0) : p+s*half;
-                    Vector2 curbQ = lastArm?.shared == true && to <= arc+length ? lastArm.Curb(sign > 0) : q+r*half;
+                    bool joinP = firstArm != null && (firstArm.shared || (sign < 0 ? firstArm.leftFillet : firstArm.rightFillet));
+                    bool joinQ = lastArm != null && (lastArm.shared || (sign > 0 ? lastArm.leftFillet : lastArm.rightFillet));
+                    Vector2 curbP = joinP && from >= arc ? firstArm.Curb(sign < 0) : p+s*half;
+                    Vector2 curbQ = joinQ && to <= arc+length ? lastArm.Curb(sign > 0) : q+r*half;
                     Edge(chunk,curbP,curbQ,s,r,walkP,walkQ,arc+length*start,arc+length*end,
                         seed,sign<0,out float wp,out float wq);
                     float segLen = Vector2.Distance(p, q);
@@ -581,11 +755,7 @@ namespace LiftoffPassthru
                     {
                         float f = dist / segLen;
                         Vector2 center = Vector2.Lerp(p,q,f);
-                        bool atCrossing = false;
-                        if (crossings != null)
-                            foreach (var node in crossings)
-                                if (node.Kind != 0 && (node.Position-center).sqrMagnitude < 25) { atCrossing = true; break; }
-                        if (atCrossing) continue;
+                        if (NearCrossing(center,5f)) continue;
                         Vector2 outward = Vector2.Lerp(s,r,f).normalized;
                         float width = Mathf.Lerp(wp,wq,f);
                         Vector2 curb = center + outward*half, park = curb + outward*(width+1.2f);
@@ -720,7 +890,7 @@ namespace LiftoffPassthru
             SyncGlobalFlags();
             bool shadowOn = ArenaDebugConfig.ShadowQualityLevel > 0;
             int calls = 0;
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < materials.Length; i++)
             {
                 if (mesh.GetIndexCount(i) == 0) continue;
                 var material = SurfaceMaterial(i);
@@ -735,6 +905,9 @@ namespace LiftoffPassthru
         {
             if (disposed) return;
             disposed = true;
+            Buildings?.Dispose();
+            Buildings = null;
+            if (!ReferenceEquals(localOwner, null)) ArenaBuildings.DisposeLocal(localOwner);
             if (mesh) Object.Destroy(mesh);
             if (--materialUsers != 0) return;
             ArenaDebugConfig.OnChanged -= SyncGlobalFlags;

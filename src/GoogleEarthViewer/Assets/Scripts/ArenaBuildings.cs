@@ -17,19 +17,26 @@ namespace LiftoffPassthru
 
     internal sealed class ArenaBuildings
     {
-        private readonly Material _material;
-        private readonly List<Mesh> _chunks = new List<Mesh>(4);
+        private static Material _sharedMaterial;
+        private static Texture2D _sharedFacadeTex, _sharedRoofTex;
+        private static int _sharedRefCount;
+        private static readonly Dictionary<RegionGreenery, ArenaBuildings> LocalBuildings =
+            new Dictionary<RegionGreenery, ArenaBuildings>();
+        private readonly RegionGreenery _localOwner;
+        private readonly ArenaRoads _tileRoads;
+        private readonly bool _ownsMeshes;
+        private bool _disposed;
+        private readonly List<(Mesh mesh, Bounds bounds)> _chunks = new List<(Mesh, Bounds)>(4);
 
         internal ArenaBuildings(RegionGreenery owner, ArenaBuilding[] buildings,
             System.Func<float, float, float> sampleDem = null)
         {
-            if (sampleDem == null && owner != null) sampleDem = owner.SampleArenaDem;
-            var shader = Shader.Find("Liftoff/ArenaBuilding");
-            if (!shader || !shader.isSupported) throw new InvalidOperationException("Missing arena building shader");
-            T Own<T>(T asset) where T : UnityEngine.Object => owner == null ? asset : owner.Own(asset);
-            _material = Own(new Material(shader));
-            _material.mainTexture = Own(BuildTexture(false));
-            _material.SetTexture("_RoofTex", Own(BuildTexture(true)));
+            if (sampleDem == null && owner != null)
+            {
+                _localOwner = owner;
+                sampleDem = owner.SampleArenaDem;
+            }
+            else _tileRoads = sampleDem?.Target as ArenaRoads;
             var chunks = new Chunk[4];
             foreach (var building in buildings)
             {
@@ -38,18 +45,98 @@ namespace LiftoffPassthru
                 int index = (center.x < 0 ? 0 : 1) + (center.y < 0 ? 0 : 2);
                 (chunks[index] ??= new Chunk()).Add(sampleDem, building);
             }
-            foreach (var chunk in chunks)
-                if (chunk != null && chunk.Indices.Count > 0) _chunks.Add(Own(chunk.Build()));
+            _ownsMeshes = owner == null;
+            _sharedRefCount++;
+            try
+            {
+                foreach (var chunk in chunks)
+                {
+                    if (chunk == null || chunk.Indices.Count == 0) continue;
+                    var mesh = _ownsMeshes ? chunk.Build() : owner.Own(chunk.Build());
+                    _chunks.Add((mesh, mesh.bounds));
+                }
+
+                // Tile unload destroys owned meshes. Only the last user releases the shared textures.
+                if (!_sharedMaterial || !_sharedFacadeTex || !_sharedRoofTex)
+                {
+                    if (!_sharedMaterial)
+                    {
+                        var shader = Shader.Find("Liftoff/ArenaBuilding");
+                        if (!shader || !shader.isSupported) throw new InvalidOperationException("Missing arena building shader");
+                        _sharedMaterial = new Material(shader);
+                    }
+                    if (!_sharedFacadeTex) _sharedFacadeTex = BuildTexture(false);
+                    if (!_sharedRoofTex) _sharedRoofTex = BuildTexture(true);
+                    _sharedMaterial.mainTexture = _sharedFacadeTex;
+                    _sharedMaterial.SetTexture("_RoofTex", _sharedRoofTex);
+                }
+                // Both unload paths dispose roads. Streamed tiles supply RoadMesh.SampleDem.
+                if (_tileRoads != null) _tileRoads.Buildings = this;
+                if (_localOwner != null)
+                {
+                    if (LocalBuildings.TryGetValue(_localOwner, out var prev) && prev != this) prev.Dispose();
+                    LocalBuildings[_localOwner] = this;
+                }
+            }
+            catch
+            {
+                _sharedRefCount--;
+                ReleaseAssets();
+                throw;
+            }
+        }
+
+        internal static void DisposeLocal(RegionGreenery owner)
+        {
+            if (LocalBuildings.TryGetValue(owner, out var buildings)) buildings.Dispose();
+        }
+
+        internal void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (_tileRoads?.Buildings == this) _tileRoads.Buildings = null;
+            if (!ReferenceEquals(_localOwner, null) && LocalBuildings.TryGetValue(_localOwner, out var current) && current == this)
+                LocalBuildings.Remove(_localOwner);
+            _sharedRefCount--;
+            ReleaseAssets();
+        }
+
+        private void ReleaseAssets()
+        {
+            if (_ownsMeshes)
+                foreach (var chunk in _chunks) UnityEngine.Object.Destroy(chunk.mesh);
+            if (_sharedRefCount != 0) return;
+            UnityEngine.Object.Destroy(_sharedMaterial);
+            UnityEngine.Object.Destroy(_sharedFacadeTex);
+            UnityEngine.Object.Destroy(_sharedRoofTex);
+            _sharedMaterial = null;
+            _sharedFacadeTex = _sharedRoofTex = null;
         }
 
         internal int Draw(Matrix4x4 fitted, Camera camera, Vector4 light)
         {
-            _material.SetVector("_SunDir", light);
+            if (_disposed || !_sharedMaterial) return 0;
+            _sharedMaterial.SetVector("_SunDir", light);
             bool shadows = ArenaDebugConfig.ShadowQualityLevel > 0;
-            foreach (var mesh in _chunks)
-                Graphics.DrawMesh(mesh, fitted, _material, 0, camera, 0, null,
-                    shadows ? ShadowCastingMode.On : ShadowCastingMode.Off, shadows, null, LightProbeUsage.Off);
+            foreach (var (mesh, bounds) in _chunks)
+            {
+                var worldBounds = shadows && camera ? ProjectBounds(fitted, bounds) : default;
+                bool castShadow = shadows && (!camera || worldBounds.SqrDistance(camera.transform.position) <= 160f * 160f);
+                Graphics.DrawMesh(mesh, fitted, _sharedMaterial, 0, camera, 0, null,
+                    castShadow ? ShadowCastingMode.On : ShadowCastingMode.Off, shadows, null, LightProbeUsage.Off);
+            }
             return _chunks.Count;
+        }
+
+        private static Bounds ProjectBounds(Matrix4x4 fitted, Bounds bounds)
+        {
+            Vector3 e = bounds.extents;
+            var extent = new Vector3(
+                Mathf.Abs(fitted.m00) * e.x + Mathf.Abs(fitted.m01) * e.y + Mathf.Abs(fitted.m02) * e.z,
+                Mathf.Abs(fitted.m10) * e.x + Mathf.Abs(fitted.m11) * e.y + Mathf.Abs(fitted.m12) * e.z,
+                Mathf.Abs(fitted.m20) * e.x + Mathf.Abs(fitted.m21) * e.y + Mathf.Abs(fitted.m22) * e.z);
+            return new Bounds(fitted.MultiplyPoint3x4(bounds.center), 2 * extent);
         }
 
         private static float Cross(Vector2 a, Vector2 b) => a.x * b.y - a.y * b.x;
@@ -344,7 +431,8 @@ namespace LiftoffPassthru
                 mesh.SetColors(_colors);
                 mesh.SetUVs(0, _uv);
                 mesh.SetUVs(1, _style);
-                mesh.SetTriangles(Indices, 0);
+                mesh.SetTriangles(Indices, 0, false);
+                mesh.RecalculateBounds();
                 mesh.UploadMeshData(true);
                 return mesh;
             }
@@ -427,9 +515,17 @@ namespace LiftoffPassthru
             }
             var texture = new Texture2D(size, size, TextureFormat.RGBA32, true, false)
                 { wrapMode = roof ? TextureWrapMode.Repeat : TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear };
-            texture.SetPixels32(pixels);
-            texture.Apply(true, true);
-            return texture;
+            try
+            {
+                texture.SetPixels32(pixels);
+                texture.Apply(true, true);
+                return texture;
+            }
+            catch
+            {
+                UnityEngine.Object.Destroy(texture);
+                throw;
+            }
         }
     }
 }
