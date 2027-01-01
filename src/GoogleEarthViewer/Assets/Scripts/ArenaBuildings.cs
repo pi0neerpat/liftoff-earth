@@ -24,19 +24,20 @@ namespace LiftoffPassthru
         {
             var shader = Shader.Find("Liftoff/ArenaBuilding");
             if (!shader || !shader.isSupported) throw new InvalidOperationException("Missing arena building shader");
-            _material = owner.Own(new Material(shader));
-            _material.mainTexture = owner.Own(BuildTexture(false));
-            _material.SetTexture("_RoofTex", owner.Own(BuildTexture(true)));
+            T Own<T>(T asset) where T : UnityEngine.Object => owner == null ? asset : owner.Own(asset);
+            _material = Own(new Material(shader));
+            _material.mainTexture = Own(BuildTexture(false));
+            _material.SetTexture("_RoofTex", Own(BuildTexture(true)));
             var chunks = new Chunk[4];
             foreach (var building in buildings)
             {
                 Vector2 center = Vector2.zero;
                 foreach (var p in building.Vertices) center += p;
                 int index = (center.x < 0 ? 0 : 1) + (center.y < 0 ? 0 : 2);
-                (chunks[index] ??= new Chunk()).Add(building);
+                (chunks[index] ??= new Chunk()).Add(owner, building);
             }
             foreach (var chunk in chunks)
-                if (chunk != null && chunk.Indices.Count > 0) _chunks.Add(owner.Own(chunk.Build()));
+                if (chunk != null && chunk.Indices.Count > 0) _chunks.Add(Own(chunk.Build()));
         }
 
         internal int Draw(Matrix4x4 fitted, Camera camera, Vector4 light)
@@ -102,13 +103,15 @@ namespace LiftoffPassthru
             private readonly List<int> _ring = new List<int>(), _cap = new List<int>();
             internal readonly List<int> Indices = new List<int>();
 
-            private void Vertex(Vector2 p, float y, Vector3 normal, Vector2 uv, int style, byte ao, int mode = 0)
+            private int _styleIndex;
+
+            private void Vertex(Vector2 p, float y, Vector3 normal, Vector2 uv, byte ao, int mode)
             {
                 _vertices.Add(new Vector3(p.x, y, p.y));
                 _normals.Add(normal);
                 _uv.Add(uv);
-                _style.Add(new Vector2(style, mode));
-                var color = Paint[style];
+                _style.Add(new Vector2(_styleIndex, mode));
+                var color = mode == 2 ? Trim[_styleIndex] : Paint[_styleIndex];
                 color.a = ao;
                 _colors.Add(color);
             }
@@ -120,72 +123,205 @@ namespace LiftoffPassthru
                 Indices.Add(a); Indices.Add(a + 2); Indices.Add(a + 3);
             }
 
-            private static Vector2 Inset(Vector2[] v, int i)
+            private void Wall(Vector2 a, Vector2 b, float bottom, float top, int mode, byte low, byte high,
+                float u = 0f, float width = 0f, float story = 0f, float endStory = 1f)
+            {
+                Vector2 edge = b - a;
+                var normal = new Vector3(edge.y, 0, -edge.x).normalized;
+                Vertex(a, bottom, normal, new Vector2(u, story), low, mode);
+                Vertex(a, top, normal, new Vector2(u, endStory), high, mode);
+                Vertex(b, top, normal, new Vector2(u + width, endStory), high, mode);
+                Vertex(b, bottom, normal, new Vector2(u + width, story), low, mode);
+                Quad();
+            }
+
+            // Points run counterclockwise in east/north. Reverse for an upward-facing cap.
+            private void Cap(Vector2 a, Vector2 b, Vector2 c, Vector2 d, float y, int mode, byte ao,
+                bool underside = false, bool glass = false)
+            {
+                var normal = underside ? Vector3.down : Vector3.up;
+                var uv = glass ? Vector2.one : Vector2.up;
+                Vertex(a, y, normal, uv, ao, mode);
+                Vertex(underside ? b : d, y, normal, uv, ao, mode);
+                Vertex(c, y, normal, uv, ao, mode);
+                Vertex(underside ? d : b, y, normal, uv, ao, mode);
+                Quad();
+            }
+
+            private static Vector2 Offset(Vector2[] v, int i, float width)
             {
                 Vector2 a = v[i] - v[(i + v.Length - 1) % v.Length], b = v[(i + 1) % v.Length] - v[i];
                 Vector2 sum = a.normalized + b.normalized;
-                float width = Mathf.Min(.35f, .2f * Mathf.Min(a.magnitude, b.magnitude));
-                return v[i] + new Vector2(-sum.y, sum.x) * (width / Mathf.Max(.5f, .5f * sum.sqrMagnitude));
+                Vector2 offset = new Vector2(sum.y, -sum.x) * (width / Mathf.Max(.5f, .5f * sum.sqrMagnitude));
+                // Limit the miter along short returns so adjacent corners cannot cross.
+                float run = Mathf.Max(Mathf.Abs(Vector2.Dot(a.normalized, offset)), Mathf.Abs(Vector2.Dot(b.normalized, offset)));
+                float limit = 0.49f * Mathf.Min(a.magnitude, b.magnitude);
+                return v[i] + (run > limit ? offset * (limit / run) : offset);
             }
 
-            internal void Add(ArenaBuilding building)
+            private void Projection(Vector2 a, Vector2 b, Vector2 shift, float bottom, float top, float upperStories = 0f)
+            {
+                Vector2 c = a + shift, d = b + shift;
+                bool bay = upperStories > 0f;
+                int mode = bay ? 0 : 2;
+                float story = bay ? 1f : 0f, end = story + (bay ? upperStories : 1f);
+                // Cheeks use a narrow strip of siding outside the window reveals.
+                Wall(a, c, bottom, top, mode, 180, 230, 0, .05f, story, end);
+                Wall(c, d, bottom, top, mode, 215, 255, 1f / 3f, 1f / 3f, story, end);
+                Wall(d, b, bottom, top, mode, 180, 230, 0, .05f, story, end);
+                Cap(c, d, b, a, bottom, 2, 125, underside: true);
+                Cap(c, d, b, a, top, 2, 255);
+            }
+
+            private void Belt(Vector2 a, Vector2 b, Vector2 outward, float y)
+            {
+                float low = y - 0.09f, high = y + 0.09f;
+                Vector2 c = a + outward * 0.09f, d = b + outward * 0.09f;
+                Cap(c, d, b, a, low, 2, 145, underside: true);
+                var slope = new Vector3(outward.x, 0.5f, outward.y).normalized;
+                Vertex(c, low, slope, Vector2.zero, 215, 2);
+                Vertex(a, high, slope, Vector2.up, 255, 2);
+                Vertex(b, high, slope, Vector2.up, 255, 2);
+                Vertex(d, low, slope, Vector2.zero, 215, 2);
+                Quad();
+
+                void End(Vector2 p, Vector2 q, Vector3 normal, bool reverse)
+                {
+                    int k = _vertices.Count;
+                    Vertex(p, low, normal, Vector2.zero, 190, 2);
+                    Vertex(p, high, normal, Vector2.up, 255, 2);
+                    Vertex(q, low, normal, Vector2.zero, 215, 2);
+                    Indices.Add(k); Indices.Add(reverse ? k + 2 : k + 1); Indices.Add(reverse ? k + 1 : k + 2);
+                }
+                var left = new Vector3(outward.y, 0, -outward.x);
+                End(a, c, left, false);
+                End(b, d, -left, true);
+            }
+
+            internal void Add(RegionGreenery owner, ArenaBuilding building)
             {
                 var v = building.Vertices;
                 if (!Triangulate(v, _ring, _cap)) return;
-                float bottom = building.BaseDemM, top = bottom + building.HeightM, roof = top - .45f;
-                // BaseDemM includes the buried foundation. Keep whole stories above grade.
-                float grade = bottom + 1.5f;
+                float minDem = float.PositiveInfinity, maxDem = float.NegativeInfinity;
+                void Sample(Vector2 p)
+                {
+                    float h = owner == null ? building.BaseDemM + 1.5f : owner.SampleArenaDem(p.x, p.y);
+                    minDem = Mathf.Min(minDem, h);
+                    maxDem = Mathf.Max(maxDem, h);
+                }
+
+                Vector2 min = v[0], max = v[0];
+                int seed = building.StyleSeed, bayWall = -1;
+                for (int k = 0; k < v.Length; k++)
+                {
+                    int i = (seed + k) % v.Length, j = (i + 1) % v.Length;
+                    Sample(v[i]);
+                    Sample((v[i] + v[j]) * 0.5f);
+                    min = Vector2.Min(min, v[i]);
+                    max = Vector2.Max(max, v[i]);
+                    if (bayWall < 0 && Vector2.Distance(v[i], v[j]) >= 4.6f) bayWall = i;
+                }
+                float grade = maxDem + 0.06f;
+                float foundationBottom = Mathf.Min(building.BaseDemM, minDem - 2.0f);
+                float top = grade + Mathf.Max(3.6f, building.HeightM);
+                float roof = top - 0.50f;
                 float stories = Mathf.Max(1, Mathf.Round((roof - grade) / 3.2f));
-                int style = building.StyleSeed % 6;
+                _styleIndex = building.StyleSeed % 8;
                 int start = _vertices.Count;
-                foreach (var p in v) Vertex(p, roof, Vector3.up, p / 5f, style, 230, 1);
+                foreach (var p in v) Vertex(p, roof, Vector3.up, p / 5f, 230, 1);
                 foreach (int index in _cap) Indices.Add(start + index);
 
+                float cornice = 0.26f + (seed % 9) * 0.01f;
                 for (int i = 0; i < v.Length; i++)
                 {
                     int j = (i + 1) % v.Length;
                     Vector2 a = v[i], b = v[j], edge = b - a;
                     float length = edge.magnitude;
                     if (length < .001f) continue;
-                    var normal = new Vector3(edge.y, 0, -edge.x) / length;
-                    // Crop around a single upper-story bay on narrow facets. Mode 3 is a solid pier.
-                    int mode = length < 1.1f ? 3 : 0;
+                    var along = edge / length;
+                    var outward = new Vector2(along.y, -along.x);
+                    Wall(a, b, foundationBottom, grade, 4, 118, 196, 0, length, foundationBottom - grade, 0);
                     float bays = length < 2.4f ? 1f / 3f : length < 4f ? 2f / 3f : Mathf.Round(length / 6.6f);
                     float left = length < 2.4f ? 1f / 3f : 0f;
-                    void Row(float y, byte ao)
+                    if (length >= 4.0f && stories >= 2f)
                     {
-                        float story = Mathf.InverseLerp(grade, roof, y) * stories + (length < 4f ? 1f : 0f);
-                        Vertex(a, y, normal, new Vector2(left, story), style, ao, mode);
-                        Vertex(b, y, normal, new Vector2(left + bays, story), style, ao, mode);
-                        int k = _vertices.Count - 4;
-                        if (y <= bottom) return;
-                        Indices.Add(k); Indices.Add(k + 2); Indices.Add(k + 3);
-                        Indices.Add(k); Indices.Add(k + 3); Indices.Add(k + 1);
+                        float belt = grade + 3.25f;
+                        Wall(a, b, grade, belt, 0, 255, 255, left, bays);
+                        Wall(a, b, belt, roof, 0, 255, 255, left, bays, 1, stories);
+                        Belt(a, b, outward, belt);
                     }
-                    Row(bottom, 133);
-                    if (grade < roof) Row(grade, 133);
-                    if (grade + 1.4f < roof) Row(grade + 1.4f, 255);
-                    if (roof > bottom) Row(roof, 255);
+                    else
+                        Wall(a, b, grade, roof, length < 1.1f ? 3 : 0, 255, 255, left, bays, 0, stories);
 
-                    // Mode 2 has its own vertices so the facade never interpolates into the rim.
-                    Vector2 innerA = Inset(v, i), innerB = Inset(v, j);
-                    void Rim(Vector2 point, bool upper, Vector3 face, byte ao) =>
-                        Vertex(point, upper ? top : roof, face, upper ? Vector2.up : Vector2.zero, style, ao, 2);
-                    Rim(a, false, normal, 255);
-                    Rim(a, true, normal, 255);
-                    Rim(b, true, normal, 255);
-                    Rim(b, false, normal, 255);
-                    Quad();
-                    Rim(a, true, Vector3.up, 255);
-                    Rim(innerA, true, Vector3.up, 255);
-                    Rim(innerB, true, Vector3.up, 255);
-                    Rim(b, true, Vector3.up, 255);
-                    Quad();
-                    Rim(innerA, true, -normal, 212);
-                    Rim(innerA, false, -normal, 155);
-                    Rim(innerB, false, -normal, 155);
-                    Rim(innerB, true, -normal, 212);
-                    Quad();
+                    Vector2 outerA = Offset(v, i, cornice), outerB = Offset(v, j, cornice);
+                    Vector2 innerA = Offset(v, i, -0.18f), innerB = Offset(v, j, -0.18f);
+                    Cap(outerA, outerB, b, a, top - 0.52f, 2, 120, underside: true);
+                    Wall(outerA, outerB, top - 0.52f, top + 0.08f, 2, 175, 255);
+                    Cap(outerA, outerB, innerB, innerA, top + 0.08f, 2, 255);
+                    Wall(innerB, innerA, roof, top + 0.08f, 2, 155, 220);
+
+                    if (length >= 4.6f && stories >= 2f && i == bayWall && seed % 3 != 0)
+                    {
+                        int count = length >= 10f && (seed & 8) != 0 ? 2 : 1;
+                        float width = 2.2f + (seed % 7) * 0.1f;
+                        float low = grade + 3.35f, high = roof - 0.40f;
+                        for (int bay = 0; bay < count; bay++)
+                        {
+                            Vector2 center = a + edge * ((bay + 0.5f) / count);
+                            Vector2 l = center - along * (width / 2), r = center + along * (width / 2);
+                            Vector2 depth = outward * 0.42f, pilaster = along * 0.36f;
+                            Projection(l, r, depth, low, high, stories - 1);
+                            Projection(l + depth, l + depth + pilaster, outward * 0.12f, low, high);
+                            Projection(r + depth - pilaster, r + depth, outward * 0.12f, low, high);
+                        }
+                    }
+                }
+                Rooftops(v, min, max, roof, seed);
+            }
+
+            private static bool FitsRoof(Vector2[] v, Vector2 center, Vector2 half)
+            {
+                // Keep the entire expanded rectangle clear of edges, including notches between corners.
+                half += Vector2.one * 0.8f;
+                bool inside = false;
+                for (int i = 0; i < v.Length; i++)
+                {
+                    Vector2 a = v[i] - center, b = v[(i + 1) % v.Length] - center, edge = b - a;
+                    if ((a.y > 0) != (b.y > 0) && a.x - a.y * edge.x / edge.y > 0) inside = !inside;
+                    if (Mathf.Min(a.x, b.x) > half.x || Mathf.Max(a.x, b.x) < -half.x ||
+                        Mathf.Min(a.y, b.y) > half.y || Mathf.Max(a.y, b.y) < -half.y) continue;
+                    if (Mathf.Abs(Cross(edge, a)) <= half.x * Mathf.Abs(edge.y) + half.y * Mathf.Abs(edge.x))
+                        return false;
+                }
+                return inside;
+            }
+
+            private void Rooftops(Vector2[] v, Vector2 min, Vector2 max, float roof, int seed)
+            {
+                // A centered grid prevents overlap even when the footprint is concave.
+                const float spacing = 3.2f;
+                Vector2 center = (min + max) * 0.5f;
+                int cols = Mathf.FloorToInt((max.x - min.x) / spacing);
+                int rows = Mathf.FloorToInt((max.y - min.y) / spacing);
+                int placed = 0, count = 3 + (seed & 1);
+                for (int y = 0; y < rows && placed < count; y++)
+                for (int x = 0; x < cols && placed < count; x++)
+                {
+                    Vector2 p = center + new Vector2(x - (cols - 1) * .5f, y - (rows - 1) * .5f) * spacing;
+                    int kind = (placed + seed / 8) % count;
+                    bool penthouse = kind == 0, skylight = kind == 1;
+                    Vector2 half = penthouse ? new Vector2(1.3f, 1.1f) : new Vector2(.95f, .72f);
+                    if (!FitsRoof(v, p, half)) continue;
+                    float height = penthouse ? 1.8f + (seed % 7) * .1f : skylight ? 0.35f : 0.85f + (seed % 5) * .1f;
+                    float top = roof + height;
+                    Vector2 a = p - half, c = p + half, b = new Vector2(c.x, a.y), d = new Vector2(a.x, c.y);
+                    int mode = penthouse ? 3 : skylight ? 2 : 5;
+                    Wall(a, b, roof, top, mode, 165, 245);
+                    Wall(b, c, roof, top, mode, 165, 245);
+                    Wall(c, d, roof, top, mode, 165, 245);
+                    Wall(d, a, roof, top, mode, 165, 245);
+                    Cap(a, b, c, d, top, penthouse ? 2 : 5, 255, glass: skylight);
+                    placed++;
                 }
             }
 
@@ -203,60 +339,75 @@ namespace LiftoffPassthru
             }
         }
 
+        // Cream, sage, coastal slate, sandstone, terracotta, fog white, putty, pewter.
         private static readonly Color32[] Paint =
         {
-            new Color32(222,207,178,0), new Color32(143,166,162,0), new Color32(153,85,65,0),
-            new Color32(203,152,88,0), new Color32(191,172,147,0), new Color32(164,170,175,0)
+            new Color32(219,205,178,0), new Color32(149,164,144,0), new Color32(116,139,155,0), new Color32(192,166,139,0),
+            new Color32(158,105,87,0), new Color32(211,212,204,0), new Color32(174,163,149,0), new Color32(142,154,163,0)
         };
 
-        // 128 px cells 0..5 are upper stories, 6..11 street fronts. Alpha marks glass.
+        private static readonly Color32[] Trim =
+        {
+            new Color32(235,227,210,0), new Color32(222,218,195,0), new Color32(220,221,212,0), new Color32(220,206,184,0),
+            new Color32(206,193,171,0), new Color32(176,171,158,0), new Color32(227,218,204,0), new Color32(214,210,199,0)
+        };
+
+        // 256 px cells 0..7 are upper stories, 8..15 street fronts. Alpha marks glass.
         private static Color32 Facade(int cell, int x, int y)
         {
-            int style = cell % 6;
-            bool street = cell >= 6;
+            int style = cell % 8;
+            bool street = cell >= 8;
             var wall = Paint[style];
-            var trim = new Color32(229,222,205,0);
-            var shade = new Color32(86,81,77,0);
-            int sky = Mathf.RoundToInt(32f * Mathf.SmoothStep(0, 1, y / 104f));
-            var glass = new Color32((byte)(39 + sky), (byte)(57 + sky), (byte)(70 + sky), 255);
-            if (y >= 123) return y < 125 ? shade : trim;
-            if (street && y < 104 && x > 9 && x < 119)
+            var trim = Trim[style];
+            var shade = new Color32(78,72,66,0);
+            int sky = y / 12;
+            var glass = new Color32((byte)(22 + sky), (byte)(32 + sky), (byte)(43 + sky), 255);
+            if (y >= 244) return y < 248 ? shade : trim;
+            if (street && y < 203 && x >= 18 && x < 238)
             {
-                if (x < 12 || x > 115 || y > 99 || x == 88) return trim;
-                if (style == 4 || x > 88) return y < 19 || y == 78 || x % 22 < 2 ? shade : glass;
-                if (y > 69 && y < 85 && x % 18 > 3) return glass;
-                return y % 16 < 2 ? shade : new Color32(178,172,161,0);
+                if (x < 24 || x >= 232 || y > 195 || (x >= 172 && x < 180)) return trim;
+                if (x < 27 || x >= 229 || y > 190) return shade;
+                if (style == 4 || x >= 180)
+                {
+                    if (y < 36) return shade;
+                    return y % 78 < 4 || (x - 24) % 50 < 4 ? trim : glass;
+                }
+                if (y >= 136 && y < 163 && (x - 24) % 37 > 6) return glass;
+                return y % 32 < 3 ? shade : new Color32(164,159,149,0);
             }
-            int bay = (x + 2) % 43;
-            if (y > 23 && y < 105 && bay >= 7 && bay <= 36)
+            int bay = x % 85;
+            if (y >= 46 && y < 211 && bay >= 10 && bay < 75)
             {
-                if (y < 27 || bay == 7) return shade;
-                if (y < 31) return new Color32(242,236,218,0);
-                if (bay < 10 || bay > 33 || y > 101 || bay == 21 || y == 68) return trim;
-                if (bay == 10 || bay == 33 || y >= 99 || y == 31) return shade;
+                if (y < 52 || bay < 13) return shade;
+                if (y < 61 || bay < 19 || bay >= 69 || y >= 203) return trim;
+                if (bay < 22 || bay >= 66 || y >= 198 || y < 64) return shade;
+                if ((bay >= 42 && bay < 46) || (y >= 132 && y < 137) ||
+                    (y >= 171 && (bay % 11 < 2 || y < 174))) return trim;
                 return glass;
             }
-            if (style == 1 && y % 7 == 0) return new Color32(110,137,137,0);
-            if (style == 2)
+            int tone;
+            if (style == 4)
             {
-                int course = y / 5, brick = x + course % 2 * 6;
-                if (y % 5 == 0 || brick % 12 == 0) return new Color32(178,121,98,0);
-                int tone = (course * 7 + brick / 12 * 3) % 13 - 6;
-                return new Color32((byte)(wall.r + tone), (byte)(wall.g + tone), (byte)(wall.b + tone), 0);
+                int course = y / 9, brick = x + course % 2 * 10;
+                if (y % 9 == 0 || brick % 20 == 0) return new Color32(182,148,126,0);
+                tone = (course * 7 + brick / 20 * 3) % 13 - 6;
             }
-            if (style == 3 && (bay < 4 || y == 18 || y == 109)) return trim;
-            return wall;
+            else if (style == 3 || style == 6)
+                tone = ((x * 31 ^ y * 17 ^ x * y) % 9) - 4;
+            else
+                tone = y % 12 == 0 ? -24 : y % 12 == 1 ? 7 : 0;
+            return new Color32((byte)(wall.r + tone), (byte)(wall.g + tone), (byte)(wall.b + tone), 0);
         }
 
         private static Texture2D BuildTexture(bool roof)
         {
-            int size = roof ? 128 : 512;
+            int size = roof ? 128 : 1024;
             var pixels = new Color32[size * size];
             var random = new System.Random(47);
             for (int i = 0; i < pixels.Length; i++)
             {
                 int x = i % size, y = i / size;
-                if (!roof) pixels[i] = Facade(x / 128 + 4 * (y / 128), x % 128, y % 128);
+                if (!roof) pixels[i] = Facade(x / 256 + 4 * (y / 256), x % 256, y % 256);
                 else
                 {
                     int g = random.Next(79, 121);

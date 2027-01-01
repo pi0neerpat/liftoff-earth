@@ -3288,7 +3288,7 @@ class SourceChecks(unittest.TestCase):
         for flag in ("--fulton-only", "-fulton-only", "--arena-sweep", "-arena-sweep"):
             self.assertIn(f'"{flag}"', tour)
         for marker in ("_baseOutDir", "latest_run.txt", "public string runDir;", "CaptureFultonViews", "_greeneryRetryCount",
-                       "Mathf.Min(30f, RemainingSeconds)", "TourBudgetSeconds = 180"):
+                       "Mathf.Min(30f, RemainingSeconds)", "TourBudgetSeconds = 240"):
             self.assertIn(marker, tour)
         ordinary = tour.split("private IEnumerator Tour(", 1)[1].split('Capture("01_home.png")', 1)[1]
         self.assertLess(ordinary.index("yield return CaptureFultonArena(home)"),

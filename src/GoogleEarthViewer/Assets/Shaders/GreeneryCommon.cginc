@@ -113,20 +113,17 @@ bool GreeneryExG(float3 c, float heightAboveGround)
     return green || shadow || fadedCanopy;
 }
 
-bool GreeneryHaloFoliage(float3 albedo, float dh, bool allowDark)
+bool GreeneryStrictGreen(float3 albedo)
 {
     float3 c = albedo;
 #ifndef UNITY_COLORSPACE_GAMMA
-    c = LinearToGammaSpace(saturate(c));
+    c = LinearToGammaSpace(saturate(albedo));
 #endif
-    float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
-    bool bark = c.r >= c.g * 0.90 && c.g >= c.b * 0.85 && c.r - c.b >= 0.04 && luma < 0.45;
-    if (luma < 0.22)
-        return bark || allowDark || (c.g >= c.b * 0.96 && c.g >= c.r * 0.92);
-    return bark || GreeneryExG(albedo, dh);
+    float exg = 2.0 * c.g - c.r - c.b;
+    return exg >= 0.06 && c.g >= max(c.r, c.b) * 1.02;
 }
 
-void GreeneryClip(float3 worldPos, float3 albedo)
+void GreeneryClip(float3 worldPos, float3 albedo, float3 worldN)
 {
     if (_GreeneryHeightScale.w < 0.5 || _GreeneryMode < 1.5)
         return;
@@ -150,6 +147,8 @@ void GreeneryClip(float3 worldPos, float3 albedo)
             if (GreeneryDither(q.xz) < arenaFade) clip(-1);
             return;
         }
+        bool shouldClip = false;
+        float surface = floor(ArenaMaskPoint(uv).r * 255.0 + 0.5);
         float4 arenaMask = tex2D(_ArenaMaskTex, GridUV(uv, _GreeneryGrid.y));
         float d_bldg = ArenaDistance(arenaMask.g);
         float chm = arenaMask.a * 32.0;
@@ -158,16 +157,27 @@ void GreeneryClip(float3 worldPos, float3 albedo)
         float4 arenaExtra = tex2D(_ArenaExtraTex, GridUV(uv, _GreeneryGrid.y));
         bool hasExtra = _ArenaExtraParams.x > 0.5;
         float chmDilated = hasExtra ? arenaExtra.r * _ArenaExtraParams.y : chm;
-        float expectedRoofH = hasExtra ? arenaExtra.g * _ArenaExtraParams.z : 1000.0;
-        bool roofKnown = hasExtra && arenaExtra.b > 0.5;
-        float margin = lerp(0.4, 0.70, smoothstep(0.8, 3.5, dh));
-        bool overhangAboveRoof = roofKnown && chmDilated >= 2.0 && dh > expectedRoofH + 1.5;
-        bool foliage = GreeneryHaloFoliage(albedo, dh, overhangAboveRoof || d_bldg > 0.55);
-        bool isFoliageInHalo = chmDilated >= 2.0 && (d_bldg > 0.2 || overhangAboveRoof) && foliage;
-        bool insideCore = d_bldg <= 0.4 && !(overhangAboveRoof && foliage);
-        bool inOverhangHalo = d_bldg <= margin && dh > 0.8;
-        bool keep = insideCore || (inOverhangHalo && !isFoliageInHalo);
-        if (!keep && GreeneryDither(q.xz) < arenaFade) clip(-1);
+        float ny = abs(worldN.y);
+        bool strictGreen = GreeneryStrictGreen(albedo);
+        bool isRoad = abs(surface - 216.0) < 0.5;
+        bool isGroundOrSidewalk = (abs(surface - 176.0) < 0.5) || (surface <= 128.5) || (surface >= 236.0);
+        bool isVerticalWall = (ny <= 0.55) && (dh > 0.45);
+
+        // Above street level, keep offset buildings unless foliage is green or deep in the park.
+        if (dh > 2.4)
+        {
+            shouldClip = (chmDilated >= 2.0 && d_bldg > 1.8 && strictGreen)
+                      || (chmDilated >= 2.0 && d_bldg > 4.5 && surface < 128.0);
+        }
+        else
+        {
+            if (isRoad && d_bldg > 1.2 && dh <= 2.3) shouldClip = true;
+            if (isGroundOrSidewalk && d_bldg > 1.2 && !isVerticalWall &&
+                (dh <= 0.45 || (ny > 0.65 && dh <= 1.25))) shouldClip = true;
+            if (chmDilated >= 2.0 && d_bldg > 2.2 && dh > 0.4) shouldClip = true;
+            if (chmDilated >= 2.0 && d_bldg > 0.8 && d_bldg <= 2.2 && dh > 0.4 && strictGreen) shouldClip = true;
+        }
+        if (shouldClip && GreeneryDither(q.xz) < arenaFade) clip(-1);
         return;
     }
 
@@ -200,6 +210,11 @@ void GreeneryClip(float3 worldPos, float3 albedo)
 
     if (GreeneryDither(q.xz) < coverage)
         clip(-1);
+}
+
+void GreeneryClip(float3 worldPos, float3 albedo)
+{
+    GreeneryClip(worldPos, albedo, float3(0.0, 1.0, 0.0));
 }
 
 half3 GreeneryLighting(float3 worldPos)

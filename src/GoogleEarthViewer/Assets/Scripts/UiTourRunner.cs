@@ -15,7 +15,7 @@ namespace LiftoffPassthru
         internal static int TrackedRecentIndex { get; private set; } = -1;
 
         private static UiTourRunner _instance;
-        private const double TourBudgetSeconds = 180.0;
+        private const double TourBudgetSeconds = 240.0;
         private double _tourDeadline;
         private float RemainingSeconds => (float)(_tourDeadline - Time.realtimeSinceStartupAsDouble);
         private static string _baseOutDir, _outDir;
@@ -899,7 +899,7 @@ namespace LiftoffPassthru
                 Quaternion.Angle(camera.transform.rotation, _greeneryPose.Rotation(frame)) < 0.1f &&
                 camera.fieldOfView == _greeneryPose.Fov && Mathf.Approximately(camera.nearClipPlane, 0.30f),
                 "Greenery camera pose changed.");
-            Require(env.TimeOfDayHours == 14f && env.Sky == EnvironmentController.SkyPreset.Clear &&
+            Require(env.TimeOfDayHours == 15.5f && env.Sky == EnvironmentController.SkyPreset.PartlyCloudy &&
                 env.FogEnabled && !env.HeadlightAuto && !env.HeadlightEnabled &&
                 Screen.width == 1280 && Screen.height == 720 && world.Tileset.maximumScreenSpaceError == 10 &&
                 world.Tileset.showCreditsOnScreen && !ResearchTileCacheHost.Enabled,
@@ -1094,8 +1094,8 @@ namespace LiftoffPassthru
                 FpsCounter.Visible = StatsOverlay.Visible = false;
                 if (badge) badge.enabled = false;
                 world.SetPreset(1);
-                env.SetTimeOfDay(14f);
-                env.SetSky(EnvironmentController.SkyPreset.Clear);
+                env.SetTimeOfDay(15.5f);
+                env.SetSky(EnvironmentController.SkyPreset.PartlyCloudy);
                 env.SetFogEnabled(true);
                 env.SetHeadlight(false);
                 // The two centers overlap. Pin v1 for the original comparison.
@@ -1202,6 +1202,14 @@ namespace LiftoffPassthru
             return new GreeneryPose(new Vector3(x, dem + y, z), new Vector3(aimX, dem + aimY, aimZ), fov);
         }
 
+        private static GreeneryPose FultonAimPose(RegionGreenery region, float x, float y, float z,
+            float aimX, float aimY, float aimZ, float fov)
+        {
+            float eyeDem = region.SampleArenaDem(x, z);
+            float aimDem = region.SampleArenaDem(aimX, aimZ);
+            return new GreeneryPose(new Vector3(x, eyeDem + y, z), new Vector3(aimX, aimDem + aimY, aimZ), fov);
+        }
+
         private IEnumerator CaptureFultonViews(RegionGreenery region)
         {
             var poses = new[]
@@ -1261,6 +1269,68 @@ namespace LiftoffPassthru
                     yield return SweepArena(region, pose);
                     ArenaDebugConfig.ResetDefaults();
                 }
+
+                ArenaDebugConfig.ResetDefaults();
+                ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid;
+                region.SetMode(GreeneryMode.ArenaHybrid);
+                IEnumerator Inspect(string name, GreeneryPose view)
+                {
+                    BeginStep(name, "capture");
+                    _greeneryPose = view;
+                    yield return null;
+                    yield return WaitForMapFullyLoaded(15f);
+                    yield return CaptureSettledArena(region, GreeneryMode.ArenaHybrid, name);
+                }
+
+                yield return Inspect("fulton_bldg_n", FultonAimPose(region, -12f, 7.5f, 340f, -12f, 5f, 300f, 66f));
+                yield return Inspect("fulton_bldg_e", FultonAimPose(region, 36f, 7.5f, 185f, -4f, 5f, 185f, 66f));
+                yield return Inspect("fulton_bldg_s", FultonAimPose(region, -12f, 7.5f, 128f, -12f, 5f, 168f, 66f));
+                yield return Inspect("fulton_bldg_w", FultonAimPose(region, -60f, 7.5f, 185f, -20f, 5f, 185f, 66f));
+
+                const float dx = -0.70710678f, dz = 0.70710678f;
+                foreach (var (name, d, eyeY) in new[]
+                {
+                    ("fulton_tree_d180", 180f, 12f), ("fulton_tree_d135", 135f, 10.5f),
+                    ("fulton_tree_d70", 70f, 8.5f), ("fulton_tree_d45", 45f, 7.5f), ("fulton_tree_d20", 20f, 6f)
+                })
+                    yield return Inspect(name, FultonAimPose(region, 220f + dx * d, eyeY, -180f + dz * d,
+                        220f, 9f, -180f, 54f));
+
+                const string west = "sf_multitile_west";
+                BeginStep(west, "capture");
+                // Outside the current pack, use the clamped DEM for warmup and as a fallback.
+                float westEdgeDem = region.SampleArenaDem(-750f, 132f);
+                var eye = new Vector3(-750f, westEdgeDem + 18f, 132f);
+                var aim = new Vector3(-685f, westEdgeDem + 6f, 140f);
+                _greeneryPose = new GreeneryPose(eye, aim, 66f);
+                yield return null;
+                float westDeadline = Time.realtimeSinceStartup + 25f;
+                yield return WaitForMapFullyLoaded(25f);
+                var frame = region.FittedRegionToWorld;
+                var inverse = frame.inverse;
+                var worldEye = frame.MultiplyPoint3x4(eye);
+                var worldAim = frame.MultiplyPoint3x4(aim);
+                if (WorldTiles.GroundAt(worldEye.x, worldEye.z, out float groundY, out _, float.MaxValue, mainOnly: true))
+                {
+                    float localEyeGround = inverse.MultiplyPoint3x4(new Vector3(worldEye.x, groundY, worldEye.z)).y;
+                    eye.y = localEyeGround + 5f;
+                    aim.y = localEyeGround + 6f;
+                    if (WorldTiles.GroundAt(worldAim.x, worldAim.z, out float aimY, out _, float.MaxValue, mainOnly: true))
+                    {
+                        float localAimGround = inverse.MultiplyPoint3x4(new Vector3(worldAim.x, aimY, worldAim.z)).y;
+                        if (Mathf.Abs(localAimGround - localEyeGround) <= 8f)
+                            aim.y = localAimGround + 6f;
+                    }
+                }
+                else
+                {
+                    eye.y = westEdgeDem + 5f;
+                    aim.y = westEdgeDem + 6f;
+                }
+                _greeneryPose = new GreeneryPose(eye, aim, 66f);
+                yield return null;
+                yield return WaitForMapFullyLoaded(Mathf.Max(8f, Mathf.Min(12f, westDeadline - Time.realtimeSinceStartup)));
+                yield return CaptureSettledArena(region, GreeneryMode.ArenaHybrid, west);
             }
             finally
             {
@@ -1287,6 +1357,11 @@ namespace LiftoffPassthru
                 _step.passed = true;
                 yield break;
             }
+            yield return CaptureSettledArena(region, mode, name);
+        }
+
+        private IEnumerator CaptureSettledArena(RegionGreenery region, GreeneryMode mode, string name)
+        {
             region.LogTelemetryNow(name);
             _stillValid = () =>
             {
@@ -1710,7 +1785,7 @@ namespace LiftoffPassthru
                 {
                     BeginStep("Flight HUD and clouds", "inspect");
                     env.SetSky(EnvironmentController.SkyPreset.PartlyCloudy);
-                    env.SetTimeOfDay(14f);
+                    env.SetTimeOfDay(15.5f);
                     camera.TourSkyPitchOverride = 10f;
                     yield return WaitForMapFullyLoaded(120f);
                     CheckFlightHud();

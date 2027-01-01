@@ -38,6 +38,10 @@ Shader "Liftoff/CesiumMatteTerrain"
             #define GREENERY_ENV_DECLARED
             #include "GreeneryCommon.cginc"
             #include "ArenaLighting.cginc"
+            #ifndef ARENA_POST_PROCESS_ACTIVE_DECLARED
+            #define ARENA_POST_PROCESS_ACTIVE_DECLARED
+            float _ArenaPostProcessActive;
+            #endif
 
             struct appdata
             {
@@ -76,7 +80,9 @@ Shader "Liftoff/CesiumMatteTerrain"
             half4 frag(v2f i) : SV_Target
             {
                 half4 albedo = tex2D(_baseColorTexture, i.uv) * _baseColorFactor;
-                GreeneryClip(i.worldPos, albedo.rgb);
+                float3 nc = cross(ddx(i.worldPos), ddy(i.worldPos));
+                float3 worldN = dot(nc, nc) > 1e-20 ? normalize(nc) : float3(0,1,0);
+                GreeneryClip(i.worldPos, albedo.rgb, worldN);
                 half3 lighting = _EnvTint.rgb * _EnvExposure + ArenaNightFill(_EnvNightAmount);
                 half3 sheen = 0;
                 bool filmic = _ArenaLightingFlags.x > 0.5;
@@ -84,10 +90,7 @@ Shader "Liftoff/CesiumMatteTerrain"
                 if (filmic || polish)
                 {
                     float3 viewDir = normalize(_WorldSpaceCameraPos - i.worldPos);
-                    float3 dpdx = ddx(i.worldPos);
-                    float3 dpdy = ddy(i.worldPos);
-                    float3 nc = cross(dpdx, dpdy);
-                    float3 N = dot(nc, nc) > 1e-8 ? normalize(nc) : float3(0,1,0);
+                    float3 N = worldN;
                     if (dot(N, viewDir) < 0) N = -N;
                     half facing = ArenaWrappedLambert(N, _ArenaSunDir.xyz, 0.22h);
                     if (filmic)
@@ -105,18 +108,16 @@ Shader "Liftoff/CesiumMatteTerrain"
                         float2 uv = q.xz * _GreeneryGrid.x + 0.5;
                         if (all(uv >= 0.0) && all(uv <= 1.0))
                         {
-                            float4 arenaMask = tex2D(_ArenaMaskTex, GridUV(uv, _GreeneryGrid.y));
-                            float d_bldg = ArenaDistance(arenaMask.g);
                             float dem = tex2D(_GreeneryHeightTex, GridUV(uv, _GreeneryGrid.z)).r;
                             float dh = q.y - (_GreeneryHeightScale.x + dem * _GreeneryHeightScale.y + _GreeneryHeightScale.z);
-                            half weight = (1.0 - smoothstep(0.4, 1.2, d_bldg)) * ArenaFade(q.xz);
+                            half weight = ArenaFade(q.xz);
                             half luma = dot(albedo.rgb, half3(0.2126h, 0.7152h, 0.0722h));
                             half3 lifted = albedo.rgb + 0.018h * (1.0h - smoothstep(0.0h, 0.24h, luma));
                             lifted *= 1.0h - 0.09h * smoothstep(0.55h, 1.0h, luma);
                             half3 tint = lerp(_ArenaSkyColor.rgb, _ArenaSunColor.rgb, facing);
                             lifted *= lerp(1.0h, tint, 0.08h);
-                            if (dh >= 0.0 && dh <= 1.5)
-                                lifted *= lerp(0.60h, 1.0h, smoothstep(0.0, 1.5, dh));
+                            if (dh >= -0.5 && dh <= 1.2)
+                                lifted *= lerp(0.64h, 1.0h, smoothstep(0.0, 1.2, dh));
                             albedo.rgb = lerp(albedo.rgb, lifted, weight);
                         }
                     }
@@ -125,7 +126,8 @@ Shader "Liftoff/CesiumMatteTerrain"
                 half4 color = half4(albedo.rgb * lighting + sheen, 1);
                 color.rgb = ArenaApplyAerialPerspective(color.rgb, length(i.worldPos - _WorldSpaceCameraPos),
                     _EnvFogColor.rgb, _EnvFogParams);
-                color.rgb = ArenaTonemap(color.rgb);
+                if (_ArenaPostProcessActive < 0.5)
+                    color.rgb = ArenaTonemap(color.rgb);
                 return color;
             }
             ENDCG

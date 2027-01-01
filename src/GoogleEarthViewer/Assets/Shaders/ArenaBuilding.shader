@@ -27,6 +27,10 @@ Shader "Liftoff/ArenaBuilding"
             #define GREENERY_ENV_DECLARED
             #include "GreeneryCommon.cginc"
             #include "ArenaLighting.cginc"
+            #ifndef ARENA_POST_PROCESS_ACTIVE_DECLARED
+            #define ARENA_POST_PROCESS_ACTIVE_DECLARED
+            float _ArenaPostProcessActive;
+            #endif
             sampler2D _MainTex, _RoofTex;
 
             struct appdata
@@ -68,31 +72,44 @@ Shader "Liftoff/ArenaBuilding"
                 float2 dx = ddx(uv), dy = ddy(uv);
                 if (GreeneryDither(i.region) >= ArenaFade(i.region)) clip(-1);
                 half4 paint;
-                if (i.uv.w > 1.5)
+                float3 n = normalize(i.normal);
+                if (i.uv.w < 0.5)
+                {
+                    float cell = floor(i.uv.z + 0.5) + (uv.y < 1.0 ? 8.0 : 0.0);
+                    float2 tile = float2(fmod(cell, 4.0), floor(cell / 4.0));
+                    // Choose mip before wrapping and stay half a texel inside both sampled mip levels.
+                    float lod = clamp(0.5 * log2(max(1.0, max(dot(dx,dx), dot(dy,dy)) * 65536.0)), 0.0, 8.0);
+                    float pad = exp2(ceil(lod)) / 512.0;
+                    float2 local = clamp(frac(uv), pad, 1.0 - pad);
+                    paint = tex2Dlod(_MainTex, float4((tile + local) * 0.25, 0, lod));
+                    paint.rgb *= lerp(0.76h, 1.0h, smoothstep(0.0, 0.24, uv.y));
+                }
+                else if (i.uv.w < 1.5)
+                    paint = tex2Dgrad(_RoofTex, uv, dx, dy);
+                else if (i.uv.w >= 4.5 && uv.x > 0.5)
+                    paint = half4(0.05, 0.08, 0.11, 1.0);
+                else
                 {
                     half3 wall = i.color.rgb;
                     if (i.uv.w < 2.5)
+                        wall *= 1.0h + 0.06h * saturate(n.y) - 0.23h * saturate(-n.y);
+                    else if (i.uv.w < 3.5)
+                        wall *= lerp(0.84h, 1.0h, smoothstep(0.0, 0.35, uv.y));
+                    else if (i.uv.w < 4.5)
                     {
-                        wall *= 0.73 + 0.27 * smoothstep(0.0, 0.18, uv.y);
-                        wall = lerp(wall, half3(0.32,0.31,0.29), smoothstep(0.80, 0.85, uv.y));
+                        float joint = smoothstep(0.0, 0.06, frac(uv.y * 2.5));
+                        wall = half3(0.52, 0.51, 0.48) * lerp(0.88h, 1.0h, joint);
+                    }
+                    else
+                    {
+                        float vent = step(0.2, uv.y) * step(uv.y, 0.8) * step(frac(uv.y * 12.0), 0.3);
+                        wall = half3(0.54, 0.56, 0.58) * (1.0h - 0.18h * vent);
                     }
                     #ifndef UNITY_COLORSPACE_GAMMA
                         wall = GammaToLinearSpace(wall);
                     #endif
                     paint = half4(wall, 0);
                 }
-                else if (i.uv.w > 0.5) paint = tex2Dgrad(_RoofTex, uv, dx, dy);
-                else
-                {
-                    float cell = floor(i.uv.z + 0.5) + (uv.y < 1.0 ? 6.0 : 0.0);
-                    float2 tile = float2(fmod(cell, 4.0), floor(cell / 4.0));
-                    // Choose mip before wrapping and stay half a texel inside both sampled mip levels.
-                    float lod = clamp(0.5 * log2(max(1.0, max(dot(dx,dx), dot(dy,dy)) * 16384.0)), 0.0, 7.0);
-                    float pad = exp2(ceil(lod)) / 256.0;
-                    float2 local = clamp(frac(uv), pad, 1.0 - pad);
-                    paint = tex2Dlod(_MainTex, float4((tile + local) * 0.25, 0, lod));
-                }
-                float3 n = normalize(i.normal);
                 float3 view = normalize(_WorldSpaceCameraPos - i.worldPos);
                 if (_ArenaLightingFlags.x > 0.5)
                 {
@@ -102,12 +119,20 @@ Shader "Liftoff/ArenaBuilding"
                     half3 lightColor = ambient + _ArenaSunColor.rgb * (diffuse * shadowAtten);
                     half3 lighting = lightColor * _EnvTint.rgb * _EnvExposure
                         + ArenaNightFill(_EnvNightAmount) + ArenaHeadlight(i.worldPos);
-                    half roughness = lerp(0.85h, 0.22h, paint.a);
+                    half roughness = lerp(0.84h, 0.14h, paint.a);
                     half3 color = paint.rgb * i.color.a * lighting;
                     color += ArenaEvalSkyIbl(n, view, roughness) * (0.45h * paint.a);
+                    if (paint.a > 0.5 && dot(n, _ArenaSunDir.xyz) > 0.0)
+                    {
+                        float3 halfDir = normalize(view + _ArenaSunDir.xyz);
+                        float glint = pow(saturate(dot(n, halfDir)), 192.0);
+                        color += _ArenaSunColor.rgb * (glint * shadowAtten * _ArenaSunDir.w * paint.a);
+                    }
                     color = ArenaApplyAerialPerspective(color, distance(i.worldPos, _WorldSpaceCameraPos),
                         _EnvFogColor.rgb, _EnvFogParams);
-                    return half4(ArenaTonemap(color), 1);
+                    if (_ArenaPostProcessActive < 0.5)
+                        color = ArenaTonemap(color);
+                    return half4(color, 1);
                 }
                 float sky = saturate(reflect(-view, n).y * 0.5 + 0.5);
                 float fresnel = pow(1.0 - saturate(dot(view, n)), 4.0);

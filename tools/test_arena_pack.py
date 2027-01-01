@@ -1,6 +1,7 @@
 """Offline GRPK binary and ENU fixtures."""
 import io
 import math
+import re
 from pathlib import Path
 import struct
 import tempfile
@@ -179,10 +180,58 @@ class ArenaTests(unittest.TestCase):
                       "Percentile(_deltas, n, 0.25f)", "Percentile(_work, count, 0.25f)",
                       "Shader.SetGlobalVector(ArenaExtraParams, Vector4.zero)"):
             self.assertIn(token, runtime)
-        for token in ("sampler2D _ArenaExtraTex", "float4 _ArenaExtraParams", "GreeneryHaloFoliage(albedo, dh, overhangAboveRoof || d_bldg > 0.55)",
-                      "lerp(0.4, 0.70, smoothstep(0.8, 3.5, dh))", "dh > expectedRoofH + 1.5",
-                      "chmDilated >= 2.0", "roofKnown &&", "d_bldg > 0.2 || overhangAboveRoof"):
+        for token in ("sampler2D _ArenaExtraTex", "float4 _ArenaExtraParams",
+                      "bool GreeneryStrictGreen(float3 albedo)", "LinearToGammaSpace(saturate(albedo))",
+                      "exg >= 0.06 && c.g >= max(c.r, c.b) * 1.02", "bool shouldClip = false",
+                      "surface = floor(ArenaMaskPoint(uv).r * 255.0 + 0.5)",
+                      "chmDilated = hasExtra ? arenaExtra.r * _ArenaExtraParams.y : chm",
+                      "ny = abs(worldN.y)", "strictGreen = GreeneryStrictGreen(albedo)",
+                      "abs(surface - 216.0) < 0.5", "abs(surface - 176.0) < 0.5", "surface <= 128.5",
+                      "surface >= 236.0", "(ny <= 0.55) && (dh > 0.45)"):
             self.assertIn(token, common)
+        strict = common.split("bool GreeneryStrictGreen(", 1)[1].split("void GreeneryClip(", 1)[0]
+        self.assertIn("#ifndef UNITY_COLORSPACE_GAMMA", strict)
+        self.assertIn("2.0 * c.g - c.r - c.b", strict)
+        high, low = common.split("if (dh > 2.4)", 1)[1].split("else", 1)
+        self.assertIn("chmDilated >= 2.0 && d_bldg > 1.8 && strictGreen", high)
+        self.assertIn("chmDilated >= 2.0 && d_bldg > 4.5 && surface < 128.0", high)
+        for rule in ("isRoad && d_bldg > 1.2 && dh <= 2.3",
+                     "isGroundOrSidewalk && d_bldg > 1.2 && !isVerticalWall && (dh <= 0.45 || (ny > 0.65 && dh <= 1.25))",
+                     "chmDilated >= 2.0 && d_bldg > 2.2 && dh > 0.4",
+                     "chmDilated >= 2.0 && d_bldg > 0.8 && d_bldg <= 2.2 && dh > 0.4 && strictGreen"):
+            self.assertIn(f"if ({rule}) shouldClip = true;", " ".join(low.split()))
+        for obsolete in ("GreeneryHaloFoliage", "bark", "allowDark", "overhangAboveRoof", "expectedRoofH"):
+            self.assertNotIn(obsolete, common)
+
+    def test_modular_grade_relief_and_materials(self):
+        assets = Path(__file__).resolve().parents[1]/"src/GoogleEarthViewer/Assets"
+        buildings = (assets/"Scripts/ArenaBuildings.cs").read_text()
+        for token in ("ArenaBuildings(RegionGreenery owner, ArenaBuilding[] buildings)",
+                      "owner.SampleArenaDem(p.x, p.y)", "building.BaseDemM + 1.5f",
+                      "Sample(v[i])", "Sample((v[i] + v[j]) * 0.5f)", "grade = maxDem + 0.06f",
+                      "foundationBottom = Mathf.Min(building.BaseDemM, minDem - 2.0f)",
+                      "grade + Mathf.Max(3.6f, building.HeightM)", "roof = top - 0.50f",
+                      "foundationBottom, grade, 4, 118, 196", "building.StyleSeed % 8",
+                      "roof ? 128 : 1024", "cell >= 8", "TextureFormat.RGBA32",
+                      "top - 0.52f", "top + 0.08f", "grade + 3.25f", "length >= 4.6f",
+                      "grade + 3.35f", "roof - 0.40f", "0.42f", "0.12f", "0.36f",
+                      "Belt(a, b, outward, belt)", "Projection(l, r, depth", "underside: true",
+                      "half += Vector2.one * 0.8f", "Mathf.Abs(Cross(edge, a))", "inside = !inside",
+                      "if (!FitsRoof(v, p, half)) continue", "penthouse ? 3 : skylight ? 2 : 5",
+                      "skylight ? 0.35f : 0.85f", "glass: skylight", "IndexFormat.UInt32"):
+            self.assertIn(token, buildings)
+        for palette in ("Paint", "Trim"):
+            colors = buildings.split("Color32[] " + palette + " =", 1)[1].split("};", 1)[0]
+            rgb = re.findall(r"new Color32\((\d+),(\d+),(\d+),0\)", colors)
+            self.assertEqual(len(set(rgb)), 8)
+            for color in rgb:
+                values = list(map(int, color))
+                self.assertLessEqual(max(values) - min(values), 80)
+        shader = (assets/"Shaders/ArenaBuilding.shader").read_text()
+        for token in ("uv.y < 1.0 ? 8.0 : 0.0", "65536.0", "exp2(ceil(lod)) / 512.0",
+                      "i.uv.w < 3.5", "i.uv.w < 4.5", "uv.x > 0.5", "paint.a > 0.5",
+                      "lerp(0.84h, 0.14h, paint.a)", "ArenaEvalSkyIbl", "dot(n, halfDir)"):
+            self.assertIn(token, shader)
 
     def test_fulton_street_rendering(self):
         assets = Path(__file__).resolve().parents[1]/"src/GoogleEarthViewer/Assets"
