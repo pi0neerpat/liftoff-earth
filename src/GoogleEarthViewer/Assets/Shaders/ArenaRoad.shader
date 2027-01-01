@@ -3,6 +3,10 @@ Shader "Liftoff/ArenaRoad"
     Properties
     {
         _SurfaceKind ("Surface kind", Float) = 0
+        _SrcBlend ("SrcBlend", Float) = 1
+        _DstBlend ("DstBlend", Float) = 0
+        _ZWrite ("ZWrite", Float) = 1
+        _ZOffset ("ZOffset", Float) = 0
         _PropColor ("Paint", Color) = (1,1,1,1)
         _PropParams ("Metallic, roughness, emission", Vector) = (0,.7,0,0)
     }
@@ -39,6 +43,9 @@ Shader "Liftoff/ArenaRoad"
         Pass
         {
             Tags { "LightMode"="ForwardBase" }
+            Blend [_SrcBlend] [_DstBlend]
+            ZWrite [_ZWrite]
+            Offset [_ZOffset], [_ZOffset]
             CGPROGRAM
             #pragma target 3.0
             #pragma vertex vert
@@ -100,10 +107,24 @@ Shader "Liftoff/ArenaRoad"
                 return (1-smoothstep(.055-aa,.055+aa,abs(d)))*saturate(.14/aa);
             }
 
+            float PaintCoverage(float2 p, float abrasion)
+            {
+                float grain = .65*GreeneryNoise(p*28) + .35*GreeneryNoise(p*6.7);
+                float holes = smoothstep(.58,.8,grain+.1*abrasion);
+                return (.93-.12*abrasion)*(1-holes*saturate(1-fwidth(p.x)*6-fwidth(p.y)*6));
+            }
+
             half4 frag(v2f i) : SV_Target
             {
                 UNITY_SETUP_INSTANCE_ID(i);
                 float2 p = i.region, uv = i.road.xy;
+                half4 propColor = UNITY_ACCESS_INSTANCED_PROP(Props,_PropColor);
+                if (_SurfaceKind == 5)
+                {
+                    float r2 = dot(uv,uv);
+                    float alpha = exp(-3.2*r2)*(1-smoothstep(.65,1,r2))*ArenaFade(p);
+                    return half4(0.02,0.025,0.032,alpha*propColor.a);
+                }
                 Cutout(p,uv,i.road.z);
                 UNITY_LIGHT_ATTENUATION(atten,i,i.worldPos);
                 float sunVisibility = _ArenaPbrFlags.w > 0 ? atten : 1;
@@ -113,9 +134,17 @@ Shader "Liftoff/ArenaRoad"
                 float rough = .78, metal = 0, emission = 0, ao = 1;
                 if (_SurfaceKind == 4)
                 {
-                    baseColor = UNITY_ACCESS_INSTANCED_PROP(Props,_PropColor).rgb;
-                    float3 paramsPbr = UNITY_ACCESS_INSTANCED_PROP(Props,_PropParams).xyz;
+                    baseColor = propColor.rgb;
+                    ao = lerp(1.0,saturate(i.color.a),1.0);
+                    float4 paramsPbr = UNITY_ACCESS_INSTANCED_PROP(Props,_PropParams);
                     metal = paramsPbr.x; rough = paramsPbr.y; emission = paramsPbr.z;
+                    if (paramsPbr.w > .5)
+                    {
+                        float2 steel = float2(p.x+.65*p.y,i.worldPos.y)*24;
+                        float zinc = (GreeneryNoise(steel)-.5)*saturate(1-length(fwidth(steel)));
+                        baseColor *= 1+.12*zinc;
+                        rough += .08*zinc;
+                    }
                 }
                 else
                 {
@@ -137,28 +166,38 @@ Shader "Liftoff/ArenaRoad"
                     {
                         float width = i.road.z, lanes = floor(i.road.w);
                         float across = (uv.y-.5)*width;
-                        float2 st = width > 0 ? float2(uv.x,across)/3+i.color.r : p/3;
+                        // Asphalt shares a region-space frame across overlapping arms and corner fills.
+                        float2 st = p/3;
                         baseColor = Working(half3(.225,.235,.25))*(.9+.2*GreeneryNoise(p*6));
                         if (_ArenaPbrFlags.x >= .5)
                         {
-                            baseColor = tex2D(_ArenaAsphaltTex,st).rgb;
-                            bump = UnpackNormal(tex2D(_ArenaAsphaltNorm,st));
-                            rough = tex2D(_ArenaAsphaltRough,st).r;
+                            float2 stA = st;
+                            float2 stB = float2(.798636*p.x-.601815*p.y,.601815*p.x+.798636*p.y)/4.35+float2(.37,.61);
+                            float blend = smoothstep(.18,.82,GreeneryNoise(p/14.0));
+                            baseColor = lerp(tex2D(_ArenaAsphaltTex,stA).rgb,tex2D(_ArenaAsphaltTex,stB).rgb,blend);
+                            float3 bumpB = UnpackNormal(tex2D(_ArenaAsphaltNorm,stB));
+                            bumpB.xy = float2(.798636*bumpB.x+.601815*bumpB.y,-.601815*bumpB.x+.798636*bumpB.y);
+                            bump = lerp(UnpackNormal(tex2D(_ArenaAsphaltNorm,stA)),bumpB,blend);
+                            rough = lerp(tex2D(_ArenaAsphaltRough,stA).r,tex2D(_ArenaAsphaltRough,stB).r,blend);
                         }
                         float lane = max(1,width/max(1,lanes));
                         float wheel = abs(frac(across/lane+.5)-.5)*lane;
                         float tracks = (1-smoothstep(.09,.32,abs(wheel-abs(.5*lane-.76))))*i.color.g;
-                        rough -= .22*tracks;
-                        float wear = smoothstep(.35,.5,abs(uv.y-.5))*i.color.b;
-                        baseColor *= 1-.09*tracks-.09*wear-.14*smoothstep(.82,.95,GreeneryNoise(p*3+variation));
+                        float oil = smoothstep(.78,.94,GreeneryNoise(p*1.3+variation));
+                        float repair = smoothstep(.68,.73,GreeneryNoise(p*.36+.08*grime));
+                        float aggregate = (GreeneryNoise(p*17)-.5)*saturate(1-length(fwidth(p))*12);
+                        rough -= .18*tracks+.09*oil-.045*repair;
+                        float wear = smoothstep(.35,.5,abs(uv.y-.5))*i.color.b*i.color.g;
+                        baseColor *= half3(0.86,0.89,0.94)*(1-.09*tracks-.08*wear-.14*oil-.065*repair+.12*aggregate);
                         float aa = max(.008,fwidth(across)*.6);
                         float dash = 1-smoothstep(.34,.36,frac(uv.x/8));
                         bool major = frac(i.road.w) > .25 || lanes >= 4;
                         float yellow = lanes < 2 ? 0 : major ? Stripe(abs(across)-.145,aa) : Stripe(across,aa)*dash;
                         float white = Stripe(abs(across)-width*.5+.26,aa);
                         if (lanes >= 4) white = max(white,Stripe(abs(across)-width*.25,aa)*dash);
-                        baseColor = lerp(baseColor,Working(half3(.97,.74,.18)),yellow*i.color.g);
-                        baseColor = lerp(baseColor,Working(half3(.88,.88,.84)),white*i.color.g);
+                        float coverage = PaintCoverage(p,tracks)*i.color.g;
+                        baseColor = lerp(baseColor,Working(half3(0.76,0.56,0.16)),yellow*coverage);
+                        baseColor = lerp(baseColor,Working(half3(0.76,0.76,0.72)),white*coverage);
                     }
                     else if (_SurfaceKind == 1)
                     {
@@ -170,29 +209,53 @@ Shader "Liftoff/ArenaRoad"
                             bump = UnpackNormal(tex2D(_ArenaCurbNorm,uv/2.4));
                             rough = tex2D(_ArenaCurbRough,uv/2.4).r;
                         }
+                        float dirt = (1-smoothstep(.5,.82,ao))*(.55+.45*grime);
+                        baseColor *= lerp(half3(1,1,1),half3(.80,.72,.64),dirt);
+                        rough += .07*dirt;
                     }
                     else if (_SurfaceKind == 2)
                     {
                         float d = ArenaDistance(tex2D(_ArenaMaskTex,GridUV(p*_GreeneryGrid.x+.5,_GreeneryGrid.y)).g);
-                        ao = i.color.a*lerp(.56,1,smoothstep(0,1.6,d));
-                        baseColor = Working(half3(.67,.66,.64))*(.86+.14*smoothstep(0,.016,abs(frac(uv.x/1.5)-.5)));
+                        ao = i.color.a*lerp(0.62,1.0,smoothstep(-0.5,1.2,d));
+                        baseColor = Working(half3(.57,.59,.61));
                         if (_ArenaPbrFlags.x >= .5)
                         {
-                            float2 st = uv/1.8 + variation*.045;
-                            baseColor = tex2D(_ArenaSidewalkTex,st).rgb*half3(.97,1,1.035);
+                            float2 st = uv/2.1 + variation*.045;
+                            half3 concrete = tex2D(_ArenaSidewalkTex,st).rgb;
+                            #ifdef UNITY_COLORSPACE_GAMMA
+                                concrete = GammaToLinearSpace(concrete);
+                            #endif
+                            baseColor = 4.15 * concrete / (1.0 + 3.15 * concrete) * half3(.97,1,1.035);
+                            #ifdef UNITY_COLORSPACE_GAMMA
+                                baseColor = LinearToGammaSpace(baseColor);
+                            #endif
                             bump = UnpackNormal(tex2D(_ArenaSidewalkNorm,st));
                             rough = tex2D(_ArenaSidewalkRough,st).r;
                         }
+                        float2 spacing = float2(1.5,1.8), cell = uv/spacing;
+                        float2 edge = (frac(cell+.5)-.5)*spacing;
+                        float2 aa = max(.001,fwidth(uv)*.5);
+                        float2 joint = (1-smoothstep(.009-aa,.009+aa,abs(edge)))*(1-smoothstep(.015,.11,aa));
+                        float groove = max(joint.x,joint.y);
+                        float slab = (GreeneryHash(floor(cell))*2-1)*(1-smoothstep(.08,.4,max(aa.x,aa.y)));
+                        baseColor *= (1-.30*groove)*(1+slab*half3(.063,.05,.037));
+                        bump.xy -= .28*sign(edge)*joint;
+                        rough += .04*slab+.08*groove;
                     }
                     else
                     {
-                        baseColor = Working(half3(.94,.94,.91))*(.96-.14*grime+.08*GreeneryNoise(p*12));
+                        half3 asphalt = _ArenaPbrFlags.x >= .5 ? tex2D(_ArenaAsphaltTex,p/3).rgb : Working(half3(.225,.235,.25));
+                        baseColor = lerp(asphalt,Working(half3(0.76,0.76,0.72)),PaintCoverage(p,grime));
                         rough = .46;
                     }
-                    baseColor *= 1+.26*variation+.035*(i.color.r-.5);
+                    float tint = _SurfaceKind == 0 ? i.color.g : 1;
+                    baseColor *= 1+.26*variation+.035*(i.color.r-.5)*tint;
                     rough += .1*(grime-.5);
                     float3 t = i.tangent.xyz;
-                    n = normalize(n+.54*(t*bump.x+cross(n,t)*i.tangent.w*bump.y));
+                    float3 perturb = _SurfaceKind == 0
+                        ? mul(float3(bump.x,0,bump.y),(float3x3)_GreeneryWorldToRegion)
+                        : t*bump.x+cross(n,t)*i.tangent.w*bump.y;
+                    n = normalize(n+.54*perturb);
                 }
                 #ifdef UNITY_COLORSPACE_GAMMA
                     baseColor = GammaToLinearSpace(baseColor);
@@ -214,6 +277,7 @@ Shader "Liftoff/ArenaRoad"
                     + baseColor * (ArenaNightFill(_EnvNightAmount) + ArenaHeadlight(i.worldPos) + emission);
                 c = ArenaApplyAerialPerspective(c, distance(i.worldPos, _WorldSpaceCameraPos),
                     _EnvFogColor.rgb, _EnvFogParams);
+                // ArenaLighting.cginc owns _ArenaPostProcessActive gating.
                 return half4(ArenaTonemap(c), 1);
             }
             ENDCG
@@ -252,6 +316,7 @@ Shader "Liftoff/ArenaRoad"
             float4 fragShadow(shadowOut i) : SV_Target
             {
                 UNITY_SETUP_INSTANCE_ID(i);
+                if (_SurfaceKind == 5) clip(-1);
                 if (_SurfaceKind == 4 && UNITY_ACCESS_INSTANCED_PROP(Props,_PropColor).a <= 0) clip(-1);
                 Cutout(i.region,i.road.xy,i.road.z);
                 SHADOW_CASTER_FRAGMENT(i)
