@@ -39,6 +39,7 @@ namespace LiftoffPassthru
     internal sealed class FoliageLibrary : IDisposable
     {
         private const string Root = "ArenaFoliage/";
+        private const float GrassCutoffM = 95f, GrassSinkStartM = 68f;
         private const int Side = 16, BatchSize = 1023;
         private static readonly int Tint = Shader.PropertyToID("_PlantTint"),
             Params = Shader.PropertyToID("_InstanceParams"), Wind = Shader.PropertyToID("_FoliageWindFlags"),
@@ -48,6 +49,8 @@ namespace LiftoffPassthru
         private readonly List<UnityEngine.Object> Owned = new List<UnityEngine.Object>();
         private readonly Dictionary<string, Model> Fallbacks = new Dictionary<string, Model>();
         private readonly List<Batch> Batches = new List<Batch>();
+        private readonly List<Material> Cutouts = new List<Material>();
+        private int _msaaLevel;
         private Cell[] _plants, _grass;
         private float _regionSize;
         private Matrix4x4 _fitted;
@@ -114,6 +117,7 @@ namespace LiftoffPassthru
         private void Load()
         {
             ArenaDebugConfig.EnsureLoaded();
+            _msaaLevel = ArenaDebugConfig.MsaaLevel;
             var asset = Resources.Load<TextAsset>(Root + "foliage_manifest");
             Require(asset, "Missing foliage manifest");
             var manifest = JsonUtility.FromJson<Manifest>(asset.text);
@@ -168,10 +172,11 @@ namespace LiftoffPassthru
             mat.SetFloat("_IsBark", bark ? 1 : 0);
             // Legacy AFLG v1 uses crossed cards and has no object-space normal atlas.
             mat.SetFloat("_IsImpostor", impostor && !string.IsNullOrEmpty(spec.impostor_norm) ? 1 : 0);
-            mat.SetFloat("_AlphaToMask", bark ? 0 : 1);
+            mat.SetFloat("_AlphaToMask", (!bark && ArenaDebugConfig.MsaaLevel >= 4) ? 1f : 0f);
+            if (!bark) Cutouts.Add(mat);
             mat.SetFloat("_Cull", bark ? 2 : 0);
             mat.SetFloat("_Cutoff", bark ? 0 : spec.alpha_cutoff * (impostor ? .9f : 1f));
-            mat.SetFloat("_BumpScale", bark ? 1f : impostor ? 1f : .55f);
+            mat.SetFloat("_BumpScale", bark ? 1.35f : impostor ? 1f : .55f);
             mat.SetFloat("_Roughness", bark ? .86f : impostor ? .72f : .66f);
             return mat;
         }
@@ -358,12 +363,19 @@ namespace LiftoffPassthru
                 _materials = materials;
             }
 
-            public void Add(FoliageLibrary owner, Camera camera, Plant plant, float coverage, bool cast, float farFade)
+            public void Add(FoliageLibrary owner, Camera camera, Plant plant, float coverage, bool cast, float farFade, float sink)
             {
                 var shadows = cast ? ShadowCastingMode.On : ShadowCastingMode.Off;
                 if (_shadows != shadows) Flush(owner, camera);
                 _shadows = shadows;
-                _matrices[_count] = plant.World;
+                var matrix = plant.World;
+                if (plant.Grass && sink > 0f)
+                {
+                    Vector4 up = matrix.GetColumn(1);
+                    matrix.SetColumn(1, up * Mathf.Lerp(1f, 0.18f, sink));
+                    matrix.SetColumn(3, matrix.GetColumn(3) - up.normalized * (sink * (plant.Height * 0.95f + 0.08f)));
+                }
+                _matrices[_count] = matrix;
                 float value = plant.Value;
                 _tints[_count] = new Vector4(value, farFade, value, coverage);
                 _params[_count++] = plant.Parameters;
@@ -390,7 +402,7 @@ namespace LiftoffPassthru
             public Model Model;
             public Matrix4x4 Local, World;
             public Vector4 Parameters;
-            public float Value;
+            public float Value, Height;
             public bool Tree, Grass;
         }
 
@@ -407,7 +419,7 @@ namespace LiftoffPassthru
         }
 
         internal static FoliagePlantInput[] GenerateParkGrass(byte[] mask, byte[] arenaMask, float[] dem,
-            int maskRes, int demRes, float sizeM, bool isArenaPack, int maxTufts = 16000)
+            int maskRes, int demRes, float sizeM, bool isArenaPack, int maxTufts = 24000, byte[] arenaExtra = null)
         {
             bool arena = isArenaPack && arenaMask != null;
             if (mask == null || dem == null || maskRes < 1 || demRes < 2 || !Finite(sizeM) || sizeM <= 0 ||
@@ -415,7 +427,10 @@ namespace LiftoffPassthru
                 (arena && (long)maskRes * maskRes > arenaMask.Length / 4) || (long)demRes * demRes > dem.Length)
                 return Array.Empty<FoliagePlantInput>();
 
-            const int grid = 160;
+            if (arenaExtra != null && (long)maskRes * maskRes > arenaExtra.Length / 4)
+                return Array.Empty<FoliagePlantInput>();
+
+            const int grid = 240;
             var result = new List<FoliagePlantInput>(Mathf.Min(maxTufts, grid * grid));
             uint state = 1;
             for (int i = 0; i < grid * grid && result.Count < maxTufts; i++)
@@ -426,29 +441,31 @@ namespace LiftoffPassthru
                 float v = (cell / grid + Random01(ref state)) / grid;
                 int idx = Mathf.FloorToInt(v * (maskRes - 1) + .5f) * maskRes + Mathf.FloorToInt(u * (maskRes - 1) + .5f);
                 int pixel = 4 * idx;
-                if (mask[pixel + 1] == 128) continue;
-                if (arena ? arenaMask[pixel] >= 128 || arenaMask[pixel + 1] < 134 : mask[pixel + 2] <= 127) continue;
+                bool isPark = arenaExtra != null ? arenaExtra[pixel + 3] > 127 : mask[pixel + 2] > 127;
+                if (!isPark || mask[pixel + 1] == 128) continue;
+                if (arena && (arenaMask[pixel] >= 128 || arenaMask[pixel + 1] < 134)) continue;
+                float patch = Mathf.PerlinNoise(u * sizeM / 30f, v * sizeM / 30f);
                 bool canopy = mask[pixel] > 127 || (arena && (arenaMask[pixel] >= 32 || arenaMask[pixel + 3] >= 16));
                 float pick = Random01(ref state);
                 string species;
                 float h, r;
-                if (canopy && pick < .45f)
+                if (canopy && pick < 0.42f)
                 {
                     species = "fern_coast";
-                    h = .38f + .26f * Random01(ref state);
-                    r = .45f + .27f * Random01(ref state);
+                    h = 0.40f + 0.32f * Random01(ref state);
+                    r = 0.58f + 0.32f * Random01(ref state);
                 }
-                else if (canopy ? pick < .90f : pick >= .60f)
+                else if (canopy ? pick < 0.88f : pick >= Mathf.Lerp(0.45f, 0.72f, patch))
                 {
                     species = "grass_wild";
-                    h = (canopy ? .24f : .20f) + (canopy ? .16f : .14f) * Random01(ref state);
-                    r = (canopy ? .22f : .20f) + (canopy ? .12f : .10f) * Random01(ref state);
+                    h = (canopy ? 0.30f : 0.26f) + (canopy ? 0.24f : 0.20f) * Random01(ref state);
+                    r = 0.55f + 0.30f * Random01(ref state);
                 }
                 else
                 {
                     species = "grass_lawn";
-                    h = .12f + .10f * Random01(ref state);
-                    r = .18f + .10f * Random01(ref state);
+                    h = 0.16f + 0.14f * Random01(ref state);
+                    r = 0.60f + 0.28f * Random01(ref state);
                 }
 
                 float x = u * (demRes - 1), z = v * (demRes - 1);
@@ -494,12 +511,14 @@ namespace LiftoffPassthru
                 float horizontal = r / model.Radius, vertical = h / model.Height;
                 var local = Matrix4x4.TRS(p - Vector3.up * (model.RootY * vertical),
                     Quaternion.Euler(0, seed % 360, 0), new Vector3(horizontal, vertical, horizontal));
+                bool isGrass = tufts || grass;
+                float hueRange = isGrass ? 11f : 6f;
                 cell.Plants.Add(new Plant
                 {
-                    Model = model, Tree = !tufts && !grass && input.IsTree, Grass = tufts || grass, Local = local,
-                    Value = .88f + .24f * Random01(ref seed),
+                    Model = model, Tree = !isGrass && input.IsTree, Grass = isGrass, Local = local, Height = h,
+                    Value = isGrass ? 0.80f + 0.34f * Random01(ref seed) : .88f + .24f * Random01(ref seed),
                     Parameters = new Vector4(2 * Mathf.PI * Random01(ref seed), -.08f + .18f * Random01(ref seed),
-                        .72f + .60f * Random01(ref seed), (-6f + 12f * Random01(ref seed)) * Mathf.Deg2Rad)
+                        .72f + .60f * Random01(ref seed), Mathf.Lerp(-hueRange, hueRange, Random01(ref seed)) * Mathf.Deg2Rad)
                 });
                 if (model.Lods[2].BillboardBounds is Bounds bounds)
                 {
@@ -560,6 +579,11 @@ namespace LiftoffPassthru
             ResetStats();
             if (ArenaDebugConfig.FoliageMode != 0 || !Ready || !camera) return 0;
             if (!_fitted.Equals(fittedToWorld)) Reproject(fittedToWorld);
+            if (_msaaLevel != ArenaDebugConfig.MsaaLevel)
+            {
+                _msaaLevel = ArenaDebugConfig.MsaaLevel;
+                foreach (var mat in Cutouts) mat.SetFloat("_AlphaToMask", _msaaLevel >= 4 ? 1f : 0f);
+            }
             float windOn = ArenaDebugConfig.FoliageWindAndTranslucency ? 1f : 0f;
             Shader.SetGlobalVector(Wind, new Vector4(windOn, windOn, 1f, 0f));
             var sun = RenderSettings.sun;
@@ -578,23 +602,24 @@ namespace LiftoffPassthru
         private void DrawCells(Cell[] cells, Camera camera, Vector3 eye, float treeRange, float shrubRange, int quality)
         {
             if (cells == null) return;
-            float range = Mathf.Max(85, Mathf.Max(treeRange, shrubRange));
+            float range = Mathf.Max(GrassCutoffM, Mathf.Max(treeRange, shrubRange));
             foreach (var cell in cells)
             {
                 if (cell == null || cell.World.SqrDistance(eye) > range * range ||
                     !GeometryUtility.TestPlanesAABB(Planes, cell.World)) continue;
                 foreach (var plant in cell.Plants)
                 {
-                    float cutoff = plant.Tree ? treeRange : plant.Grass ? 85 : shrubRange;
+                    float cutoff = plant.Tree ? treeRange : plant.Grass ? GrassCutoffM : shrubRange;
                     Vector3 position = plant.World.GetColumn(3);
                     float distance = Vector3.Distance(eye, position);
                     if (distance >= cutoff) continue;
-                    float start01 = plant.Tree ? 67 : plant.Grass ? 26 : 36;
-                    float end01 = plant.Tree ? 83 : plant.Grass ? 36 : 48;
+                    float start01 = plant.Tree ? 95 : plant.Grass ? 26 : 52;
+                    float end01 = plant.Tree ? 108 : plant.Grass ? 36 : 62;
                     float start12 = plant.Tree ? 158 : plant.Grass ? 54 : 90;
                     float end12 = plant.Tree ? 182 : plant.Grass ? 66 : 110;
-                    float fadeStart = cutoff - (plant.Tree ? 110 : plant.Grass ? 15 : 45);
-                    float farFade = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(fadeStart, cutoff, distance));
+                    float sink = plant.Grass ? Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(GrassSinkStartM, cutoff, distance)) : 0f;
+                    float fadeStart = cutoff - (plant.Tree ? 110 : 45);
+                    float farFade = plant.Grass ? 1f : 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(fadeStart, cutoff, distance));
                     if (farFade < 1e-4f) continue;
                     if (farFade >= .999f) farFade = 1f;
                     bool cast0 = plant.Tree ? (quality > 0 && distance < 68f)
@@ -605,12 +630,12 @@ namespace LiftoffPassthru
                     {
                         float t = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(a, b, distance));
                         float outgoing = (1f - t) * farFade;
-                        AddLod(camera, plant, lod, outgoing, lod == 0 && cast0);
+                        AddLod(camera, plant, lod, outgoing, lod == 0 && cast0, sink);
                         // Incoming pixels occupy [outgoing, farFade] in the same screen dither.
                         float incoming = farFade >= .999f ? -t : -(1f - outgoing);
-                        if (t > 0f) AddLod(camera, plant, lod + 1, incoming, false, farFade);
+                        if (t > 0f) AddLod(camera, plant, lod + 1, incoming, false, sink, farFade);
                     }
-                    else AddLod(camera, plant, lod, farFade, lod == 0 && cast0);
+                    else AddLod(camera, plant, lod, farFade, lod == 0 && cast0, sink);
                     if (plant.Tree) LastTreesDrawn++;
                     else if (plant.Grass) LastGrassDrawn++;
                     else LastShrubsDrawn++;
@@ -618,10 +643,10 @@ namespace LiftoffPassthru
             }
         }
 
-        private void AddLod(Camera camera, Plant plant, int lod, float coverage, bool cast, float farFade = 1f)
+        private void AddLod(Camera camera, Plant plant, int lod, float coverage, bool cast, float sink, float farFade = 1f)
         {
             if (Mathf.Abs(coverage) < 1e-4f) return;
-            plant.Model.Lods[lod].Add(this, camera, plant, coverage, cast, farFade);
+            plant.Model.Lods[lod].Add(this, camera, plant, coverage, cast, farFade, sink);
             if (lod == 0) LastLod0Drawn++;
             else if (lod == 1) LastLod1Drawn++;
             else LastLod2Drawn++;
@@ -635,7 +660,11 @@ namespace LiftoffPassthru
 
         private void Release(int start)
         {
-            for (int i = Owned.Count - 1; i >= start; i--) UnityEngine.Object.Destroy(Owned[i]);
+            for (int i = Owned.Count - 1; i >= start; i--)
+            {
+                if (Owned[i] is Material mat) Cutouts.Remove(mat);
+                UnityEngine.Object.Destroy(Owned[i]);
+            }
             Owned.RemoveRange(start, Owned.Count - start);
         }
 
