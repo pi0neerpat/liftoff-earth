@@ -13,6 +13,75 @@ namespace LiftoffPassthru
 {
     internal enum GreeneryMode { Original = 0, Overlay = 1, Clip = 2, ClipExG = 3, ArenaModular = 4, ArenaHybrid = 5 }
 
+    internal readonly struct ArenaRoadPolyline
+    {
+        internal readonly byte HighwayClass, Lanes, Flags, SurfaceClass;
+        internal readonly float WidthM, SidewalkWidthM;
+        internal readonly Vector2[] Points;
+
+        internal ArenaRoadPolyline(byte highwayClass, byte lanes, byte flags, byte surfaceClass,
+            float widthM, float sidewalkWidthM, Vector2[] points)
+        {
+            HighwayClass = highwayClass;
+            Lanes = lanes;
+            Flags = flags;
+            SurfaceClass = surfaceClass;
+            WidthM = widthM;
+            SidewalkWidthM = sidewalkWidthM;
+            Points = points;
+        }
+    }
+
+    internal readonly struct ArenaCrosswalkNode
+    {
+        internal readonly Vector2 Position, Direction;
+        internal readonly byte Kind, Degree;
+        internal readonly ushort Flags;
+
+        internal ArenaCrosswalkNode(Vector2 position, Vector2 direction, byte kind, byte degree, ushort flags)
+        {
+            Position = position;
+            Direction = direction;
+            Kind = kind;
+            Degree = degree;
+            Flags = flags;
+        }
+    }
+
+    internal readonly struct ArenaPlantMeta
+    {
+        internal readonly byte BiomeId, LeafType;
+        internal readonly ushort SpeciesIndex;
+        internal readonly string Species;
+
+        internal ArenaPlantMeta(byte biomeId, byte leafType, ushort speciesIndex, string species)
+        {
+            BiomeId = biomeId;
+            LeafType = leafType;
+            SpeciesIndex = speciesIndex;
+            Species = species;
+        }
+    }
+
+    internal readonly struct ArenaPlantRecord
+    {
+        internal readonly float U, V, HeightM, RadiusM;
+        internal readonly uint Seed;
+        internal readonly bool IsTree;
+        internal readonly ArenaPlantMeta Meta;
+
+        internal ArenaPlantRecord(float u, float v, float heightM, float radiusM, uint seed, bool isTree, ArenaPlantMeta meta)
+        {
+            U = u;
+            V = v;
+            HeightM = heightM;
+            RadiusM = radiusM;
+            Seed = seed;
+            IsTree = isTree;
+            Meta = meta;
+        }
+    }
+
     internal struct GreeneryStats
     {
         internal int treesTotal, treesDrawn, shrubsDrawn, grassDrawn, drawCalls, anchors, inliers;
@@ -32,11 +101,65 @@ namespace LiftoffPassthru
         internal GreeneryStats Stats => _stats;
         internal bool PackAvailable => _cells != null && !_failed;
         internal bool IsArenaPack => _pack != null && _pack.IsArena;
+        internal ArenaMode ActiveArenaMode => ArenaDebugConfig.FromGreeneryMode(Mode);
+        internal int PackVersion => _pack?.Version ?? 0;
+        internal float PackSizeM => _pack?.Size ?? 0f;
+        internal int MaskResolution => MaskRes;
+        internal int DemResolution => DemRes;
+        internal float ArenaSdfRangeM => _pack?.SdfRange ?? 8f;
+        internal float ArenaRoofHeightScaleM => 128f;
+        internal byte DefaultBiomeId => _pack?.DefaultBiomeId ?? 0;
+        internal byte[] Mask => _pack?.Mask;
+        internal byte[] ArenaMask => _pack?.ArenaMask;
+        internal byte[] ArenaExtraMask => _pack?.ArenaExtraMask;
+        internal float[] Dem => _pack?.Dem;
+        internal IReadOnlyList<ArenaBuilding> Buildings => _pack?.Buildings ?? Array.Empty<ArenaBuilding>();
+        internal IReadOnlyList<ArenaPlantRecord> Trees => _pack?.TreeRecords ?? Array.Empty<ArenaPlantRecord>();
+        internal IReadOnlyList<ArenaPlantRecord> Shrubs => _pack?.ShrubRecords ?? Array.Empty<ArenaPlantRecord>();
+        internal IReadOnlyList<ArenaRoadPolyline> RoadPolylines => _pack?.RoadPolylines ?? Array.Empty<ArenaRoadPolyline>();
+        internal IReadOnlyList<ArenaCrosswalkNode> CrosswalkNodes => _pack?.CrosswalkNodes ?? Array.Empty<ArenaCrosswalkNode>();
+        internal IReadOnlyList<string> SpeciesTable => _pack?.SpeciesTable ?? Array.Empty<string>();
+        internal Texture2D ArenaMaskTexture => _arenaMask;
+        internal Texture2D ArenaExtraTexture => _arenaExtra;
         internal int BuildingCount => _pack?.Buildings?.Length ?? 0;
         internal string TourPack { get; set; }
         internal bool HasPackNamed(string id) => _packs.Exists(p => p.Id == id);
         internal float SampleArenaDem(float eastM, float northM) =>
             _pack.Sample(Mathf.Clamp01(.5f + eastM / _pack.Size), Mathf.Clamp01(.5f + northM / _pack.Size));
+        private int ArenaPixel(float eastM, float northM)
+        {
+            int Index(float metres) => Mathf.FloorToInt(Mathf.Clamp01(.5f + metres / _pack.Size) * (MaskRes - 1) + .5f);
+            return 4 * (Index(northM) * MaskRes + Index(eastM));
+        }
+
+        internal void SampleArenaMask(float eastM, float northM, out byte surface, out float dBldgM, out float lineCue, out float chmM)
+        {
+            surface = 0;
+            dBldgM = ArenaSdfRangeM;
+            lineCue = chmM = 0;
+            if (ArenaMask == null) return;
+            int i = ArenaPixel(eastM, northM);
+            surface = ArenaMask[i];
+            dBldgM = (ArenaMask[i + 1] * (2f / 255f) - 1f) * ArenaSdfRangeM;
+            lineCue = ArenaMask[i + 2] / 255f;
+            chmM = ArenaMask[i + 3] * (32f / 255f);
+        }
+
+        internal void SampleArenaExtra(float eastM, float northM, out float chmDilatedM, out float expectedRoofHM, out bool isBuilding)
+        {
+            if (ArenaExtraMask == null)
+            {
+                SampleArenaMask(eastM, northM, out _, out _, out _, out chmDilatedM);
+                expectedRoofHM = 1000f;
+                isBuilding = false;
+                return;
+            }
+            int i = ArenaPixel(eastM, northM);
+            chmDilatedM = ArenaExtraMask[i] * (32f / 255f);
+            expectedRoofHM = ArenaExtraMask[i + 1] * (ArenaRoofHeightScaleM / 255f);
+            isBuilding = ArenaExtraMask[i + 2] >= 128;
+        }
+
         internal string Status => ResearchTileCacheHost.Enabled ? "Turn off Tile cache in Home"
             : _failed ? "Greenery unavailable" : !AtSite ? "Outside greenery area"
             : Ready ? _readyText : "Preparing ground...";
@@ -65,6 +188,7 @@ namespace LiftoffPassthru
         private static readonly string[] PackPaths = { "GreeneryPacks/sf_fulton_1km", "GreeneryPacks/ggp_1km" };
         private readonly List<Pack> _packs = new List<Pack>();
         private static readonly int ArenaMaskTex = Shader.PropertyToID("_ArenaMaskTex"),
+            ArenaExtraTex = Shader.PropertyToID("_ArenaExtraTex"), ArenaExtraParams = Shader.PropertyToID("_ArenaExtraParams"),
             ArenaSdfRange = Shader.PropertyToID("_ArenaSdfRange");
         private static readonly int MaskTex = Shader.PropertyToID("_GreeneryMaskTex"),
             HeightTex = Shader.PropertyToID("_GreeneryHeightTex"), Grid = Shader.PropertyToID("_GreeneryGrid"),
@@ -80,7 +204,7 @@ namespace LiftoffPassthru
         private string _readyText;
         private bool _failed;
         private float _epoch = -1f;
-        private Texture2D _mask, _height;
+        private Texture2D _mask, _height, _arenaMask, _arenaExtra;
         private Mesh _floor, _arenaFloor;
         private Material _terrain;
         private ArenaBuildings _buildings;
@@ -103,7 +227,14 @@ namespace LiftoffPassthru
         {
             internal readonly string Id;
             internal readonly bool IsArena;
-            internal byte[] ArenaMask;
+            internal readonly int Version;
+            internal float SdfRange = 8f;
+            internal byte DefaultBiomeId;
+            internal byte[] ArenaMask, ArenaExtraMask;
+            internal ArenaRoadPolyline[] RoadPolylines;
+            internal ArenaCrosswalkNode[] CrosswalkNodes;
+            internal ArenaPlantRecord[] TreeRecords, ShrubRecords;
+            internal string[] SpeciesTable;
             internal ArenaBuilding[] Buildings;
             internal readonly double Lat, Lon;
             internal readonly float Size, Min, Range;
@@ -123,9 +254,10 @@ namespace LiftoffPassthru
                 using var reader = new BinaryReader(new MemoryStream(_data));
                 Id = asset.name;
                 Require(reader.ReadUInt32() == 0x4B505247, "Expected GRPK");
-                uint version = reader.ReadUInt32();
-                Require(version == 1 || version == 2, "Unsupported GRPK version");
-                IsArena = version == 2;
+                int version = reader.ReadInt32();
+                Require(version == 1 || version == 2 || version == 3, "Unsupported GRPK version");
+                Version = version;
+                IsArena = version >= 2;
                 Lat = reader.ReadDouble();
                 Lon = reader.ReadDouble();
                 Size = reader.ReadSingle();
@@ -216,12 +348,18 @@ namespace LiftoffPassthru
         private void Awake()
         {
             Instance = this;
+            ArenaDebugConfig.OnChanged += ApplyArenaMode;
             foreach (string path in PackPaths)
             {
                 try { _packs.Add(new Pack(path)); }
                 catch (Exception e) { Debug.LogWarning("Skipping " + path + ": " + e.Message); }
             }
             _failed = _packs.Count == 0;
+        }
+
+        private void ApplyArenaMode()
+        {
+            if (!UiTourRunner.Active && Ready) SetMode(ArenaDebugConfig.ToGreeneryMode(ArenaDebugConfig.Mode));
         }
 
         private Pack SelectPack(CesiumGeoreference geo)
@@ -253,6 +391,7 @@ namespace LiftoffPassthru
         private void OnDisable() => Release();
         private void OnDestroy()
         {
+            ArenaDebugConfig.OnChanged -= ApplyArenaMode;
             Release();
             if (Instance == this) Instance = null;
         }
@@ -264,6 +403,9 @@ namespace LiftoffPassthru
             Shader.SetGlobalTexture(MaskTex, null);
             Shader.SetGlobalTexture(HeightTex, null);
             Shader.SetGlobalTexture(ArenaMaskTex, null);
+            Shader.SetGlobalTexture(ArenaExtraTex, null);
+            Shader.SetGlobalVector(ArenaExtraParams, Vector4.zero);
+            _arenaMask = _arenaExtra = null;
             Shader.SetGlobalFloat(ArenaSdfRange, 8f);
             _buildings = null;
             _floor = _arenaFloor = null;
@@ -285,7 +427,12 @@ namespace LiftoffPassthru
             _pack.Dem = null;
             _pack.Anchors = null;
             _pack.Buildings = null;
-            _pack.ArenaMask = null;
+            _pack.ArenaMask = _pack.ArenaExtraMask = null;
+            _pack.RoadPolylines = null;
+            _pack.CrosswalkNodes = null;
+            _pack.TreeRecords = _pack.ShrubRecords = null;
+            _pack.SpeciesTable = null;
+            _pack.DefaultBiomeId = 0;
             _pack = null;
         }
 
@@ -334,10 +481,12 @@ namespace LiftoffPassthru
         private float _nextSample, _candidate, _stableSince = -1, _nextLog;
         private bool _refit = true;
 
-        private static float Median(float[] values, int n)
+        private static float Percentile(float[] values, int n, float p)
         {
             Array.Sort(values, 0, n);
-            return .5f * (values[(n - 1) / 2] + values[n / 2]);
+            float index = (n - 1) * p;
+            int lo = (int)index;
+            return Mathf.Lerp(values[lo], values[Mathf.CeilToInt(index)], index - lo);
         }
 
         private void UpdateFit(WorldTiles world)
@@ -352,28 +501,40 @@ namespace LiftoffPassthru
                 _nextSample = now + .75f;
             }
             _stats.geometryRevision = revision;
+            if (!Ready && (world.TilesCreatedLastSecond > 0 || (world.LoadProgress < 85f &&
+                (world.FirstLocalGroundAt < 0f || now - world.FirstLocalGroundAt < 8f))))
+            {
+                _stableSince = -1;
+                return;
+            }
             if (!_refit || now < _nextSample) return;
             _nextSample = now + .25f;
+            bool sanFrancisco = Math.Abs(_pack.Lat - 37.77) < 0.5 && Math.Abs(_pack.Lon + 122.47) < 0.5;
             int n = 0;
             foreach (var anchor in _pack.Anchors)
             {
                 Vector3 p = _fitted.MultiplyPoint3x4(anchor);
-                if (!WorldTiles.GroundAt(p.x, p.z, out float y, out var normal, float.MaxValue, mainOnly: true)
+                if (!WorldTiles.GroundAt(p.x, p.z, out float y, out var normal, 250f, mainOnly: true)
                     || !Finite(y) || !Finite(normal.y) || normal.y < .85f) continue;
                 p.y = y;
                 float delta = _frame.ToRegion.MultiplyPoint3x4(p).y - anchor.y;
-                if (Finite(delta)) _deltas[n++] = delta;
+                if (!Finite(delta) || (sanFrancisco && (delta < -36.5f || delta > -28.5f))) continue;
+                _deltas[n++] = delta;
             }
             if (n < 5) { _stableSince = -1; return; }
-            float median = Median(_deltas, n);
+            float median = Percentile(_deltas, n, .5f);
             for (int i = 0; i < n; i++) _work[i] = Mathf.Abs(_deltas[i] - median);
-            float mad = Median(_work, n);
+            float mad = Percentile(_work, n, .5f);
             float tolerance = Mathf.Clamp(3f * 1.4826f * mad, .50f, 2.50f);
+            float q25 = Percentile(_deltas, n, 0.25f);
             int count = 0;
             for (int i = 0; i < n; i++)
-                if (Mathf.Abs(_deltas[i] - median) <= tolerance) _work[count++] = _deltas[i];
+            {
+                float delta = _deltas[i];
+                if (delta >= q25 - tolerance && delta <= q25 + Mathf.Min(tolerance, 1.50f)) _work[count++] = delta;
+            }
             if (count < 5) { _stableSince = -1; return; }
-            float candidate = Median(_work, count);
+            float candidate = Percentile(_work, count, 0.25f);
             if (_stableSince < 0 || Mathf.Abs(candidate - _candidate) > .15f)
             {
                 _candidate = candidate;
@@ -384,7 +545,10 @@ namespace LiftoffPassthru
             _stableSince = -1;
             _fitRevision = revision;
             _refit = false;
+            bool firstReady = !Ready;
             Ready = true;
+            if (firstReady && !UiTourRunner.Active && Mode == GreeneryMode.Original && ArenaDebugConfig.Mode != ArenaMode.Off)
+                ApplyArenaMode();
             _stats.anchors = n;
             _stats.inliers = count;
             _stats.median = median;
@@ -467,14 +631,20 @@ namespace LiftoffPassthru
 
         private void PrepareArena(BinaryReader reader)
         {
-            Require(reader.ReadUInt32() == 0x324E5241, "Expected ARN2");
+            bool v3 = _pack.Version == 3;
+            Require(reader.ReadUInt32() == (v3 ? 0x334E5241 : 0x324E5241), "Invalid ARN2/ARN3 header");
             int count = reader.ReadInt32();
-            reader.ReadUInt32(); // Reserved flags
+            uint flags = reader.ReadUInt32();
+            if (!v3) flags = 0; // ARN2 reserved flags do not signal extra sections.
+            Require((flags & ~15u) == 0, "Unknown arena flags");
             float range = reader.ReadSingle();
             var stream = reader.BaseStream;
-            Require(Finite(range) && range > 0 && count >= 0 && count <= (stream.Length - stream.Position - MaskBytes) / 36,
+            Require(Finite(range) && range > 0 && (!v3 || range == 8f) && count >= 0 &&
+                stream.Length - stream.Position >= MaskBytes + 36L * count,
                 "Invalid arena metadata");
+            _pack.SdfRange = range;
             _pack.ArenaMask = reader.ReadBytes(MaskBytes);
+            Require(_pack.ArenaMask.Length == MaskBytes, "Truncated arena mask");
             _pack.Buildings = new ArenaBuilding[count];
             for (int i = 0; i < count; i++)
             {
@@ -492,15 +662,105 @@ namespace LiftoffPassthru
                 }
                 _pack.Buildings[i] = new ArenaBuilding(height, bottom, seed, vertices);
             }
-            var mask = GridTexture(MaskRes, TextureFormat.RGBA32);
-            mask.LoadRawTextureData(_pack.ArenaMask);
-            mask.Apply(false, true);
-            Shader.SetGlobalTexture(ArenaMaskTex, mask);
+            bool hasExtra = (flags & 2) != 0;
+            if (hasExtra)
+            {
+                _pack.ArenaExtraMask = reader.ReadBytes(MaskBytes);
+                Require(_pack.ArenaExtraMask.Length == MaskBytes, "Truncated arena extra mask");
+            }
+            if ((flags & 4) != 0) ReadRoads(reader);
+            if ((flags & 8) != 0) ReadBiology(reader);
+
+            Texture2D Upload(byte[] data)
+            {
+                var texture = GridTexture(MaskRes, TextureFormat.RGBA32);
+                texture.LoadRawTextureData(data);
+                texture.Apply(false, true);
+                return texture;
+            }
+            _arenaMask = Upload(_pack.ArenaMask);
+            _arenaExtra = hasExtra ? Upload(_pack.ArenaExtraMask) : null;
+            Shader.SetGlobalTexture(ArenaMaskTex, _arenaMask);
+            Shader.SetGlobalTexture(ArenaExtraTex, _arenaExtra);
+            Shader.SetGlobalVector(ArenaExtraParams, new Vector4(hasExtra ? 1f : 0f, 32f, 128f, 0f));
             Shader.SetGlobalFloat(ArenaSdfRange, range);
             var shader = Shader.Find("Liftoff/ArenaTerrain");
             Require(shader && shader.isSupported, "Missing arena terrain shader");
             _terrain = Own(new Material(shader));
             _arenaFloor = BuildFloor(true);
+        }
+
+        private void ReadRoads(BinaryReader reader)
+        {
+            Require(reader.ReadUInt32() == 0x33534452, "Expected RDS3");
+            int roads = reader.ReadInt32(), crossings = reader.ReadInt32();
+            var stream = reader.BaseStream;
+            Require(roads >= 0 && crossings >= 0 && 30L * roads + 20L * crossings <= stream.Length - stream.Position,
+                "Invalid RDS3 counts");
+            Vector2 Position()
+            {
+                float x = reader.ReadSingle(), z = reader.ReadSingle();
+                Require(Mathf.Abs(x) <= _pack.Size * .5f && Mathf.Abs(z) <= _pack.Size * .5f, "Invalid road position");
+                return new Vector2(x, z);
+            }
+
+            _pack.RoadPolylines = new ArenaRoadPolyline[roads];
+            for (int i = 0; i < roads; i++)
+            {
+                byte highway = reader.ReadByte(), lanes = reader.ReadByte(), flags = reader.ReadByte(), surface = reader.ReadByte();
+                int n = reader.ReadUInt16();
+                float width = reader.ReadSingle(), sidewalk = reader.ReadSingle();
+                Require(highway <= 16 && lanes <= 16 && (flags & ~31) == 0 && surface <= 6 &&
+                    n >= 2 && 8L * n + 30L * (roads - i - 1) + 20L * crossings <= stream.Length - stream.Position &&
+                    Finite(width) && width > 0 &&
+                    Finite(sidewalk) && sidewalk >= 0, "Invalid RDS3 road");
+                var points = new Vector2[n];
+                for (int j = 0; j < n; j++) points[j] = Position();
+                _pack.RoadPolylines[i] = new ArenaRoadPolyline(highway, lanes, flags, surface, width, sidewalk, points);
+            }
+            _pack.CrosswalkNodes = new ArenaCrosswalkNode[crossings];
+            for (int i = 0; i < crossings; i++)
+            {
+                var position = Position();
+                var direction = new Vector2(reader.ReadSingle(), reader.ReadSingle());
+                byte kind = reader.ReadByte(), degree = reader.ReadByte();
+                ushort flags = reader.ReadUInt16();
+                Require(Mathf.Abs(direction.magnitude - 1f) <= .001f && kind <= 2, "Invalid RDS3 crossing");
+                _pack.CrosswalkNodes[i] = new ArenaCrosswalkNode(position, direction, kind, degree, flags);
+            }
+        }
+
+        private void ReadBiology(BinaryReader reader)
+        {
+            Require(reader.ReadUInt32() == 0x334F4942, "Expected BIO3");
+            _pack.DefaultBiomeId = reader.ReadByte();
+            Require(_pack.DefaultBiomeId <= 5 && reader.ReadByte() == 0, "Invalid BIO3 header");
+            int species = reader.ReadUInt16();
+            var stream = reader.BaseStream;
+            Require(species < 0xffff && reader.ReadInt32() == _pack.Trees && reader.ReadInt32() == _pack.Shrubs &&
+                3L * species + 4L * (_pack.Trees + _pack.Shrubs) <= stream.Length - stream.Position, "Invalid BIO3 counts");
+            var utf8 = new System.Text.UTF8Encoding(false, true);
+            _pack.SpeciesTable = new string[species];
+            for (int i = 0; i < species; i++)
+            {
+                int n = reader.ReadUInt16();
+                Require(n > 0 && n <= 120 && n <= stream.Length - stream.Position, "Invalid BIO3 species length");
+                _pack.SpeciesTable[i] = utf8.GetString(reader.ReadBytes(n));
+            }
+            void ReadMeta(ArenaPlantRecord[] plants)
+            {
+                for (int i = 0; i < plants.Length; i++)
+                {
+                    byte biome = reader.ReadByte(), leaf = reader.ReadByte();
+                    ushort index = reader.ReadUInt16();
+                    Require(biome <= 5 && leaf <= 4 && (index == 0xffff || index < species), "Invalid BIO3 plant metadata");
+                    var meta = new ArenaPlantMeta(biome, leaf, index, index == 0xffff ? "" : _pack.SpeciesTable[index]);
+                    var p = plants[i];
+                    plants[i] = new ArenaPlantRecord(p.U, p.V, p.HeightM, p.RadiusM, p.Seed, p.IsTree, meta);
+                }
+            }
+            ReadMeta(_pack.TreeRecords);
+            ReadMeta(_pack.ShrubRecords);
         }
 
         private Mesh BuildFloor(bool arena)
@@ -673,6 +933,9 @@ namespace LiftoffPassthru
             }
             _cells = new Cell[Side * Side];
             var groups = new List<Plant>[_cells.Length];
+            _pack.TreeRecords = new ArenaPlantRecord[_pack.Trees];
+            _pack.ShrubRecords = new ArenaPlantRecord[_pack.Shrubs];
+            var defaultMeta = new ArenaPlantMeta(DefaultBiomeId, 0, 0xffff, "");
             for (int i = 0; i < _pack.Trees + _pack.Shrubs; i++)
             {
                 float u = reader.ReadSingle(), v = reader.ReadSingle(), h = reader.ReadSingle(), r = reader.ReadSingle();
@@ -682,6 +945,9 @@ namespace LiftoffPassthru
                 p.y = _pack.Sample(u, v);
                 int k = Mathf.Min(15, (int)(u * 16)) + Side * Mathf.Min(15, (int)(v * 16));
                 bool tree = i < _pack.Trees;
+                var record = new ArenaPlantRecord(u, v, h, r, seed, tree, defaultMeta);
+                if (tree) _pack.TreeRecords[i] = record;
+                else _pack.ShrubRecords[i - _pack.Trees] = record;
                 float effectiveRadius = tree ? Mathf.Max(1.35f * r, 0.26f * h) : r;
                 int variant = tree ? (int)(seed % 4) : 8 + (int)(seed % 2);
                 var near = _models[variant];

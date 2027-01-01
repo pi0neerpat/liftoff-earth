@@ -35,7 +35,7 @@ class ArenaTests(unittest.TestCase):
             pack, dem_min_m=0, dem_max_m=3, compressed_size=len(body), uncompressed_size=76,
             stats=dict(trees=1, shrubs=1, anchors=1)))
 
-    def test_v2_cli_and_lengths(self):
+    def arena_fixture(self, option):
         dem = [10]*17**2
         dem[8*17+8] = 16
         ways = [_way(_square(12, 16, 5), building="yes", height="12m"),
@@ -45,14 +45,28 @@ class ArenaTests(unittest.TestCase):
             for y in range(12, 21):
                 for dx in range(-4, 5):
                     chm[(32+y)*65+32+x+dx] = h
+        if option == "--arena":
+            def node(x, y, **tags):
+                lat, lon = g.enu_to_wgs84(x, y, 0, 0)
+                return dict(type="node", lat=lat, lon=lon, tags=tags)
+
+            chm[32*65+32] = 8
+            ways[1] = _way([(-40, 0), (40, 0)], highway="primary", lanes="3", surface="asphalt",
+                           width="9", oneway="yes", **{"sidewalk:width": "2"})
+            ways += [_way(_square(12, 16, 3), **{"building:part": "yes", "height": "24"}),
+                     node(-8, 0, highway="crossing"), node(8, 0, highway="traffic_signals"),
+                     node(-15, 16, natural="tree", species="Pinus radiata", leaf_type="needleleaved")]
         with (tempfile.TemporaryDirectory() as directory,
               patch.object(g, "fetch_chm", return_value=chm),
               patch.object(g, "fetch_dem", return_value=dem),
               patch.object(g, "fetch_osm", return_value=ways), patch("sys.stdout", new_callable=io.StringIO)):
             out = Path(directory)/"arena.bytes"
-            g.main(["--arena", "--lat", "0", "--lon", "0", "--size-m", "64",
+            g.main([option, "--lat", "0", "--lon", "0", "--size-m", "64",
                     "--mask-res", "65", "--dem-res", "17", "--out", str(out), "--verify"])
-            data = out.read_bytes()
+            return out.read_bytes()
+
+    def test_v2_cli_and_lengths(self):
+        data = self.arena_fixture("--arena-v2")
         self.assertEqual(struct.unpack_from("<4sI", data), (b"GRPK", 2))
         decoded = g.decode_pack(data)
         self.assertLess(decoded["dem"][8*17+8], 16)
@@ -73,6 +87,102 @@ class ArenaTests(unittest.TestCase):
             payload = _deflate(bad)
             with self.assertRaises(ValueError):
                 g.decode_pack(data[:56]+struct.pack("<II", len(bad), len(payload))+payload)
+
+    def test_v3_cli_and_sections(self):
+        data = self.arena_fixture("--arena")
+        self.assertEqual(struct.unpack_from("<4sI", data), (b"GRPK", 3))
+        pack = g.decode_pack(data)
+        self.assertEqual(pack["dem"][8*17+8], 16)
+        self.assertTrue(pack["anchors"])
+        self.assertEqual(pack["arena_flags"], 14)
+
+        def extra(x, y):
+            start = 4*((32+y)*65+32+x)
+            return tuple(pack["arena_extra_rgba"][start:start+4])
+
+        self.assertEqual(extra(2, 0), (64, 0, 0, 255))
+        self.assertEqual(extra(2, 1), (0, 0, 0, 255))
+        self.assertEqual(extra(12, 16)[1:], (48, 255, 255))
+        self.assertEqual(extra(8, 16)[1:], (24, 255, 255))
+        self.assertEqual(pack["roads"], [(3, 3, 13, 1, 9, 2, [(-32, 0), (32, 0)])])
+        self.assertEqual(pack["crosswalks"], [(-8, 0, 1, 0, 1, 0, 0), (8, 0, 1, 0, 2, 0, 0)])
+        self.assertEqual(pack["species_table"], ["Pinus radiata"])
+        self.assertEqual(pack["default_biome"], 1)
+        self.assertIn((1, 2, 0), pack["tree_meta"])
+        self.assertIn((1, 0, 65535), pack["shrub_meta"])
+        self.assertEqual(len(pack["tree_meta"]), len(pack["trees"]))
+        self.assertEqual(len(pack["shrub_meta"]), len(pack["shrubs"]))
+
+        raw = zlib.decompress(data[64:], -15)
+        arena = raw.index(b"ARN3")
+        roads = raw.index(b"RDS3")
+        bio = raw.index(b"BIO3")
+        self.assertEqual(struct.unpack_from("<4sIIf", raw, arena), (b"ARN3", len(pack["buildings"]), 14, 8))
+        self.assertEqual(raw[roads-4*65**2:roads], pack["arena_extra_rgba"])
+        self.assertEqual(struct.unpack_from("<4sII", raw, roads), (b"RDS3", 1, 2))
+        self.assertEqual(struct.unpack_from("<4sBBHII", raw, bio),
+                         (b"BIO3", 1, 0, 1, len(pack["trees"]), len(pack["shrubs"])))
+        def decode_payload(payload):
+            body = _deflate(payload)
+            return g.decode_pack(data[:56]+struct.pack("<II", len(payload), len(body))+body)
+
+        extra_start = roads-4*65**2
+        sections = [(2, "arena_extra_rgba", raw[extra_start:roads]),
+                    (4, "roads", raw[roads:bio]), (8, "tree_meta", raw[bio:])]
+        for flags in range(0, 16, 2):
+            with self.subTest(flags=flags):
+                prefix = raw[:arena+8] + struct.pack("<I", flags) + raw[arena+12:extra_start]
+                subset = decode_payload(prefix + b"".join(body for bit, _, body in sections if flags & bit))
+                for bit, key, _ in sections:
+                    self.assertEqual(key in subset, bool(flags & bit))
+                    if flags & bit:
+                        self.assertEqual(subset[key], pack[key])
+
+        for offset, replacement in [(arena, b"ARN2"), (arena+8, b"\xff"), (roads, b"XXXX"),
+                                    (roads+4, b"\xff"*4), (roads+16, b"\x01\x00"),
+                                    (roads+18, struct.pack("<f", math.nan)), (roads+42+8, bytes(8)),
+                                    (bio, b"XXXX"), (bio+5, b"\x01"), (bio+8, bytes(4)),
+                                    (bio+16, b"\x79"), (bio+18, b"\xff"), (len(raw)-2, b"\xfe\xff"),
+                                    (len(raw), b"x"), (len(raw)-1, b"")]:
+            with self.subTest(offset=offset):
+                bad = raw[:offset] + replacement + raw[offset+max(1, len(replacement)):]
+                with self.assertRaises(ValueError):
+                    decode_payload(bad)
+
+    def test_arena_anchor_selection(self):
+        n, d = 16, 7
+        rgba = bytearray([64, 255, 0, 0]*n**2)
+        chm = [.2]*n**2
+        soft = bytearray(n**2)
+        excluded = bytearray(n**2)
+        for x, y, surface, park, distance in [(1, 1, 216, False, 255), (3, 1, 64, True, 255),
+                                             (5, 1, 64, False, 255), (1, 3, 216, False, 150),
+                                             (3, 3, 216, False, 255)]:
+            for row in (int(y*2.5), math.ceil(y*2.5)):
+                for col in (int(x*2.5), math.ceil(x*2.5)):
+                    i = row*n+col
+                    rgba[4*i:4*i+2] = bytes((surface, distance))
+                    soft[i] = park
+                    excluded[i] = surface == 216
+        chm[8*n+7] = .21
+        anchors = g.select_datum_anchors(chm, [10]*d**2, excluded, 60, n, d, rgba, soft)
+        self.assertCountEqual(anchors, [(1/6, 1/6, 10), (.5, 1/6, 10)])
+
+    def test_viewer_v3_contract(self):
+        assets = Path(__file__).resolve().parents[1]/"src/GoogleEarthViewer/Assets"
+        runtime = (assets/"Scripts/RegionGreenery.cs").read_text()
+        common = (assets/"Shaders/GreeneryCommon.cginc").read_text()
+        for token in ("0x334E5241", "0x33534452", "0x334F4942", "ArenaExtraTexture", "ArenaMaskTexture",
+                      "SampleArenaMask", "SampleArenaExtra", "ArenaDebugConfig.OnChanged +=",
+                      "ArenaDebugConfig.OnChanged -=", "250f, mainOnly: true", "world.TilesCreatedLastSecond > 0",
+                      "world.LoadProgress < 85f", "delta < -36.5f", "delta > -28.5f",
+                      "Percentile(_deltas, n, 0.25f)", "Percentile(_work, count, 0.25f)",
+                      "Shader.SetGlobalVector(ArenaExtraParams, Vector4.zero)"):
+            self.assertIn(token, runtime)
+        for token in ("sampler2D _ArenaExtraTex", "float4 _ArenaExtraParams", "GreeneryHaloFoliage(albedo, dh)",
+                      "lerp(0.4, 0.70, smoothstep(0.8, 3.5, dh))", "dh > expectedRoofH + 1.5",
+                      "chmDilated >= 2.0", "roofKnown &&", "d_bldg > 0.2 || overhangAboveRoof"):
+            self.assertIn(token, common)
 
     def test_edt_and_signed_distance(self):
         mask = bytearray(17**2)

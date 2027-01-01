@@ -11,6 +11,8 @@ float4 _SunDir;
 sampler2D _GreeneryMaskTex;
 sampler2D _GreeneryHeightTex;
 sampler2D _ArenaMaskTex;
+sampler2D _ArenaExtraTex;
+float4 _ArenaExtraParams;
 float _ArenaSdfRange;
 
 float4x4 _GreeneryWorldToRegion;
@@ -111,6 +113,18 @@ bool GreeneryExG(float3 c, float heightAboveGround)
     return green || shadow || fadedCanopy;
 }
 
+bool GreeneryHaloFoliage(float3 albedo, float dh)
+{
+    if (GreeneryExG(albedo, dh)) return true;
+    float3 c = albedo;
+#ifndef UNITY_COLORSPACE_GAMMA
+    c = LinearToGammaSpace(saturate(c));
+#endif
+    float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+    bool bark = c.r >= c.g * 0.90 && c.g >= c.b * 0.85 && c.r - c.b >= 0.04 && luma < 0.45;
+    return luma < 0.22 || bark;
+}
+
 void GreeneryClip(float3 worldPos, float3 albedo)
 {
     if (_GreeneryHeightScale.w < 0.5 || _GreeneryMode < 1.5)
@@ -140,10 +154,16 @@ void GreeneryClip(float3 worldPos, float3 albedo)
         float chm = arenaMask.a * 32.0;
         float dem = tex2D(_GreeneryHeightTex, GridUV(uv, _GreeneryGrid.z)).r;
         float dh = q.y - (_GreeneryHeightScale.x + dem * _GreeneryHeightScale.y + _GreeneryHeightScale.z);
-        float margin = lerp(0.4, 1.35, smoothstep(0.8, 4.0, dh));
-        bool insideCore = d_bldg <= 0.4;
+        float4 arenaExtra = tex2D(_ArenaExtraTex, GridUV(uv, _GreeneryGrid.y));
+        bool hasExtra = _ArenaExtraParams.x > 0.5;
+        float chmDilated = hasExtra ? arenaExtra.r * _ArenaExtraParams.y : chm;
+        float expectedRoofH = hasExtra ? arenaExtra.g * _ArenaExtraParams.z : 1000.0;
+        bool roofKnown = hasExtra && arenaExtra.b > 0.5;
+        float margin = lerp(0.4, 0.70, smoothstep(0.8, 3.5, dh));
+        bool overhangAboveRoof = roofKnown && chmDilated >= 2.0 && dh > expectedRoofH + 1.5;
+        bool isFoliageInHalo = chmDilated >= 2.0 && (d_bldg > 0.2 || overhangAboveRoof) && GreeneryHaloFoliage(albedo, dh);
+        bool insideCore = d_bldg <= 0.4 && !(overhangAboveRoof && GreeneryHaloFoliage(albedo, dh));
         bool inOverhangHalo = d_bldg <= margin && dh > 0.8;
-        bool isFoliageInHalo = d_bldg > 0.2 && chm >= 3.0 && GreeneryExG(albedo, dh);
         bool keep = insideCore || (inOverhangHalo && !isFoliageInHalo);
         if (!keep && GreeneryDither(q.xz) < arenaFade) clip(-1);
         return;

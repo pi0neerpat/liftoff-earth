@@ -397,6 +397,8 @@ def fetch_osm(center_lat, center_lon, size_m):
                '["waterway"]', '["aeroway"]', '["natural"~"^(water|grassland)$"]',
                '["landuse"~"^(reservoir|grass|meadow)$"]', '["leisure"~"^(pitch|park|garden)$"]']
     statements = "".join(f"{kind}{f}{bbox};" for kind in ("way", "relation") for f in filters)
+    statements += "".join(f'node["{key}"="{value}"]{bbox};' for key, value in (
+        ("natural", "tree"), ("highway", "crossing"), ("highway", "traffic_signals")))
     query = f"[out:json][timeout:90];({statements});out geom;"
     body = urllib.parse.urlencode({"data": query}).encode()
     for host in ("overpass-api.de", "overpass.kumi.systems"):
@@ -443,7 +445,7 @@ def stitch_rings(ways):
     return rings
 
 
-def _fill_rings(target, rings, size_m, res):
+def _fill_rings(target, rings, size_m, res, height=None):
     scale = (res - 1) / size_m
     rows = {}
     for ring in rings:
@@ -458,7 +460,11 @@ def _fill_rings(target, rings, size_m, res):
         for left, right in zip(xs[::2], xs[1::2]):
             a, b = max(0, math.ceil(left)), min(res, math.ceil(right))
             if a < b:
-                target[row * res + a:row * res + b] = b"\1" * (b - a)
+                if height is None:
+                    target[row * res + a:row * res + b] = b"\1" * (b - a)
+                else:
+                    for i in range(row*res+a, row*res+b):
+                        target[i] = max(target[i], height)
 
 
 def rasterize_polygon_evenodd(rings, size_m, res):
@@ -501,6 +507,28 @@ def rasterize_osm_features(elements, center_lat, center_lon, size_m, res):
     return excluded, water, soft
 
 
+def _road_dimensions(tags):
+    road = tags.get("highway")
+    trail = road in ("footway", "path", "cycleway", "track", "steps", "pedestrian", "bridleway")
+    width = 0
+    if road:
+        numeric = _number(tags.get("width"))
+        if numeric > 0:
+            width = numeric / 2 + .5
+        elif road in ("motorway", "trunk"):
+            width = 7
+        elif road in ("primary", "secondary"):
+            width = 5.5
+        elif trail:
+            width = 2
+        else:
+            width = 3.5
+    radius = numeric/2 if road and numeric > 0 else width
+    major = road in ("motorway", "trunk", "primary", "secondary", "tertiary") or (
+        road == "residential" and radius >= 4)
+    return road, trail, width, radius, major
+
+
 def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res, arena=None):
     excluded, clip_excluded, water, soft = (bytearray(res * res) for _ in range(4))
     # Legacy multipolygons sometimes repeat their area tags on a closed outer way.
@@ -529,6 +557,12 @@ def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res, arena=N
         outer = rings
         if rings:
             rings = outer + stitch_rings(groups["inner"])
+        if arena is not None and "roads" in arena and not relation and tags.get("highway"):
+            road, trail, _, radius, major = _road_dimensions(tags)
+            for path in paths:
+                area = path[0] == path[-1] and (tags.get("area") == "yes" or
+                       (road == "pedestrian" and tags.get("area") != "no"))
+                _add_road(arena, path, tags, radius, major, trail, area, size_m)
         if relation and rings:
             for part in parts:
                 if part.get("ref") is not None and part.get("role") in ("", "outer", None):
@@ -551,34 +585,25 @@ def _rasterize_osm_layers(elements, center_lat, center_lon, size_m, res, arena=N
         building = (tags.get("building") not in (None, "no") or tags.get("building:part") not in (None, "no"))
         pitch = tags.get("leisure") == "pitch"
         air = "aeroway" in tags
-        road = tags.get("highway")
         rail = "railway" in tags
-        width = 0
-        trail = road in ("footway", "path", "cycleway", "track", "steps", "pedestrian", "bridleway")
-        if road:
-            numeric = _number(tags.get("width"))
-            if numeric > 0:
-                width = numeric / 2 + .5
-            elif road in ("motorway", "trunk"):
-                width = 7
-            elif road in ("primary", "secondary"):
-                width = 5.5
-            elif trail:
-                width = 2
-            else:
-                width = 3.5
+        road, trail, width, radius, major = _road_dimensions(tags)
         if arena is not None:
             if building:
                 _fill_rings(arena["footprint"], rings, size_m, res)
+                if "heights" in arena and outer:
+                    for ring in outer:
+                        points = simplify_ring(ring, size_m)
+                        seed = _building_seed(points) if points else 0
+                        height = round(min(1, building_height(tags, seed)/128)*255)
+                        holes = [h for h in rings[len(outer):] if _contains(ring, *h[0])]
+                        _fill_rings(arena["heights"], [ring, *holes], size_m, res, height)
                 for ring in rings:
                     _stroke(arena["edge"], ring, .00001, size_m, res)
                 arena["features"].extend((tags, ring) for ring in outer)
             if road:
                 target = arena["path" if trail else "road"]
-                radius = numeric/2 if numeric > 0 else width
-                major = road in ("motorway", "trunk", "primary", "secondary", "tertiary") or (
-                    road == "residential" and radius >= 4)
-                if tags.get("area") == "yes" or (road == "pedestrian" and rings and tags.get("area") != "no"):
+                closed_area = tags.get("area") == "yes" or (road == "pedestrian" and rings and tags.get("area") != "no")
+                if closed_area:
                     _fill_rings(arena["street"] if road == "pedestrian" else target, rings, size_m, res)
                     if not trail:
                         for ring in rings:
@@ -748,19 +773,30 @@ def extract_crowns(chm, exclusions, size_m, res, soft=None):
     return trees, shrubs
 
 
-def select_datum_anchors(chm, dem, exclusions, size_m, mask_res, dem_res):
+def select_datum_anchors(chm, dem, exclusions, size_m, mask_res, dem_res, arena_rgba=None, soft=None):
     # Use DEM vertices so each stored elevation is an actual terrain sample.
     n = dem_res
     step = size_m / (n - 1)
     grid = 9
     cells = {}
+    relaxed = {}
     for y in range(1, n - 1):
         for x in range(1, n - 1):
             mx, my = x * (mask_res - 1) / (n - 1), y * (mask_res - 1) / (n - 1)
             neighbors = (row*mask_res + col for row in (int(my), math.ceil(my))
                          for col in (int(mx), math.ceil(mx)))
-            if any(exclusions[j] or chm[j] > .2 for j in neighbors):
-                continue
+            if arena_rgba is None:
+                if any(exclusions[j] or chm[j] > .2 for j in neighbors):
+                    continue
+            else:
+                neighbors = list(neighbors)
+                if any(chm[j] > .2 or not (arena_rgba[4*j] == 216 or
+                       (arena_rgba[4*j] in (0, 64) and soft is not None and soft[j] and not exclusions[j]))
+                       for j in neighbors):
+                    continue
+                clearance = min(arena_rgba[4*j+1] for j in neighbors)*16/255-8
+                if clearance < 2:
+                    continue
             i = y * n + x
             slope = math.hypot(dem[i + 1] - dem[i - 1], dem[i + n] - dem[i - n]) / (2 * step)
             if slope >= .08:
@@ -769,7 +805,22 @@ def select_datum_anchors(chm, dem, exclusions, size_m, mask_res, dem_res):
             cell = (int(u), int(v))
             score = (u % 1 - .5) ** 2 + (v % 1 - .5) ** 2 + slope
             point = (x / (n - 1), y / (n - 1), dem[i])
+            if arena_rgba is not None:
+                road = arena_rgba[4*(round(my)*mask_res+round(mx))] == 216
+                score = slope, -clearance, score
+                cell = cell, road
+                relaxed.setdefault(cell, []).append((score, point))
+                if clearance < 4:
+                    continue
             cells.setdefault(cell, []).append((score, point))
+    if arena_rgba is not None:
+        if sum(map(len, cells.values())) < 5:
+            cells = relaxed
+        # Interleave road and park cells so neither class consumes the budget.
+        roads = [c for c in cells if c[1]]
+        parks = [c for c in cells if not c[1]]
+        order = [c for pair in zip(roads, parks) for c in pair]
+        cells = {c: cells[c] for c in order + roads + parks}
     for options in cells.values():
         options.sort(reverse=True)
     anchors = []
@@ -915,6 +966,17 @@ def _contains(points, x, y):
     return inside
 
 
+def _building_seed(points):
+    area = cx = cy = 0
+    for (x, y), (u, v) in _edges(points):
+        cross = x*v-y*u
+        area += cross
+        cx += (x+u)*cross
+        cy += (y+v)*cross
+    cx, cy = cx/(3*area), cy/(3*area)
+    return zlib.crc32(struct.pack("<ii", round(cx*100), round(cy*100))) & 65535
+
+
 def extract_buildings(features, dem, d, size_m):
     """Convert (OSM tags, outer ENU ring) pairs to height, base, seed, vertices."""
     unique = {}
@@ -938,14 +1000,7 @@ def extract_buildings(features, dem, d, size_m):
         if not part and any(left <= p[0][0] <= right and bottom <= p[0][1] <= top
                             and all(_contains(points, x, y) for x, y in p) for p in parts):
             continue
-        area = cx = cy = 0
-        for (x, y), (u, v) in _edges(points):
-            cross = x*v-y*u
-            area += cross
-            cx += (x+u)*cross
-            cy += (y+v)*cross
-        cx, cy = cx/(3*area), cy/(3*area)
-        seed = zlib.crc32(struct.pack("<ii", round(cx*100), round(cy*100))) & 65535
+        seed = _building_seed(points)
 
         def indices(coords):
             return range(max(0, math.ceil(min(coords)/step+(d-1)/2-1e-6)),
@@ -966,10 +1021,208 @@ def extract_buildings(features, dem, d, size_m):
     return records
 
 
-def rasterize_arena(chm, elements, lat, lon, size_m, n):
+def _extra_texture(chm, layers, n, size_m):
+    radius = 2*(n-1)/size_m
+    reach = min(n-1, int(radius))
+    offsets = [(x, y) for y in range(-reach, reach+1) for x in range(-reach, reach+1)
+               if x*x + y*y <= radius*radius]
+    try:
+        import numpy as np
+    except ImportError:
+        peaks = [max(chm[(y+dy)*n+x+dx] for dx, dy in offsets if 0 <= x+dx < n and 0 <= y+dy < n)
+                 for y in range(n) for x in range(n)]
+        red = bytes(round(min(1, max(0, h/32))*255) for h in peaks)
+    else:
+        source = np.asarray(chm, dtype=float).reshape(n, n)
+        peaks = source.copy()
+        for dx, dy in offsets:
+            dest = peaks[max(0, dy):min(n, n+dy), max(0, dx):min(n, n+dx)]
+            src = source[max(0, -dy):min(n, n-dy), max(0, -dx):min(n, n-dx)]
+            np.maximum(dest, src, out=dest)
+        red = np.rint(np.clip(peaks/32, 0, 1)*255).astype("uint8").tobytes()
+    texture = bytearray(b"\0\0\0\xff"*(n*n))
+    texture[::4] = red
+    texture[1::4] = layers["heights"]
+    texture[2::4] = bytes(255 if b else 0 for b in layers["footprint"])
+    return bytes(texture)
+
+
+_HIGHWAYS = "other motorway trunk primary secondary tertiary unclassified residential service living_street pedestrian footway path cycleway track steps bridleway".split()
+_SURFACES = "unknown asphalt concrete paving_stones gravel dirt grass".split()
+_LEAVES = "unknown broadleaved needleleaved mixed palm".split()
+
+
+def _enum(names, value):
+    return names.index(value) if value in names else 0
+
+
+def _clip_paths(path, half):
+    # Intersect each segment's parameter interval with both arena slabs.
+    run = []
+    for a, b in zip(path, path[1:]):
+        if a == b:
+            continue
+        lo, hi = 0., 1.
+        for x, y in zip(a, b):
+            if x == y:
+                if abs(x) > half:
+                    hi = -1
+            else:
+                left, right = sorted(((-half-x)/(y-x), (half-x)/(y-x)))
+                lo, hi = max(lo, left), min(hi, right)
+        if lo < hi:
+            def at(t):
+                return tuple(max(-half, min(half, x+t*(y-x))) for x, y in zip(a, b))
+            start = a if lo == 0 else at(lo)
+            if not run:
+                run = [start]
+            run.append(b if hi == 1 else at(hi))
+        if run and hi < 1:
+            yield run
+            run = []
+    if run:
+        yield run
+
+
+def _distance_sq(p, a, b):
+    dx, dy = b[0]-a[0], b[1]-a[1]
+    x, y = p[0]-a[0], p[1]-a[1]
+    length = dx*dx + dy*dy
+    t = max(0, min(1, (x*dx+y*dy)/length)) if length else 0
+    return (x-t*dx)**2 + (y-t*dy)**2
+
+
+def _simplify_path(path):
+    # Iterative Douglas-Peucker keeps the error bounded on long curves.
+    keep = {0, len(path)-1}
+    pending = [(0, len(path)-1)]
+    while pending:
+        i, j = pending.pop()
+        if j <= i+1:
+            continue
+        distance, k = max((_distance_sq(path[k], path[i], path[j]), k) for k in range(i+1, j))
+        if distance > .25**2:
+            keep.add(k)
+            pending.extend(((i, k), (k, j)))
+    return [path[i] for i in sorted(keep)]
+
+
+def _add_road(layers, path, tags, radius, major, trail, closed_area, size_m):
+    road = tags["highway"]
+    surface = _enum(_SURFACES, tags.get("surface"))
+    try:
+        lanes = max(0, min(16, int(tags["lanes"])))
+    except (KeyError, ValueError, TypeError):
+        lanes = 3 if road == "motorway" else 2 if road in (
+            "trunk", "primary", "secondary", "tertiary", "residential") else int(road in ("service", "living_street"))
+    sidewalk = _number(tags.get("sidewalk:width"))
+    if tags.get("sidewalk") == "no":
+        sidewalk = 0
+    elif sidewalk <= 0:
+        paved = surface in (1, 2, 3) or tags.get("surface") == "paved"
+        sidewalk = 2.5 if paved and not trail and road not in ("motorway", "trunk") else 0
+    oneway = tags.get("oneway") in ("yes", "1", "true", "-1")
+    bridge = tags.get("bridge") not in (None, "no") or tags.get("man_made") == "bridge"
+    flags = oneway | bridge << 1 | major << 2 | (sidewalk > 0) << 3 | closed_area << 4
+    for run in _clip_paths(path, size_m/2):
+        points = _simplify_path(run)
+        if len(points) == 2 and points[0] == points[1]:
+            continue
+        if not trail:
+            for x, y in (points[0], points[-1]):
+                layers["endpoints"].setdefault((round(x/1.5), round(y/1.5)), []).append((x, y))
+        for i in range(0, len(points)-1, 65534):
+            layers["roads"].append((_enum(_HIGHWAYS, road), lanes, flags, surface,
+                                    2*radius, sidewalk, points[i:i+65535]))
+
+
+def _crosswalks(elements, lat, lon, size_m, roads, endpoints):
+    candidates = []
+    for e in elements:
+        highway = e.get("tags", {}).get("highway")
+        if e.get("type") == "node" and highway in ("crossing", "traffic_signals"):
+            p = wgs84_to_enu(e["lat"], e["lon"], lat, lon)
+            if max(map(abs, p)) <= size_m/2:
+                candidates.append((p, 1 if highway == "crossing" else 2, 0))
+    for group in endpoints.values():
+        if len(group) >= 3:
+            candidates.append((tuple(math.fsum(axis)/len(group) for axis in zip(*group)), 0, min(255, len(group))))
+    if not candidates:
+        return []
+    segments = [(a, b) for *_, points in roads for a, b in zip(points, points[1:]) if a != b]
+    # Index each segment in every 16 m cell within 16 m of its bounding box.
+    nearby = {}
+    for a, b in segments:
+        x0, x1 = sorted((math.floor(a[0]/16), math.floor(b[0]/16)))
+        y0, y1 = sorted((math.floor(a[1]/16), math.floor(b[1]/16)))
+        if (x1-x0+3)*(y1-y0+3) > 8192:
+            # Avoid an oversized grid for long diagonal segments in unusually large packs.
+            nearby.clear()
+            break
+        for j in range(y0-1, y1+2):
+            for i in range(x0-1, x1+2):
+                nearby.setdefault((i, j), []).append((a, b))
+    records = []
+    for p, kind, degree in sorted(candidates):
+        if any(kind == c[4] and math.dist(p, c[:2]) <= 3 for c in records):
+            continue
+        dx, dy = 1., 0.
+        if segments:
+            local = nearby.get((math.floor(p[0]/16), math.floor(p[1]/16)))
+            nearest = min(local, key=lambda pair: _distance_sq(p, *pair)) if local else None
+            if nearest is None or _distance_sq(p, *nearest) > 16**2:
+                nearest = min(segments, key=lambda pair: _distance_sq(p, *pair))
+            a, b = nearest
+            length = math.dist(a, b)
+            dx, dy = (b[0]-a[0])/length, (b[1]-a[1])/length
+        records.append((*p, dx, dy, kind, degree, 0))
+    return records
+
+
+def infer_biome(lat, lon):
+    # coastal_sf, temperate, mediterranean, desert, alpine, tropical
+    return 0 if 36 <= lat <= 39 and -124 <= lon <= -121 else 1
+
+
+def _plant_metadata(elements, lat, lon, size_m, trees, shrubs):
+    biome = infer_biome(lat, lon)
+    nodes = {}
+    for e in elements:
+        tags = e.get("tags", {})
+        if e.get("type") != "node" or tags.get("natural") != "tree":
+            continue
+        x, y = wgs84_to_enu(e["lat"], e["lon"], lat, lon)
+        name = next((tags[k].strip() for k in ("species", "genus", "species:en") if tags.get(k, "").strip()), "")
+        name = name.encode()[:120].decode(errors="ignore")
+        nodes.setdefault((math.floor(x/8), math.floor(y/8)), []).append(
+            (x, y, name, _enum(_LEAVES, tags.get("leaf_type"))))
+
+    def match(crown):
+        u, v, _, radius, _ = crown
+        x, y = (u-.5)*size_m, (v-.5)*size_m
+        r = max(6, radius*1.5)
+        best = (math.inf, "", 0)
+        for j in range(math.floor((y-r)/8), math.floor((y+r)/8)+1):
+            for i in range(math.floor((x-r)/8), math.floor((x+r)/8)+1):
+                for a, b, name, leaf in nodes.get((i, j), ()):
+                    distance = math.hypot(a-x, b-y)
+                    if distance <= r:
+                        best = min(best, (distance, name, leaf))
+        return best[1:]
+
+    matches = [match(c) for c in trees + shrubs]
+    species = sorted({name for name, _ in matches if name})[:65534]
+    indices = {name: i for i, name in enumerate(species)}
+    records = [(biome, leaf, indices.get(name, 65535)) for name, leaf in matches]
+    return dict(default_biome=biome, species_table=species, tree_meta=records[:len(trees)], shrub_meta=records[len(trees):])
+
+
+def rasterize_arena(chm, elements, lat, lon, size_m, n, extra=None):
     """RGBA rows follow v1, starting at southwest, columns east and rows north."""
     layers = {k: bytearray(n*n) for k in ("footprint", "edge", "road", "street", "path", "line")}
     layers["features"] = []
+    if extra is not None:
+        layers.update(heights=bytearray(n*n), roads=[], endpoints={})
     masks = _rasterize_osm_layers(elements, lat, lon, size_m, n, layers)
     excluded, _, water, _ = masks
     buildings, edge = layers["footprint"], layers["edge"]
@@ -1004,24 +1257,31 @@ def rasterize_arena(chm, elements, lat, lon, size_m, n):
         texture[4*i+1] = round((max(-8, min(8, distance))+8)*255/16)
         texture[4*i+2] = cue
         texture[4*i+3] = round(min(1, max(0, chm[i]/32))*255)
+    if extra is not None:
+        roads = sorted(layers["roads"])
+        extra.update(arena_extra_rgba=_extra_texture(chm, layers, n, size_m),
+                     roads=roads, crosswalks=_crosswalks(elements, lat, lon, size_m, roads, layers["endpoints"]))
     return bytes(texture), corridor, layers["features"], masks
 
 
-def build_greenery_data(chm, dem, osm_features, center_lat, center_lon, size_m, mask_res, dem_res, arena=False):
+def build_greenery_data(chm, dem, osm_features, center_lat, center_lon, size_m, mask_res, dem_res,
+                        arena=False, *, legacy_arena=None):
     n = mask_res
     if len(chm) != n*n or len(dem) != dem_res*dem_res:
         raise ValueError("CHM or DEM dimensions do not match resolution")
     extra = {}
-    if arena:
-        texture, corridor, features, masks = rasterize_arena(chm, osm_features, center_lat, center_lon, size_m, n)
-        dem = smooth_road_dem(dem, dem_res, corridor, n)
-        extra = dict(arena_rgba=texture, arena_flags=1, sdf_range_m=8.,
-                     buildings=extract_buildings(features, dem, dem_res, size_m))
+    if arena or legacy_arena is not None:
+        texture, _, features, masks = legacy_arena or rasterize_arena(
+            chm, osm_features, center_lat, center_lon, size_m, n, extra)
+        extra.update(arena_rgba=texture, arena_flags=14 if arena else 1, sdf_range_m=8.,
+                     arena_version=3 if arena else 2, buildings=extract_buildings(features, dem, dem_res, size_m))
     else:
         masks = _rasterize_osm_layers(osm_features, center_lat, center_lon, size_m, n)
     excluded, clip_excluded, water, soft = masks
     trees, shrubs = extract_crowns(chm, excluded, size_m, n, soft)
-    anchors = select_datum_anchors(chm, dem, excluded, size_m, n, dem_res)
+    anchors = select_datum_anchors(chm, dem, excluded, size_m, n, dem_res, texture if arena else None, soft)
+    if arena:
+        extra.update(_plant_metadata(osm_features, center_lat, center_lon, size_m, trees, shrubs))
     step = size_m / (n - 1)
     mask = bytearray(b"\0\0\0\xff" * (n*n))
     canopy = bytes(255 if h >= 2 else 0 for h in chm)
@@ -1064,17 +1324,40 @@ def build_greenery_data(chm, dem, osm_features, center_lat, center_lon, size_m, 
                  excluded_pixels=sum(excluded), clip_excluded_pixels=sum(clip_excluded),
                  clip_only_pixels=sum(1 for e, c in zip(excluded, clip_excluded) if e and not c),
                  water_pixels=sum(water), soft_pixels=sum(soft))
+    if arena:
+        roads = sum(texture[4*(round(v*(n-1))*n+round(u*(n-1)))] == 216 for u, v, _ in anchors)
+        stats.update(roads=len(extra["roads"]), crosswalks=len(extra["crosswalks"]), species=len(extra["species_table"]),
+                     anchor_road_count=roads, anchor_park_count=len(anchors)-roads, anchor_other_count=0)
     return dict(mask=bytes(mask), dem=dem, anchors=anchors, trees=trees, shrubs=shrubs,
                 stats=stats, water=water, exclusions=excluded, clip_excluded=clip_excluded, chm=chm,
                 center_lat=center_lat, center_lon=center_lon, size_m=size_m, mask_res=n, dem_res=dem_res, **extra)
 
 
+# Little-endian GRPK. Header: magic, version, lat/lon, side meters, mask/DEM resolutions,
+# DEM min/max, anchor/tree/shrub counts, raw/compressed byte lengths. Raw DEFLATE body:
+# mask RGBA8 (southwest first, east then north), DEM uint16 normalized to min/max,
+# anchors (u,v,height), trees then shrubs (u,v,height,radius,seed).
+# v2/v3 append ARN2/ARN3, building count, flags, SDF range; then arena RGBA8 and
+# buildings (height,base,seed,vertex count + ENU float pairs). Flag bit 0 = smoothed DEM.
+# v3 then appends in flag order: bit 1 extra RGBA8 (2m max CHM/32, roof height/128,
+# footprint, opaque), bit 2 RDS3 + road/crosswalk counts, roads then crossings,
+# bit 3 BIO3 + default biome, reserved zero, species/tree/shrub counts, uint16-length
+# UTF-8 species names, then tree and shrub metadata in crown order.
 _HEADER = struct.Struct("<4sIddfIIffIIIII")
 _ANCHOR = struct.Struct("<fff")
 _CROWN = struct.Struct("<ffffI")
-_ARENA = struct.Struct("<4sIIf")  # ARN2, building count, bit 0: corridor-smoothed DEM, SDF range
+_ARENA = struct.Struct("<4sIIf")
 _BUILDING = struct.Struct("<ffHH")  # height, base, style seed, vertex count
 _VERTEX = struct.Struct("<ff")  # east, north in meters from pack center, CCW, no repeated endpoint
+
+
+_ROADS = struct.Struct("<4sII")
+# Class, lanes, flags (oneway, bridge, major, sidewalk, area), surface, count,
+# width and sidewalk width in meters; followed by count ENU float pairs.
+_ROAD = struct.Struct("<BBBBHff")
+_CROSSING = struct.Struct("<ffffBBH")  # ENU, unit direction, kind, degree, flags
+_BIO = struct.Struct("<4sBBHII")
+_META = struct.Struct("<BBH")  # biome, leaf type, species index (0xffff unknown)
 
 
 def encode_pack(pack):
@@ -1086,11 +1369,19 @@ def encode_pack(pack):
     for key, record in (("anchors", _ANCHOR), ("trees", _CROWN), ("shrubs", _CROWN)):
         for point in pack[key]:
             raw += record.pack(*point)
-    version = 2 if "arena_rgba" in pack else 1
-    if version == 2:
+    version = 1
+    if "arena_rgba" in pack:
+        flags = pack.get("arena_flags", 0)
+        version = 2
+        sections = (2*("arena_extra_rgba" in pack) | 4*("roads" in pack) | 8*("tree_meta" in pack))
+        if sections:
+            if pack.get("arena_version") == 2:
+                flags &= 1
+            else:
+                version, flags = 3, sections
         if len(pack["arena_rgba"]) != 4*pack["mask_res"]**2:
             raise ValueError("bad arena texture size")
-        raw += _ARENA.pack(b"ARN2", len(pack["buildings"]), pack["arena_flags"], pack["sdf_range_m"])
+        raw += _ARENA.pack(b"ARN3" if version == 3 else b"ARN2", len(pack["buildings"]), flags, pack["sdf_range_m"])
         raw += pack["arena_rgba"]
         for height, base, seed, vertices in pack["buildings"]:
             if not 3 <= len(vertices) <= 65535:
@@ -1098,6 +1389,34 @@ def encode_pack(pack):
             raw += _BUILDING.pack(height, base, seed, len(vertices))
             for point in vertices:
                 raw += _VERTEX.pack(*point)
+    if version == 3:
+        if flags & 2:
+            if len(pack["arena_extra_rgba"]) != len(pack["arena_rgba"]):
+                raise ValueError("bad extra arena texture size")
+            raw += pack["arena_extra_rgba"]
+        if flags & 4:
+            raw += _ROADS.pack(b"RDS3", len(pack["roads"]), len(pack["crosswalks"]))
+            for road, lanes, bits, surface, width, sidewalk, points in pack["roads"]:
+                if not 2 <= len(points) <= 65535:
+                    raise ValueError("bad road point count")
+                raw += _ROAD.pack(road, lanes, bits, surface, len(points), width, sidewalk)
+                for point in points:
+                    raw += _VERTEX.pack(*point)
+            for crossing in pack["crosswalks"]:
+                raw += _CROSSING.pack(*crossing)
+        if flags & 8:
+            species = pack["species_table"]
+            if len(species) > 65534 or any(len(pack[k+"_meta"]) != len(pack[k+"s"]) for k in ("tree", "shrub")):
+                raise ValueError("bad BIO3 counts")
+            raw += _BIO.pack(b"BIO3", pack["default_biome"], 0, len(species), len(pack["trees"]), len(pack["shrubs"]))
+            for name in species:
+                encoded = name.encode()
+                if not 1 <= len(encoded) <= 120:
+                    raise ValueError("bad species name length")
+                raw += struct.pack("<H", len(encoded)) + encoded
+            for key in ("tree_meta", "shrub_meta"):
+                for meta in pack[key]:
+                    raw += _META.pack(*meta)
     compressor = zlib.compressobj(level=9, method=zlib.DEFLATED, wbits=-15)
     payload = compressor.compress(raw) + compressor.flush()
     return _HEADER.pack(b"GRPK", version, pack["center_lat"], pack["center_lon"], pack["size_m"],
@@ -1109,11 +1428,14 @@ def decode_pack(data):
     if len(data) < _HEADER.size:
         raise ValueError("truncated GRPK header")
     (magic, version, lat, lon, size, n, d, low, high, na, nt, ns, raw_len, compressed) = _HEADER.unpack_from(data)
-    if magic != b"GRPK" or version not in (1, 2):
+    if magic != b"GRPK" or version not in (1, 2, 3):
         raise ValueError("unsupported GRPK format")
     expected = 4*n*n + 2*d*d + _ANCHOR.size*na + _CROWN.size*(nt + ns)
-    if version == 2:
+    if version >= 2:
         expected += _ARENA.size + 4*n*n
+    if version == 3 and not (abs(lat) <= 90 and abs(lon) <= 180 and 0 < size < math.inf
+                             and -math.inf < low <= high < math.inf):
+        raise ValueError("invalid arena region or DEM range")
     if (n < 2 or d < 2 or compressed != len(data) - _HEADER.size or raw_len < expected
             or (version == 1 and raw_len != expected)):
         raise ValueError("inconsistent GRPK sizes")
@@ -1130,10 +1452,19 @@ def decode_pack(data):
     for key, record, count in (("anchors", _ANCHOR, na), ("trees", _CROWN, nt), ("shrubs", _CROWN, ns)):
         end = offset + record.size*count
         result[key] = list(record.iter_unpack(raw[offset:end]))
+        if version == 3:
+            epsilon = (high-low)/65535
+            for u, v, h, *rest in result[key]:
+                if not (0 <= u <= 1 and 0 <= v <= 1 and math.isfinite(h)):
+                    raise ValueError("invalid arena point")
+                if rest and not (h > 0 and 0 < rest[0] < math.inf):
+                    raise ValueError("invalid crown dimensions")
+                if not rest and not low-epsilon <= h <= high+epsilon:
+                    raise ValueError("invalid anchor elevation")
         offset = end
-    if version == 2:
+    if version >= 2:
         magic, count, flags, span = _ARENA.unpack_from(raw, offset)
-        if magic != b"ARN2" or span != 8:
+        if magic != (b"ARN2" if version == 2 else b"ARN3") or span != 8 or (version == 3 and flags & ~15):
             raise ValueError("bad arena header")
         offset += _ARENA.size
         result.update(arena_flags=flags, sdf_range_m=span, arena_rgba=raw[offset:expected], buildings=[])
@@ -1144,11 +1475,61 @@ def decode_pack(data):
             height, base, seed, nv = _BUILDING.unpack_from(raw, offset)
             offset += _BUILDING.size
             end = offset + nv*_VERTEX.size
-            if nv < 3 or end > raw_len:
+            if nv < 3 or end > raw_len or (version == 3 and not (height > 0 and math.isfinite(base+height))):
                 raise ValueError("bad arena vertex count")
             vertices = list(_VERTEX.iter_unpack(raw[offset:end]))
+            if version == 3 and any(not (abs(x) <= size/2 and abs(y) <= size/2) for x, y in vertices):
+                raise ValueError("bad arena footprint")
             result["buildings"].append((height, base, seed, vertices))
             offset = end
+    if version == 3:
+        result["arena_version"] = 3
+
+        def take(length):
+            nonlocal offset
+            if offset + length > raw_len:
+                raise ValueError("truncated arena section")
+            offset += length
+            return raw[offset-length:offset]
+
+        def read(record):
+            return record.unpack(take(record.size))
+
+        if flags & 2:
+            result["arena_extra_rgba"] = take(4*n*n)
+        if flags & 4:
+            magic, nr, nc = read(_ROADS)
+            if magic != b"RDS3":
+                raise ValueError("bad road header")
+            result["roads"] = []
+            for _ in range(nr):
+                road, lanes, bits, surface, count, width, sidewalk = read(_ROAD)
+                if (count < 2 or road >= len(_HIGHWAYS) or lanes > 16 or bits & ~31 or surface >= len(_SURFACES)
+                        or not (0 < width < math.inf and 0 <= sidewalk < math.inf)):
+                    raise ValueError("bad road record")
+                points = list(_VERTEX.iter_unpack(take(count*_VERTEX.size)))
+                if any(not (abs(x) <= size/2 and abs(y) <= size/2) for x, y in points):
+                    raise ValueError("bad road position")
+                result["roads"].append((road, lanes, bits, surface, width, sidewalk, points))
+            result["crosswalks"] = list(_CROSSING.iter_unpack(take(nc*_CROSSING.size)))
+            for x, y, dx, dy, kind, _, _ in result["crosswalks"]:
+                if not (abs(x) <= size/2 and abs(y) <= size/2 and abs(math.hypot(dx, dy)-1) <= .001 and kind <= 2):
+                    raise ValueError("bad crosswalk")
+        if flags & 8:
+            magic, biome, reserved, count, trees, shrubs = read(_BIO)
+            if magic != b"BIO3" or biome > 5 or reserved or count > 65534 or (trees, shrubs) != (nt, ns):
+                raise ValueError("bad biome header")
+            result.update(default_biome=biome, species_table=[])
+            for _ in range(count):
+                length, = struct.unpack("<H", take(2))
+                if not 1 <= length <= 120:
+                    raise ValueError("bad species name length")
+                result["species_table"].append(take(length).decode())
+            for key, total in (("tree_meta", nt), ("shrub_meta", ns)):
+                records = list(_META.iter_unpack(take(total*_META.size)))
+                if any(b > 5 or leaf > 4 or (idx != 65535 and idx >= count) for b, leaf, idx in records):
+                    raise ValueError("bad plant metadata")
+                result[key] = records
     if offset != raw_len:
         raise ValueError("unexpected GRPK trailing bytes")
     return result
@@ -1263,7 +1644,9 @@ def main(argv=None):
     parser.add_argument("--mask-res", type=int, default=1024)
     parser.add_argument("--dem-res", type=int, default=257)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--arena", action="store_true", help="Emit GRPK v2 with surfaces and buildings")
+    arena = parser.add_mutually_exclusive_group()
+    arena.add_argument("--arena", action="store_true", help="Emit GRPK v3 with raw terrain and arena metadata")
+    arena.add_argument("--arena-v2", action="store_true", help="Emit legacy GRPK v2 with smoothed roads")
     parser.add_argument("--preview", type=Path)
     parser.add_argument("--verify", action="store_true", help="Check decoded records and DEM quantization")
     args = parser.parse_args(argv)
@@ -1280,7 +1663,11 @@ def main(argv=None):
         osm = fetch_osm(*area)
     except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
-    pack = build_greenery_data(chm, dem, osm, *area, args.mask_res, args.dem_res, arena=args.arena)
+    legacy = None
+    if args.arena_v2:
+        legacy = rasterize_arena(chm, osm, *area, args.mask_res)
+        dem = smooth_road_dem(dem, args.dem_res, legacy[1], args.mask_res)
+    pack = build_greenery_data(chm, dem, osm, *area, args.mask_res, args.dem_res, arena=args.arena, legacy_arena=legacy)
     data = encode_pack(pack)
     decoded = decode_pack(data)
     n = args.mask_res
@@ -1295,6 +1682,17 @@ def main(argv=None):
             if decoded[key] != [record.unpack(record.pack(*point)) for point in pack[key]]:
                 raise ValueError(f"{key} round-trip failed")
         if args.arena:
+            for key in ("arena_extra_rgba", "species_table", "default_biome", "tree_meta", "shrub_meta", "arena_flags"):
+                if decoded[key] != pack[key]:
+                    raise ValueError(f"{key} round-trip failed")
+            for expected, actual in zip(pack["roads"], decoded["roads"], strict=True):
+                points = expected[-1]
+                header = _ROAD.unpack(_ROAD.pack(*expected[:4], len(points), *expected[4:6]))
+                if actual[:6] != header[:4]+header[5:] or actual[6] != [_VERTEX.unpack(_VERTEX.pack(*v)) for v in points]:
+                    raise ValueError("arena road round-trip failed")
+            if decoded["crosswalks"] != [_CROSSING.unpack(_CROSSING.pack(*c)) for c in pack["crosswalks"]]:
+                raise ValueError("arena crosswalk round-trip failed")
+        if args.arena or args.arena_v2:
             if decoded["arena_rgba"] != pack["arena_rgba"]:
                 raise ValueError("arena texture round-trip failed")
             for expected, actual in zip(pack["buildings"], decoded["buildings"], strict=True):
