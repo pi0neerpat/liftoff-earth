@@ -785,7 +785,7 @@ namespace LiftoffPassthru
             if (IsArenaPack && _pack.ArenaMask != null)
             {
                 var grass = FoliageLibrary.GenerateParkGrass(_pack.Mask, _pack.ArenaMask, _pack.Dem,
-                    MaskRes, DemRes, _pack.Size, IsArenaPack);
+                    MaskRes, DemRes, _pack.Size, IsArenaPack, arenaExtra: _pack.ArenaExtraMask);
                 if (hybridOnly)
                     grass = Array.FindAll(grass, g => IsHybridPlantAllowed(
                         g.LocalPos.x / _pack.Size + .5f, g.LocalPos.z / _pack.Size + .5f));

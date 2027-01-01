@@ -281,6 +281,21 @@ class ViewerContracts(unittest.TestCase):
         self.assertTrue(west.rstrip().endswith(wait))
         self.assertIn("File.Replace(temp, path, null)", tour)
 
+    def test_hybrid_tile_preparation(self):
+        fetcher, streamer = (" ".join(p.read_text().split()) for p in SCRIPTS)
+        self.assertIn("_extra[j + 3] = _park[i] ? (byte)255 : (byte)0;", fetcher)
+        self.assertIn("tile.Extra[i + 3] = tile.Mask[i + 2];", streamer)
+        self.assertIn("arenaExtra: _pack.ArenaExtraMask", (ASSETS / "Scripts/RegionGreenery.cs").read_text())
+        self.assertIn("Blocks?.Dispose(); RoadMesh?.Dispose();", streamer)
+        prepare = streamer.split("void StepTilePreparation()", 1)[1].split("void BuildBlocks(", 1)[0]
+        for token in ("arenaExtra: t.Extra", "hybridOnly != _foliageHybridOnly", "_foliageDirty = true;",
+                      "if (_foliageHybridOnly)", "t.Extra[pixel + 3] >= 128 : t.Mask[pixel + 2] >= 128",
+                      "if (!isPark || dBldg <= 2.5f) continue;", "Array.Resize(ref mergedPlants, plantIndex);"):
+            self.assertIn(token, prepare)
+        tour = (ASSETS / "Scripts/UiTourRunner.cs").read_text()
+        capture = tour.split("IEnumerator CaptureArenaView(", 1)[1].split("yield return MeasureArena(", 1)[0]
+        self.assertLess(capture.index("yield return Frames(2);"), capture.index("yield return WaitForStreamerReady(6f);"))
+
     def test_tile_draw_culling(self):
         draw = SCRIPTS[1].read_text().split("internal void Draw(", 1)[1].split("internal ArenaCollisionSnapshot", 1)[0]
         self.assertLess(draw.index("CalculateFrustumPlanes(camera, _planes)"), draw.index("for (int i = 0; i < 9; i++)"))

@@ -1281,13 +1281,6 @@ namespace LiftoffPassthru
                 ArenaDebugConfig.Phase3Streaming = streaming;
                 ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid;
                 region.SetMode(GreeneryMode.ArenaHybrid);
-                IEnumerator WaitForStreamerReady(float maxSeconds = 10f)
-                {
-                    float deadline = Time.realtimeSinceStartup + Mathf.Min(maxSeconds, Mathf.Max(0f, RemainingSeconds));
-                    while (ArenaDebugConfig.Phase3Streaming && ArenaTileStreamer.Instance &&
-                        !ArenaTileStreamer.Instance.ReadyForFocus && Time.realtimeSinceStartup < deadline)
-                        yield return null;
-                }
 
                 IEnumerator Inspect(string name, GreeneryPose view)
                 {
@@ -1375,6 +1368,14 @@ namespace LiftoffPassthru
             }
         }
 
+        private IEnumerator WaitForStreamerReady(float maxSeconds)
+        {
+            float deadline = Time.realtimeSinceStartup + Mathf.Min(maxSeconds, Mathf.Max(0f, RemainingSeconds));
+            while (ArenaDebugConfig.Phase3Streaming && ArenaTileStreamer.Instance &&
+                !ArenaTileStreamer.Instance.ReadyForFocus && Time.realtimeSinceStartup < deadline)
+                yield return null;
+        }
+
         private IEnumerator CaptureArenaView(RegionGreenery region, GreeneryMode mode, string pose,
             string name, string toggle = "")
         {
@@ -1383,6 +1384,9 @@ namespace LiftoffPassthru
             ArenaDebugConfig.Mode = ArenaDebugConfig.FromGreeneryMode(mode);
             region.SetMode(mode);
             yield return Frames(2);
+            if (ArenaDebugConfig.Phase3Streaming && ArenaTileStreamer.Instance != null &&
+                (mode == GreeneryMode.ArenaHybrid || mode == GreeneryMode.ArenaModular))
+                yield return WaitForStreamerReady(6f);
             CheckGreeneryView(mode);
             if (pose != "fulton_seam" || _fultonOnly || _arenaSweep)
                 yield return MeasureArena(region, mode, pose, toggle);

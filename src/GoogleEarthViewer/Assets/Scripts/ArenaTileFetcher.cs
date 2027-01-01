@@ -938,7 +938,8 @@ namespace LiftoffPassthru
                     if (_arena[j] != 216) _arena[j + 2] = 0;
                     _arena[j + 3] = Byte(h * 255 / 32);
                     _extra[j] = Byte(peak * 255 / 32);
-                    _extra[j + 3] = _mask[j + 3] = 255;
+                    _extra[j + 3] = _park[i] ? (byte)255 : (byte)0;
+                    _mask[j + 3] = 255;
                     if (_blocked[i] || distance <= 0 || _arena[j] >= 128) _mask[j + 1] = 128;
                     else
                     {

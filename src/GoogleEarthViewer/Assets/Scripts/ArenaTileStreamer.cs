@@ -90,6 +90,7 @@ namespace LiftoffPassthru
             {
                 if (Floor) Destroy(Floor);
                 Props?.Dispose();
+                Blocks?.Dispose();
                 RoadMesh?.Dispose();
                 if (Assets != null) foreach (var asset in Assets) Destroy(asset);
             }
@@ -174,7 +175,11 @@ namespace LiftoffPassthru
             else
             {
                 tile.Extra = new byte[Bytes];
-                for (int i = 0; i < Bytes; i += 4) tile.Extra[i] = tile.Arena[i + 3];
+                for (int i = 0; i < Bytes; i += 4)
+                {
+                    tile.Extra[i] = tile.Arena[i + 3];
+                    tile.Extra[i + 3] = tile.Mask[i + 2];
+                }
             }
             if ((flags & 4) != 0)
             {
@@ -256,7 +261,7 @@ namespace LiftoffPassthru
         private bool _dirty;
         private int _lastPreparation = -1;
         private FoliageLibrary _foliage;
-        private bool _foliageDirty, _foliageHasTransform;
+        private bool _foliageDirty, _foliageHasTransform, _foliageHybridOnly;
         private ArenaTileCoord _foliageCenter;
         private Matrix4x4 _foliageFitted, _foliageWorld;
         private float _foliageDatumOffset;
@@ -295,7 +300,7 @@ namespace LiftoffPassthru
             _fetcher = null;
             _foliage?.Dispose();
             _foliage = null;
-            _foliageDirty = _foliageHasTransform = false;
+            _foliageDirty = _foliageHasTransform = _foliageHybridOnly = false;
             foreach (var tile in _front.Tiles) tile?.Release();
             _window.Clear();
             _front.Dispose();
@@ -794,6 +799,13 @@ float ArenaFade3x3(float2 region)
         {
             if (_lastPreparation == Time.frameCount) return;
             _lastPreparation = Time.frameCount;
+            // Keep ReadyForFocus false until the new mode's foliage has been uploaded.
+            bool hybridOnly = _owner != null && _owner.Mode == GreeneryMode.ArenaHybrid;
+            if (hybridOnly != _foliageHybridOnly)
+            {
+                _foliageHybridOnly = hybridOnly;
+                _foliageDirty = true;
+            }
             foreach (int i in DatumTileOrder)
             {
                 var t = _front.Tiles[i];
@@ -801,7 +813,8 @@ float ArenaFade3x3(float2 region)
                 t.RoadMesh ??= new ArenaRoads(_owner, t.Arena, TileMaskRes, t.Dem, TileDemRes, t.Size, t.Roads, t.Crossings);
                 t.Props ??= new ArenaProps(t.RoadMesh);
                 t.GrassTufts = t.Mask != null && t.Arena != null
-                    ? FoliageLibrary.GenerateParkGrass(t.Mask, t.Arena, t.Dem, TileMaskRes, TileDemRes, t.Size, true)
+                    ? FoliageLibrary.GenerateParkGrass(t.Mask, t.Arena, t.Dem, TileMaskRes, TileDemRes, t.Size, true,
+                        arenaExtra: t.Extra)
                     : Array.Empty<FoliagePlantInput>();
                 return;
             }
@@ -861,6 +874,15 @@ float ArenaFade3x3(float2 region)
                 if (t == null) continue;
                 foreach (var p in t.Plants)
                 {
+                    if (_foliageHybridOnly)
+                    {
+                        int x = Mathf.FloorToInt(p.U * (TileMaskRes - 1) + .5f);
+                        int z = Mathf.FloorToInt(p.V * (TileMaskRes - 1) + .5f);
+                        int pixel = 4 * (z * TileMaskRes + x);
+                        bool isPark = t.Extra != null ? t.Extra[pixel + 3] >= 128 : t.Mask[pixel + 2] >= 128;
+                        float dBldg = (t.Arena[pixel + 1] / 255f * 2f - 1f) * 8f;
+                        if (!isPark || dBldg <= 2.5f) continue;
+                    }
                     var point = PlantPosition(p, i);
                     float radius = p.IsTree ? Mathf.Max(1.35f * p.RadiusM, .26f * p.HeightM) : p.RadiusM;
                     mergedPlants[plantIndex++] = new FoliagePlantInput(point, p.HeightM, radius, point.y, p.Seed,
@@ -879,6 +901,7 @@ float ArenaFade3x3(float2 region)
                     }
                 }
             }
+            Array.Resize(ref mergedPlants, plantIndex);
             var fitted = _foliageFitted;
             _foliage.SetPlants(mergedPlants, 3f * TileSizeM, fitted);
             _foliage.SetGrassTufts(mergedGrass, fitted);
