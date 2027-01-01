@@ -20,11 +20,25 @@ namespace LiftoffPassthru
 
         private readonly MemoryStream _ms = new MemoryStream(1 << 16);
         private readonly Stopwatch _frameWatch = new Stopwatch();
+        private readonly ArenaCollisionProvider _arena = new ArenaCollisionProvider();
+        private readonly List<ArenaCollisionProvider.Chunk> _chunks = new List<ArenaCollisionProvider.Chunk>();
+        private readonly List<ArenaCollisionProvider.TreeEntry> _trees = new List<ArenaCollisionProvider.TreeEntry>();
+        private bool _arenaActive;
+        private System.Func<uint> _nextKey;
+
         private struct ObjectEntry
         {
-            internal int Id; internal Vector3 Position, Scale; internal Quaternion Rotation; internal uint MeshKey;
+            internal int Id;
+            internal byte Shape, Category;
+            internal Vector3 Position, Scale, Center, Size;
+            internal Quaternion Rotation;
+            internal uint MeshKey;
             internal ObjectEntry(WorldTiles.TrackedTile tile, uint key)
-            { Id = tile.MeshFilter.GetInstanceID(); Position = tile.Transform.position; Rotation = tile.Transform.rotation; Scale = tile.Transform.lossyScale; MeshKey = key; }
+            {
+                Id = tile.MeshFilter.GetInstanceID(); Shape = Wire.ShapeMesh; Category = Wire.CatStone;
+                Position = tile.Transform.position; Rotation = tile.Transform.rotation; Scale = tile.Transform.lossyScale;
+                Center = Size = Vector3.zero; MeshKey = key;
+            }
         }
         private readonly List<ObjectEntry> _objectList = new List<ObjectEntry>(4096);
         private const int BoundaryWallIdBase = int.MinValue + 1;
@@ -95,12 +109,13 @@ namespace LiftoffPassthru
         private void Start()
         {
             Instance = this;
+            _nextKey = NextMeshKey;
             var link = Link.Instance;
             link.MeshRequested += key =>
             {
                 var callbackWatch = Stopwatch.StartNew();
                 // A tile can leave the active render set before a retry arrives.
-                if (MeshFor(key)) { _requestedAt[key] = Time.unscaledTime; Enqueue(key); _frameRequests++; }
+                if (_arena.HasSyntheticKey(key) || MeshFor(key)) { _requestedAt[key] = Time.unscaledTime; Enqueue(key); _frameRequests++; }
                 _callbackMs += (float)callbackWatch.Elapsed.TotalMilliseconds;
             };
             link.LinkSent += _ => ClearCachedTiles();
@@ -111,6 +126,7 @@ namespace LiftoffPassthru
         {
             _resetPending = false;
             _resetFocusFrame = -1;
+            _arena.Reset(); _arenaActive = false;
             _keyByTile.Clear();
             _tileByKey.Clear(); _payloadByKey.Clear(); _payloadOrder.Clear(); _payloadBytes = 0; _meshSent.Clear(); _meshQueue.Clear(); _queued.Clear(); _requestedAt.Clear(); _listed.Clear(); _listedPrimitives.Clear();
             ResetObjectFrame();
@@ -150,6 +166,15 @@ namespace LiftoffPassthru
             var link = Link.Instance;
             if (!link || !link.LinkRequested) { GroundReady = MainGroundReady = BelowTerrain = false; ResetProfile(); return; }
             if (!link.Spawned) BelowTerrain = false;
+
+            bool active = ArenaCollisionProvider.ShouldUseArenaCollisions(out var region, out var mode, out var snapshot);
+            if (active ? _arena.SyncState(region, mode, snapshot) : _arenaActive)
+            {
+                if (!active) _arena.Reset();
+                _arenaActive = active;
+                ResetObjectFrame();
+                _meshQueue.Clear(); _queued.Clear(); _requestedAt.Clear(); _meshSent.Clear();
+            }
 
             // Hold pad focus through the first stream tick regardless of component update order.
             if (_resetPending)
@@ -237,6 +262,12 @@ namespace LiftoffPassthru
             bool spawned = !ResetFocus && link.Spawned;
             var p = spawned && link.Latest != null && link.SamplePose(out var pos, out _) ? pos : link.PadV;
             if (link.PortalTeleportPending) p = link.PortalTeleportTarget;
+            if (_arenaActive)
+            {
+                var q = _arena.WorldToRegion.MultiplyPoint3x4(p);
+                if (_arena.Snapshot.ContainsRegionXZ(q.x, q.z))
+                    return ArenaGroundReady(link, p, q, spawned, mainOnly);
+            }
             // From just above the drone, so a roof or bridge overhead is not taken for the ground under it. If nothing
             // is below (the drone has sunk under a newly loaded, higher LOD), fall back to looking from high above.
             var belowHit = NearestTile(p + Vector3.up * 2f, Vector3.down, 15000f, mainOnly);
@@ -258,6 +289,7 @@ namespace LiftoffPassthru
             // Snapshot destruction has a stricter gate than ordinary high-drone launch checks.
             var groundTile = hit.Tile;
             _keyByTile.TryGetValue(groundTile, out uint groundKey);
+            if (_arenaActive) groundKey = _arena.ListedKey(groundKey);
             if (mainOnly && (!_listedPrimitives.Contains(groundTile.MeshFilter.GetInstanceID()) || !_listed.Contains(groundKey)))
             { GroundWhy = "ground collider is not listed to Liftoff yet"; return false; }
 
@@ -289,6 +321,34 @@ namespace LiftoffPassthru
             return true;
         }
 
+        private bool ArenaGroundReady(Link link, Vector3 p, Vector3 q, bool spawned, bool mainOnly)
+        {
+            var snapshot = _arena.Snapshot;
+            float regionY = snapshot.SampleDem(q.x, q.z);
+            float roofY;
+            bool hit = _arena.Mode == GreeneryMode.ArenaModular
+                ? snapshot.TrySampleBuildingRoofY(q.x, q.z, q.y + 2f, out roofY)
+                : _arena.TrySampleHybridRoofY(q.x, q.z, q.y + 2f, out roofY);
+            if (hit && roofY > regionY) regionY = roofY;
+            float groundY = _arena.Fitted.MultiplyPoint3x4(new Vector3(q.x, regionY, q.z)).y;
+            if (!mainOnly) BelowTerrain = spawned && groundY > p.y + 2f;
+            if (float.IsNaN(groundY) || float.IsInfinity(groundY))
+            { GroundWhy = "invalid arena floor height"; return false; }
+            if (!mainOnly && spawned && !link.PortalTeleportPending) link.SendFloorY(groundY);
+
+            // The drone and the floor below share the same XZ chunk neighborhood.
+            _arena.CollectGroundChunks(q, GroundRadius, _chunks, _nextKey);
+            if (_chunks.Count == 0) { GroundWhy = "no arena ground chunks nearby"; return false; }
+            foreach (var chunk in _chunks)
+            {
+                if (!_listed.Contains(chunk.Key)) { GroundWhy = "arena ground is not listed yet"; return false; }
+                if (!GroundMeshQuiet(chunk.Key, Time.unscaledTime))
+                { GroundWhy = "sending arena ground or awaiting a retry"; return false; }
+            }
+            GroundWhy = $"ready ({_chunks.Count} arena ground chunks)";
+            return true;
+        }
+
         private bool GroundMeshQuiet(uint key, float now) => _listed.Contains(key) && _meshSent.Contains(key) && !_queued.Contains(key)
             && (!_requestedAt.TryGetValue(key, out float requested) || now - requested > RequestQuiet);
 
@@ -311,6 +371,7 @@ namespace LiftoffPassthru
             if (mainOnly && !tile.IsMain) return;
             var mesh = tile.MeshFilter.sharedMesh;
             if (!mesh || !mesh.isReadable || !_keyByTile.TryGetValue(tile, out uint key)) return;
+            if (_arenaActive) key = _arena.ListedKey(key);
             if (mainOnly ? !_listedPrimitives.Contains(tile.MeshFilter.GetInstanceID()) : !_listed.Contains(key)) return;
             _relevant.Add(key);
         }
@@ -320,16 +381,21 @@ namespace LiftoffPassthru
         private uint KeyFor(WorldTiles.TrackedTile tile)
         {
             if (_keyByTile.TryGetValue(tile, out uint key)) return key;
-            if (_nextMeshKey == 0) _nextMeshKey = 1;
-            key = _nextMeshKey;
-            _nextMeshKey = unchecked(_nextMeshKey + 1u);
+            key = NextMeshKey();
             _keyByTile.Add(tile, key);
             _tileByKey.Add(key, tile);
             return key;
         }
 
+        private uint NextMeshKey()
+        {
+            if (_nextMeshKey == 0) _nextMeshKey = 1;
+            return unchecked(_nextMeshKey++);
+        }
+
         private Mesh MeshFor(uint key)
         {
+            if (_arena.HasSyntheticKey(key)) return null;
             if (!_tileByKey.TryGetValue(key, out var tile) || !tile.Active) return null;
             var mesh = tile.MeshFilter.sharedMesh;
             return mesh && mesh.isReadable ? mesh : null;
@@ -374,13 +440,54 @@ namespace LiftoffPassthru
                 }
             }
             // Ground beyond the object sphere cannot be in this frame.
-            _priorityGround = _objectCandidates.Count > 0
+            var focus = _arenaActive ? _arena.WorldToRegion.MultiplyPoint3x4(_center) : default;
+            bool arenaGround = _arenaActive && _arena.Snapshot.ContainsRegionXZ(focus.x, focus.z);
+            _priorityGround = _objectCandidates.Count > 0 && !arenaGround
                 ? NearestTile(_center + Vector3.up * 2f, Vector3.down, ObjectRadius + 2f, MainGroundReady).Tile : null;
             _objectScan = 0; _objectBuilding = true;
             _objectList.Clear();
             _nextListed.Clear();
             _nextListedPrimitives.Clear();
             _priorityGroundIndex = -1;
+            if (_arenaActive && !Withhold) AddArenaObjects(focus);
+        }
+
+        private void AddArenaObjects(Vector3 center)
+        {
+            var fitted = _arena.Fitted;
+            var rotation = fitted.rotation;
+            var scale = fitted.lossyScale;
+            void AddChunks()
+            {
+                foreach (var chunk in _chunks)
+                {
+                    _objectList.Add(new ObjectEntry {
+                        Id = chunk.Id, Shape = Wire.ShapeMesh, Category = Wire.CatStone, MeshKey = chunk.Key,
+                        Position = fitted.MultiplyPoint3x4(Vector3.zero), Rotation = rotation, Scale = scale
+                    });
+                    _nextListed.Add(chunk.Key); _nextListedPrimitives.Add(chunk.Id);
+                }
+            }
+            _arena.CollectGroundChunks(center, ObjectRadius, _chunks, _nextKey);
+            AddChunks();
+            if (_arena.Mode == GreeneryMode.ArenaModular)
+            {
+                _arena.CollectBuildingChunks(center, ObjectRadius, _chunks, _nextKey);
+                AddChunks();
+            }
+            _arena.CollectTrees(center, ObjectRadius, _trees);
+            foreach (var entry in _trees)
+            {
+                var t = entry.Tree;
+                float trunkRadius = t.TrunkRadiusM, trunkHeight = t.TrunkHeightM;
+                var size = new Vector3(trunkRadius, trunkHeight, 1f); // Capsule direction = 1 (Y).
+                _objectList.Add(new ObjectEntry {
+                    Id = entry.Id, Shape = Wire.ShapeCapsule, Category = Wire.CatTree, MeshKey = 0u,
+                    Position = fitted.MultiplyPoint3x4(new Vector3(t.EastM, t.BaseDemM, t.NorthM)),
+                    Rotation = rotation, Scale = scale, Center = new Vector3(0, trunkHeight * 0.5f, 0), Size = size
+                });
+                _nextListedPrimitives.Add(entry.Id);
+            }
         }
 
         private void ProcessObjectBatch()
@@ -395,6 +502,19 @@ namespace LiftoffPassthru
                 uint key = KeyFor(tile);
                 var item = new ObjectEntry(tile, key);
                 if (item.Id >= BoundaryWallIdBase && item.Id < BoundaryWallIdBase + MapBoundary.Normals.Length) continue;
+                if (ArenaCollisionProvider.IsReservedId(item.Id)) continue;
+                if (_arenaActive)
+                {
+                    var overlap = ArenaCollisionProvider.ClassifyTileBounds(tile.Renderer.bounds,
+                        _arena.WorldToRegion, _arena.Snapshot.HalfSize);
+                    if (overlap == ArenaCollisionProvider.TileOverlap.Inside && _arena.Mode == GreeneryMode.ArenaModular) continue;
+                    if (overlap != ArenaCollisionProvider.TileOverlap.Outside)
+                    {
+                        var filtered = _arena.GetOrFilterTile(key, tile, _nextKey);
+                        if (filtered.Empty) continue;
+                        item.MeshKey = key = filtered.FilteredKey;
+                    }
+                }
                 _objectList.Add(item);
                 if (tile == _priorityGround) _priorityGroundIndex = _objectList.Count - 1;
                 _nextListed.Add(key); _nextListedPrimitives.Add(item.Id);
@@ -434,15 +554,15 @@ namespace LiftoffPassthru
                 }
                 var item = _objectList[k];
                 w.Write(item.Id);
-                w.Write(Wire.ShapeMesh); w.Write(Wire.CatStone); w.Write((byte)0);
+                w.Write(item.Shape); w.Write(item.Category); w.Write((byte)0);
                 w.WriteD(item.Position); w.Write(item.Rotation); w.Write(item.Scale);
-                w.Write(Vector3.zero); w.Write(Vector3.zero); w.Write(item.MeshKey);
+                w.Write(item.Center); w.Write(item.Size); w.Write(item.MeshKey);
             }
             w.Flush(); link.SendRaw(_ms);
             ObjectsSent += to - from;
             if (++_objectPart < _objectParts) return;
 
-            var oldListed = _listed; _listed = _nextListed; _nextListed = oldListed; _nextListed.Clear();
+            var oldListed = _listed; _listed = _nextListed; _nextListed = oldListed;
             var oldPrimitives = _listedPrimitives; _listedPrimitives = _nextListedPrimitives; _nextListedPrimitives = oldPrimitives; _nextListedPrimitives.Clear();
             _objectFrameReady = false;
             if (_serializing && !_listed.Contains(_serializingKey)) { _serializing = false; _serializingMesh = null; _serializingVerts = null; _serializingTris = null; _serializingBody = null; _serializingWriter = null; }
@@ -450,6 +570,13 @@ namespace LiftoffPassthru
             foreach (var item in _objectList) if (item.MeshKey != 0 && !_meshSent.Contains(item.MeshKey)) Enqueue(item.MeshKey);
             // Forget meshes no longer in the object sphere so memory does not grow over a long flight. Keys still listed
             // stay known and sent, so trimming never makes the ground under the drone look unsent.
+            if (_arenaActive)
+            {
+                _arena.TrimFiltered(_listed);
+                foreach (uint key in _nextListed)
+                    if (!_listed.Contains(key)) { _meshSent.Remove(key); _requestedAt.Remove(key); }
+            }
+            _nextListed.Clear();
             if (_tileByKey.Count > 3000) TrimCache();
         }
 
@@ -458,7 +585,7 @@ namespace LiftoffPassthru
             var listed = new HashSet<uint>(_listed);
             foreach (uint key in _queued) listed.Add(key);
             var drop = new List<uint>();
-            foreach (uint key in _tileByKey.Keys) if (!listed.Contains(key)) drop.Add(key);
+            foreach (uint key in _tileByKey.Keys) if (!listed.Contains(key) && !listed.Contains(_arena.ListedKey(key))) drop.Add(key);
             foreach (uint key in drop)
             {
                 _keyByTile.Remove(_tileByKey[key]);
@@ -473,7 +600,7 @@ namespace LiftoffPassthru
                 uint key = _payloadOrder.Dequeue();
                 if (_payloadByKey.ContainsKey(key)) _payloadOrder.Enqueue(key);
             }
-            _meshSent.IntersectWith(_tileByKey.Keys);
+            if (!_arenaActive) _meshSent.IntersectWith(_tileByKey.Keys);
         }
 
         private WorldTiles.TileRayHit NearestTile(Vector3 origin, Vector3 direction, float distance, bool mainOnly = false)
@@ -498,7 +625,7 @@ namespace LiftoffPassthru
             {
                 if (_sendingPayload != null)
                 {
-                    if (!MeshFor(_sendingKey)) { _sendingPayload = null; _sendingOffset = 0; continue; }
+                    if (!_arena.HasSyntheticKey(_sendingKey) && !MeshFor(_sendingKey)) { _sendingPayload = null; _sendingOffset = 0; continue; }
                     int chunk = Wire.MeshChunkCapacity;
                     int len = Mathf.Min(chunk, _sendingPayload.Length - _sendingOffset);
                     var w = Wire.Begin(_ms, Wire.MeshBlob, link.NextSeq());
@@ -548,6 +675,8 @@ namespace LiftoffPassthru
                 if (_meshQueue.Count == 0) break;
                 uint key = _meshQueue.Dequeue(); _queued.Remove(key);
                 if (!_listed.Contains(key)) continue;
+                if (_arena.TryGetSyntheticPayload(key, out var synthetic))
+                { _sendingKey = key; _sendingPayload = synthetic; _sendingOffset = 0; continue; }
                 var mesh = MeshFor(key);
                 if (!mesh) continue;
                 if (_payloadByKey.TryGetValue(key, out var data))
