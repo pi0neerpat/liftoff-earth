@@ -1,5 +1,6 @@
 using System;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace LiftoffPassthru
 {
@@ -88,11 +89,26 @@ namespace LiftoffPassthru
         private static readonly int CloudSoftness = Shader.PropertyToID("_CloudSoftness");
         private static readonly int CloudColor = Shader.PropertyToID("_CloudColor");
         private static readonly int CloudShadowColor = Shader.PropertyToID("_CloudShadowColor");
+        private static readonly int ArenaLightingFlags = Shader.PropertyToID("_ArenaLightingFlags");
+        private static readonly int ArenaSkyColor = Shader.PropertyToID("_ArenaSkyColor");
+        private static readonly int ArenaHorizonColor = Shader.PropertyToID("_ArenaHorizonColor");
+        private static readonly int ArenaGroundBounce = Shader.PropertyToID("_ArenaGroundBounce");
+        private static readonly int ArenaSunDir = Shader.PropertyToID("_ArenaSunDir");
+        private static readonly int ArenaSunColor = Shader.PropertyToID("_ArenaSunColor");
 
         private static readonly Vector4 HeadlightBeam = new Vector4(110f, 0.883f, 2.3f, 0.966f);
         private static readonly Color HeadlightColor = new Color(1f, 0.88f, 0.73f);
 
         private Material _originalSky;
+        private DefaultReflectionMode _originalReflectionMode;
+        private float _originalReflectionIntensity;
+        private AmbientMode _originalAmbient;
+        private Color _originalSkyColor, _originalEquator, _originalGround;
+        private bool _iblActive;
+        private int _shadowLevel = -1;
+        private Light _shadowSun;
+        private SkyPreset _iblSky;
+        private float _iblTime;
         private Light _sun;
         private Camera _camera;
         private bool _isMoon, _appliedFog, _appliedHomeOpen;
@@ -111,6 +127,14 @@ namespace LiftoffPassthru
 
             Instance = this;
             _originalSky = RenderSettings.skybox;
+            _originalReflectionMode = RenderSettings.defaultReflectionMode;
+            _originalReflectionIntensity = RenderSettings.reflectionIntensity;
+            _originalAmbient = RenderSettings.ambientMode;
+            _originalSkyColor = RenderSettings.ambientSkyColor;
+            _originalEquator = RenderSettings.ambientEquatorColor;
+            _originalGround = RenderSettings.ambientGroundColor;
+            ArenaDebugConfig.OnChanged -= ApplyAll;
+            ArenaDebugConfig.OnChanged += ApplyAll;
             var terrainShader = Shader.Find("Liftoff/CesiumMatteTerrain");
             if (terrainShader && terrainShader.isSupported) TerrainMaterial = new Material(terrainShader);
             var skyShader = Shader.Find("Liftoff/FpvSky");
@@ -118,20 +142,99 @@ namespace LiftoffPassthru
             ApplyAll();
         }
 
+        internal static Light FindSun()
+        {
+            var sun = RenderSettings.sun;
+            if (sun && sun.type == LightType.Directional && sun.name != "HomeSun") return sun;
+            foreach (var light in FindObjectsOfType<Light>())
+            {
+                if (light.type != LightType.Directional || light.name == "HomeSun") continue;
+                return light;
+            }
+            return null;
+        }
+
         private void Start()
         {
-            _sun = RenderSettings.sun;
-            if (!_sun || _sun.type != LightType.Directional)
+            _sun = FindSun();
+            if (_sun) RenderSettings.sun = _sun;
+            ApplyAll();
+        }
+
+        internal void ApplyQualityFromConfig()
+        {
+            int level = ArenaDebugConfig.ShadowQualityLevel;
+            var quality = level == 0 ? ShadowQuality.Disable :
+                level == 1 ? ShadowQuality.HardOnly : ShadowQuality.All;
+            if (_shadowLevel != level || _shadowSun != _sun || QualitySettings.shadows != quality)
             {
-                _sun = null;
-                foreach (var light in FindObjectsOfType<Light>())
+                _shadowLevel = level;
+                _shadowSun = _sun;
+                QualitySettings.shadows = quality;
+                if (level > 0)
                 {
-                    if (light.type != LightType.Directional) continue;
-                    _sun = light;
-                    break;
+                    QualitySettings.shadowCascades = level == 1 ? 1 : 2;
+                    QualitySettings.shadowDistance = level == 1 ? 80f : level == 2 ? 150f : 220f;
+                    QualitySettings.shadowResolution = level == 1 ? ShadowResolution.Medium :
+                        level == 2 ? ShadowResolution.High : ShadowResolution.VeryHigh;
+                }
+                QualitySettings.shadowCascade2Split = 0.28f;
+                QualitySettings.shadowNearPlaneOffset = 2f;
+                if (_sun)
+                {
+                    _sun.shadows = level == 0 ? LightShadows.None : level == 1 ? LightShadows.Hard : LightShadows.Soft;
+                    _sun.shadowBias = 0.04f;
+                    _sun.shadowNormalBias = 0.35f;
+                    _sun.shadowStrength = 0.78f;
                 }
             }
-            ApplyAll();
+            if (QualitySettings.antiAliasing != ArenaDebugConfig.MsaaLevel)
+                QualitySettings.antiAliasing = ArenaDebugConfig.MsaaLevel;
+
+            if (_isMoon || !ArenaDebugConfig.SkyIblReflections)
+            {
+                RenderSettings.reflectionIntensity = 0f;
+                _iblActive = false;
+                return;
+            }
+            RenderSettings.defaultReflectionMode = DefaultReflectionMode.Skybox;
+            RenderSettings.reflectionIntensity = 0.85f;
+            // Ignore sub-minute slider jitter and unrelated menu changes.
+            if (_iblActive && _iblSky == Sky && Mathf.Abs(_iblTime - TimeOfDayHours) < 1f / 60f) return;
+            _iblActive = true;
+            _iblSky = Sky;
+            _iblTime = TimeOfDayHours;
+            try { DynamicGI.UpdateEnvironment(); }
+            catch (Exception e) { Debug.LogWarning($"Sky reflection update failed: {e.Message}"); }
+        }
+
+        private void RestoreAmbient()
+        {
+            RenderSettings.ambientMode = _originalAmbient;
+            RenderSettings.ambientSkyColor = _originalSkyColor;
+            RenderSettings.ambientEquatorColor = _originalEquator;
+            RenderSettings.ambientGroundColor = _originalGround;
+        }
+
+        private void ApplyArenaLighting(Color zenith, Color horizon, Color groundBounce,
+            Vector3 sunDirection, float daylight, Color sunColor)
+        {
+            Shader.SetGlobalVector(ArenaLightingFlags, new Vector4(ArenaDebugConfig.LinearFilmicLighting ? 1f : 0f,
+                (!_isMoon && ArenaDebugConfig.SkyIblReflections) ? 1f : 0f, ArenaDebugConfig.BuildingPolish ? 1f : 0f, 0f));
+            Shader.SetGlobalColor(ArenaSkyColor, zenith);
+            Shader.SetGlobalColor(ArenaHorizonColor, horizon);
+            Shader.SetGlobalColor(ArenaGroundBounce, groundBounce);
+            Shader.SetGlobalVector(ArenaSunDir, new Vector4(sunDirection.x, sunDirection.y, sunDirection.z, daylight));
+            Shader.SetGlobalVector(ArenaSunColor, new Vector4(sunColor.r, sunColor.g, sunColor.b, 1f));
+            if (!_isMoon && ArenaDebugConfig.LinearFilmicLighting)
+            {
+                RenderSettings.ambientMode = AmbientMode.Trilight;
+                RenderSettings.ambientSkyColor = zenith;
+                RenderSettings.ambientEquatorColor = horizon;
+                RenderSettings.ambientGroundColor = groundBounce;
+            }
+            else RestoreAmbient();
+            ApplyQualityFromConfig();
         }
 
         public void SetTimePreset(string name)
@@ -190,8 +293,7 @@ namespace LiftoffPassthru
             _appliedTime = TimeOfDayHours;
             _appliedFog = FogEnabled;
             _appliedHomeOpen = HomeMenu.Open;
-            RenderSettings.reflectionIntensity = 0f;
-            if (_sun) _sun.shadows = LightShadows.None;
+            if (!_sun && RenderSettings.sun) _sun = FindSun();
 
             float hour = Mathf.Repeat(TimeOfDayHours, 24f);
             float phase = (hour - 6f) * (Mathf.PI / 12f);
@@ -264,6 +366,8 @@ namespace LiftoffPassthru
                     _sun.intensity = 1f;
                     _sun.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
                 }
+                ApplyArenaLighting(Color.gray, Color.gray, Color.gray, _sun ? -_sun.transform.forward : Vector3.up,
+                    0f, Color.black);
                 ApplyHeadlight();
                 return;
             }
@@ -282,11 +386,14 @@ namespace LiftoffPassthru
             Shader.SetGlobalFloat(EnvExposure, exposure);
             Shader.SetGlobalFloat(EnvNightAmount, night);
 
+            Vector3 activeDirection = sunDirection.y < 0f ? -sunDirection : sunDirection;
+            Color activeTint = Color.Lerp(sunTint, nightTint, night);
+            float intensity = Mathf.Lerp(0.14f, 1f - 0.45f * haze - terrainCloudShade, daylight);
             if (_sun)
             {
-                _sun.transform.rotation = Quaternion.LookRotation(-sunDirection);
-                _sun.color = Color.Lerp(sunTint, nightTint, night);
-                _sun.intensity = Mathf.Lerp(0.14f, 1f - 0.45f * haze - terrainCloudShade, daylight);
+                _sun.transform.rotation = Quaternion.LookRotation(-activeDirection);
+                _sun.color = activeTint;
+                _sun.intensity = intensity;
             }
 
             if (SkyMaterial)
@@ -309,6 +416,8 @@ namespace LiftoffPassthru
                     Mathf.Clamp01(daylight + twilight * 0.78f)));
                 SkyMaterial.SetColor(CloudShadowColor, Color.Lerp(cloudShadow, zenith * 0.48f, night));
             }
+            Color groundBounce = Color.Lerp(horizon, terrainTint * exposure, 0.45f) * 0.48f;
+            ApplyArenaLighting(zenith, horizon, groundBounce, activeDirection, daylight, activeTint.linear * intensity);
             ApplyHeadlight();
         }
 
@@ -339,7 +448,12 @@ namespace LiftoffPassthru
         {
             if (_shutdown || Instance != this) return;
             _shutdown = true;
+            ArenaDebugConfig.OnChanged -= ApplyAll;
             Instance = null;
+            Shader.SetGlobalVector(ArenaLightingFlags, Vector4.zero);
+            RenderSettings.defaultReflectionMode = _originalReflectionMode;
+            RenderSettings.reflectionIntensity = _originalReflectionIntensity;
+            RestoreAmbient();
             Shader.SetGlobalVector(DroneLightParams, Vector4.zero);
             Shader.SetGlobalVector(EnvFogParams, Vector4.zero);
             Shader.SetGlobalColor(EnvFogColor, Color.clear);

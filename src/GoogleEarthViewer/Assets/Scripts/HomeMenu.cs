@@ -117,6 +117,7 @@ namespace LiftoffPassthru
             ("G", "Toggle goggles"),
             ("L / U", "Link / Unlink Liftoff"),
             ("F5", "Reload tileset"),
+            ("F8", "Debug / Perf menu"),
         };
         private static readonly string[] SkyLabels = { "Clear", "Partly Cloudy", "Overcast", "Hazy" };
         private static readonly string[] TimeLabels = { "Dawn", "Day", "Golden", "Dusk", "Night" };
@@ -1063,7 +1064,7 @@ namespace LiftoffPassthru
                 Measure, false, false, false, false);
         }
 
-        internal const float HotkeysHeight = 180f, HotkeysCompactHeight = 104f;
+        internal const float HotkeysHeight = 199f, HotkeysCompactHeight = 110f;
         internal struct PauseLayout { public Rect Drawer, Hotkeys; }
 
         internal static PauseLayout ArrangePause(float w, float h)
@@ -1129,7 +1130,7 @@ namespace LiftoffPassthru
             if (tab != _pauseTab) { _pauseTab = tab; _pauseScroll = Vector2.zero; }
             y += 42f;
             var view = new Rect(x, y, width, card.yMax - 12f - y);
-            float contentHeight = _pauseTab == 0 ? (RaceController.Instance ? 340f : 220f)
+            float contentHeight = _pauseTab == 0 ? (RaceController.Instance ? 376f : 256f)
                 : WorldTiles.Instance && WorldTiles.Instance.IsMoon ? 54f : 378f;
             bool scroll = contentHeight > view.height;
             float contentWidth = width - (scroll ? 12f : 0f);
@@ -1153,7 +1154,7 @@ namespace LiftoffPassthru
 
         private static void DrawPauseFlight(float x, float y, float width)
         {
-            UiControls.InsetCard(new Rect(x, y, width, 211f));
+            UiControls.InsetCard(new Rect(x, y, width, 247f));
             x += 10f;
             y += 8f;
             width -= 20f;
@@ -1166,6 +1167,9 @@ namespace LiftoffPassthru
             bool stats = StatsOverlay.Visible;
             if (UiControls.ToggleRow(new Rect(x, y, width, 33f), "Perf Overlay", null, stats, "pause.toggle.perf") != stats)
                 StatsOverlay.Visible = !stats;
+            y += 36f;
+            ArenaDebugMenu.Open = UiControls.ToggleRow(new Rect(x, y, width, 33f), "Debug / Perf (F8)", null,
+                ArenaDebugMenu.Open, "pause.toggle.debug");
             y += 36f;
             bool hideProps = DroneProxy.HidePropellers;
             if (UiControls.ToggleRow(new Rect(x, y, width, 33f), "Hide Propellers", null, hideProps, "pause.toggle.props") != hideProps)

@@ -13,21 +13,25 @@ Shader "Liftoff/ArenaBuilding"
         ZTest LEqual
         Pass
         {
+            Tags { "LightMode"="ForwardBase" }
             CGPROGRAM
+            #pragma multi_compile_fwdbase
             #pragma target 3.0
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
+            #include "AutoLight.cginc"
             half4 _EnvTint, _DroneLightColor, _EnvFogColor;
             half _EnvExposure, _EnvNightAmount;
             float4 _EnvFogParams, _DroneLightPos, _DroneLightDir, _DroneLightParams;
             #define GREENERY_ENV_DECLARED
             #include "GreeneryCommon.cginc"
+            #include "ArenaLighting.cginc"
             sampler2D _MainTex, _RoofTex;
 
             struct appdata
             {
-                float4 position : POSITION;
+                float4 vertex : POSITION;
                 float3 normal : NORMAL;
                 float2 uv : TEXCOORD0;
                 float2 style : TEXCOORD1;
@@ -42,17 +46,19 @@ Shader "Liftoff/ArenaBuilding"
                 float4 uv : TEXCOORD2;
                 float2 region : TEXCOORD3;
                 half4 color : COLOR0;
+                SHADOW_COORDS(4)
             };
 
             v2f vert(appdata v)
             {
                 v2f o;
-                o.pos = UnityObjectToClipPos(v.position);
-                o.worldPos = mul(unity_ObjectToWorld, v.position).xyz;
+                o.pos = UnityObjectToClipPos(v.vertex);
+                o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 o.normal = UnityObjectToWorldNormal(v.normal);
                 o.uv = float4(v.uv, v.style);
-                o.region = v.position.xz;
+                o.region = v.vertex.xz;
                 o.color = v.color;
+                TRANSFER_SHADOW(o);
                 return o;
             }
 
@@ -88,12 +94,60 @@ Shader "Liftoff/ArenaBuilding"
                 }
                 float3 n = normalize(i.normal);
                 float3 view = normalize(_WorldSpaceCameraPos - i.worldPos);
+                if (_ArenaLightingFlags.x > 0.5)
+                {
+                    half shadowAtten = UNITY_SHADOW_ATTENUATION(i, i.worldPos);
+                    half diffuse = ArenaWrappedLambert(n, _ArenaSunDir.xyz, 0.18h);
+                    half3 ambient = 0.28h + 0.55h * ArenaEvalHemisphere(n);
+                    half3 lightColor = ambient + _ArenaSunColor.rgb * (diffuse * shadowAtten);
+                    half3 lighting = lightColor * _EnvTint.rgb * _EnvExposure
+                        + ArenaNightFill(_EnvNightAmount) + ArenaHeadlight(i.worldPos);
+                    half roughness = lerp(0.85h, 0.22h, paint.a);
+                    half3 color = paint.rgb * i.color.a * lighting;
+                    color += ArenaEvalSkyIbl(n, view, roughness) * (0.45h * paint.a);
+                    color = ArenaApplyAerialPerspective(color, distance(i.worldPos, _WorldSpaceCameraPos),
+                        _EnvFogColor.rgb, _EnvFogParams);
+                    return half4(ArenaTonemap(color), 1);
+                }
                 float sky = saturate(reflect(-view, n).y * 0.5 + 0.5);
                 float fresnel = pow(1.0 - saturate(dot(view, n)), 4.0);
                 float day = 1.0 - saturate(_EnvNightAmount);
                 half3 albedo = lerp(paint.rgb, _EnvFogColor.rgb, paint.a * day * sky * (0.22 + 0.44 * fresnel));
                 float light = 0.68 + 0.13 * n.y + 0.39 * saturate(dot(n, _SunDir.xyz));
                 return GreeneryLit(albedo * (i.color.a * lerp(1.0, light, day)), i.worldPos);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Tags { "LightMode"="ShadowCaster" }
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma multi_compile_shadowcaster
+            #include "UnityCG.cginc"
+            #include "GreeneryCommon.cginc"
+
+            struct v2f
+            {
+                V2F_SHADOW_CASTER;
+                float2 region : TEXCOORD5;
+            };
+
+            v2f vert(appdata_base v)
+            {
+                v2f o;
+                o.region = v.vertex.xz;
+                TRANSFER_SHADOW_CASTER_NORMALOFFSET(o)
+                return o;
+            }
+
+            float4 frag(v2f i) : SV_Target
+            {
+                if (GreeneryDither(i.region) >= ArenaFade(i.region)) clip(-1);
+                SHADOW_CASTER_FRAGMENT(i)
             }
             ENDCG
         }
