@@ -507,7 +507,8 @@ namespace LiftoffPassthru
                 {
                     var overlap = ArenaCollisionProvider.ClassifyTileBounds(tile.Renderer.bounds,
                         _arena.WorldToRegion, _arena.Snapshot.HalfSize);
-                    if (overlap == ArenaCollisionProvider.TileOverlap.Inside && _arena.Mode == GreeneryMode.ArenaModular) continue;
+                    if (overlap == ArenaCollisionProvider.TileOverlap.Inside && _arena.Snapshot.FullyLoaded &&
+                        _arena.Mode == GreeneryMode.ArenaModular) continue;
                     if (overlap != ArenaCollisionProvider.TileOverlap.Outside)
                     {
                         var filtered = _arena.GetOrFilterTile(key, tile, _nextKey);

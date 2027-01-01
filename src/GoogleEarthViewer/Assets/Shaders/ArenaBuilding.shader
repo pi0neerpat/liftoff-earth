@@ -15,7 +15,7 @@ Shader "Liftoff/ArenaBuilding"
         {
             Tags { "LightMode"="ForwardBase" }
             CGPROGRAM
-            #pragma multi_compile_fwdbase
+            #pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap novertexlight
             #pragma target 3.0
             #pragma vertex vert
             #pragma fragment frag
@@ -60,7 +60,7 @@ Shader "Liftoff/ArenaBuilding"
                 o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 o.normal = UnityObjectToWorldNormal(v.normal);
                 o.uv = float4(v.uv, v.style);
-                o.region = v.vertex.xz;
+                o.region = mul(_GreeneryWorldToRegion, float4(o.worldPos, 1)).xz;
                 o.color = v.color;
                 TRANSFER_SHADOW(o);
                 return o;
@@ -125,7 +125,7 @@ Shader "Liftoff/ArenaBuilding"
                     if (paint.a > 0.5 && dot(n, _ArenaSunDir.xyz) > 0.0)
                     {
                         float3 halfDir = normalize(view + _ArenaSunDir.xyz);
-                        float glint = pow(saturate(dot(n, halfDir)), 192.0);
+                        float glint = pow(max(1e-5, saturate(dot(n, halfDir))), 192.0);
                         color += _ArenaSunColor.rgb * (glint * shadowAtten * _ArenaSunDir.w * paint.a);
                     }
                     color = ArenaApplyAerialPerspective(color, distance(i.worldPos, _WorldSpaceCameraPos),
@@ -135,7 +135,7 @@ Shader "Liftoff/ArenaBuilding"
                     return half4(color, 1);
                 }
                 float sky = saturate(reflect(-view, n).y * 0.5 + 0.5);
-                float fresnel = pow(1.0 - saturate(dot(view, n)), 4.0);
+                float fresnel = pow(max(1e-5, 1.0 - saturate(dot(view, n))), 4.0);
                 float day = 1.0 - saturate(_EnvNightAmount);
                 half3 albedo = lerp(paint.rgb, _EnvFogColor.rgb, paint.a * day * sky * (0.22 + 0.44 * fresnel));
                 float light = 0.68 + 0.13 * n.y + 0.39 * saturate(dot(n, _SunDir.xyz));
@@ -164,7 +164,7 @@ Shader "Liftoff/ArenaBuilding"
             v2f vert(appdata_base v)
             {
                 v2f o;
-                o.region = v.vertex.xz;
+                o.region = mul(_GreeneryWorldToRegion, mul(unity_ObjectToWorld, v.vertex)).xz;
                 TRANSFER_SHADOW_CASTER_NORMALOFFSET(o)
                 return o;
             }

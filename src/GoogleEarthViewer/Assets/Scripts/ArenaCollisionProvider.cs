@@ -34,10 +34,13 @@ namespace LiftoffPassthru
         internal readonly ArenaBuilding[] Buildings;
         internal readonly ArenaTreeCollider[] Trees;
         private readonly Rect[] _bounds;
+        private readonly int _loadedMask;
+        internal bool FullyLoaded => _loadedMask == 0x1ff;
 
         internal ArenaCollisionSnapshot(string packId, float size, int demRes, int maskRes, float sdfRange,
-            float[] dem, byte[] arenaMask, ArenaBuilding[] buildings, ArenaTreeCollider[] trees)
+            float[] dem, byte[] arenaMask, ArenaBuilding[] buildings, ArenaTreeCollider[] trees, int loadedMask = 0x1ff)
         {
+            _loadedMask = loadedMask;
             PackId = packId; Size = size; HalfSize = Size * 0.5f;
             DemRes = demRes; MaskRes = maskRes; SdfRange = sdfRange > 0.1f ? sdfRange : 8f;
             Dem = dem ?? Array.Empty<float>();
@@ -76,8 +79,13 @@ namespace LiftoffPassthru
             return (g * 2f - 1f) * SdfRange;
         }
 
-        internal bool ContainsRegionXZ(float eastM, float northM) =>
-            Mathf.Abs(eastM) <= HalfSize && Mathf.Abs(northM) <= HalfSize;
+        internal bool ContainsRegionXZ(float eastM, float northM)
+        {
+            if (Mathf.Abs(eastM) > HalfSize || Mathf.Abs(northM) > HalfSize) return false;
+            if (FullyLoaded) return true;
+            int Cell(float m) => Mathf.Clamp(Mathf.FloorToInt(3f * (m / Size + .5f)), 0, 2);
+            return (_loadedMask & (1 << (3 * Cell(northM) + Cell(eastM)))) != 0;
+        }
 
         internal bool TrySampleBuildingRoofY(float eastM, float northM, float maxY, out float roofY)
         {
@@ -164,7 +172,7 @@ namespace LiftoffPassthru
 
         internal bool SyncState(RegionGreenery region, GreeneryMode mode, ArenaCollisionSnapshot snapshot)
         {
-            Fitted = region.FittedRegionToWorld;
+            Fitted = region.CollisionFrame;
             WorldToRegion = Fitted.inverse;
             var world = WorldTiles.Instance;
             var geo = world ? world.Georeference : null;
@@ -279,6 +287,7 @@ namespace LiftoffPassthru
                 if (cell >= ArenaGroundIdCapacity) continue;
                 int id = ArenaGroundIdBase + cell;
                 if (!_chunks.ContainsKey(id)) _chunks[id] = BuildGround(cell);
+                if (_chunks[id] == null) continue;
                 var chunk = GetChunk(id, nextKey);
                 if (cell == priority) output.Insert(0, chunk);
                 else output.Add(chunk);
@@ -341,11 +350,13 @@ namespace LiftoffPassthru
             for (int z = 0; z < zs.Count - 1; z++)
             for (int x = 0; x < w - 1; x++)
             {
+                // Tile edges coincide with DEM grid lines, so each quad belongs to one slot.
+                if (!Snapshot.ContainsRegionXZ((xs[x] + xs[x + 1]) * .5f, (zs[z] + zs[z + 1]) * .5f)) continue;
                 int a = z * w + x, b = a + w, c = b + 1, d = a + 1;
                 tris.Add(a); tris.Add(b); tris.Add(c);
                 tris.Add(a); tris.Add(c); tris.Add(d);
             }
-            return Serialize(verts, tris);
+            return tris.Count == 0 ? null : Serialize(verts, tris);
         }
 
         private static float Cross(Vector2 a, Vector2 b) => a.x * b.y - a.y * b.x;

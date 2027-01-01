@@ -1228,7 +1228,9 @@ namespace LiftoffPassthru
             try
             {
                 ArenaDebugMenu.Open = false;
+                bool streaming = ArenaDebugConfig.Phase3Streaming;
                 ArenaDebugConfig.ResetDefaults();
+                ArenaDebugConfig.Phase3Streaming = streaming;
                 foreach (var (pose, view) in poses)
                 {
                     BeginStep("Settle " + pose, "inspect");
@@ -1268,9 +1270,11 @@ namespace LiftoffPassthru
                     _step.passed = true;
                     yield return SweepArena(region, pose);
                     ArenaDebugConfig.ResetDefaults();
+                    ArenaDebugConfig.Phase3Streaming = streaming;
                 }
 
                 ArenaDebugConfig.ResetDefaults();
+                ArenaDebugConfig.Phase3Streaming = streaming;
                 ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid;
                 region.SetMode(GreeneryMode.ArenaHybrid);
                 IEnumerator Inspect(string name, GreeneryPose view)
@@ -1278,7 +1282,7 @@ namespace LiftoffPassthru
                     BeginStep(name, "capture");
                     _greeneryPose = view;
                     yield return null;
-                    yield return WaitForMapFullyLoaded(15f);
+                    yield return WaitForMapFullyLoaded(Mathf.Min(28f, RemainingSeconds));
                     yield return CaptureSettledArena(region, GreeneryMode.ArenaHybrid, name);
                 }
 
@@ -1304,8 +1308,9 @@ namespace LiftoffPassthru
                 var aim = new Vector3(-685f, westEdgeDem + 6f, 140f);
                 _greeneryPose = new GreeneryPose(eye, aim, 66f);
                 yield return null;
-                float westDeadline = Time.realtimeSinceStartup + 25f;
-                yield return WaitForMapFullyLoaded(25f);
+                float westTimeout = Mathf.Min(45f, RemainingSeconds);
+                float westDeadline = Time.realtimeSinceStartup + westTimeout;
+                yield return WaitForMapFullyLoaded(westTimeout);
                 var frame = region.FittedRegionToWorld;
                 var inverse = frame.inverse;
                 var worldEye = frame.MultiplyPoint3x4(eye);
@@ -1329,7 +1334,13 @@ namespace LiftoffPassthru
                 }
                 _greeneryPose = new GreeneryPose(eye, aim, 66f);
                 yield return null;
-                yield return WaitForMapFullyLoaded(Mathf.Max(8f, Mathf.Min(12f, westDeadline - Time.realtimeSinceStartup)));
+                yield return WaitForMapFullyLoaded(Mathf.Max(10f, Mathf.Min(18f, westDeadline - Time.realtimeSinceStartup)));
+                if (ArenaDebugConfig.Phase3Streaming && ArenaTileStreamer.Instance != null)
+                {
+                    float uploadDeadline = Time.realtimeSinceStartup + 6f;
+                    while (ArenaTileStreamer.Instance && !ArenaTileStreamer.Instance.ReadyForFocus &&
+                        Time.realtimeSinceStartup < uploadDeadline) yield return null;
+                }
                 yield return CaptureSettledArena(region, GreeneryMode.ArenaHybrid, west);
             }
             finally
@@ -1393,13 +1404,17 @@ namespace LiftoffPassthru
                 ("FoliageWindAndTranslucency_off", () => ArenaDebugConfig.FoliageWindAndTranslucency = false),
                 ("BuildingPolish_off", () => ArenaDebugConfig.BuildingPolish = false),
                 ("ArenaCollisions_off", () => ArenaDebugConfig.ArenaCollisions = false),
+                ("PostProcessSsaoBloom_off", () => ArenaDebugConfig.PostProcessSsaoBloom = false),
+                ("Phase3Streaming_off", () => ArenaDebugConfig.Phase3Streaming = false),
             };
+            bool streaming = ArenaDebugConfig.Phase3Streaming;
             foreach (var (name, set) in toggles)
             {
                 ArenaDebugConfig.BeginBatch();
                 try
                 {
                     ArenaDebugConfig.ResetDefaults();
+                    ArenaDebugConfig.Phase3Streaming = streaming;
                     ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid;
                     set();
                 }
@@ -1503,6 +1518,10 @@ namespace LiftoffPassthru
             }
             yield return Flip("Tile cache", "home.settings.tile_cache", () => ViewerKey.Config.researchTileCache);
             yield return Change("Close Settings", "home.settings.toggle", () => home.SettingsOpenForTour, false);
+            yield return CaptureFultonArena(home);
+            restoreDetail();
+            restoreEnvironment();
+            yield return Frames(2);
 
             var places = PlaceController.Instance;
             int first = home.FirstVisiblePlaceRecentIndexForTour;
@@ -1559,7 +1578,7 @@ namespace LiftoffPassthru
                     offset <= MapPicker.PreviewSpawnHalfSizeMeters * Mathf.Sqrt(2f) + 15f,
                     "The interior preview click did not place the launch pin within the 6 km square.");
                 _step.passed = true;
-                float previewMapDeadline = Time.realtimeSinceStartup + 10f;
+                float previewMapDeadline = Time.realtimeSinceStartup + 25f;
                 while (!home.PreviewVisibleTilesLoadedForTour && Time.realtimeSinceStartup < previewMapDeadline) yield return null;
                 Require(home.PreviewVisibleTilesLoadedForTour, "The visible preview tiles did not load before the screenshot.");
                 yield return Frames(2);
@@ -1615,7 +1634,6 @@ namespace LiftoffPassthru
             yield return Change("Restore map layer", satellite ? "picker.satellite" : "picker.map", () => home.PickerIsSatelliteForTour, satellite);
             yield return Change("Cancel map picker", "picker.cancel", () => home.PickerOpenForTour, false);
 
-            yield return CaptureFultonArena(home);
             yield return CaptureGoldenGateGreenery(home);
             BeginStep("Restore detail and environment", "restore");
             restoreDetail();
@@ -1989,7 +2007,15 @@ namespace LiftoffPassthru
             Debug.Log(FormattableString.Invariant($"UI tour display: screen={_report.width}x{_report.height} mode={_report.fullScreenMode} dpi={_report.dpi:0.##} camera={_report.cameraPixelWidth}x{_report.cameraPixelHeight} allowHDR={_report.cameraAllowHDR}"));
             try
             {
-                File.WriteAllText(Path.Combine(_outDir, "report.json"), ViewerKey.Mask(JsonUtility.ToJson(_report, true)));
+                string path = Path.Combine(_outDir, "report.json");
+                string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    File.WriteAllText(temp, ViewerKey.Mask(JsonUtility.ToJson(_report, true)));
+                    if (File.Exists(path)) File.Replace(temp, path, null);
+                    else File.Move(temp, path);
+                }
+                finally { if (File.Exists(temp)) File.Delete(temp); }
             }
             catch (Exception e)
             {

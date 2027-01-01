@@ -20,8 +20,10 @@ namespace LiftoffPassthru
         private readonly Material _material;
         private readonly List<Mesh> _chunks = new List<Mesh>(4);
 
-        internal ArenaBuildings(RegionGreenery owner, ArenaBuilding[] buildings)
+        internal ArenaBuildings(RegionGreenery owner, ArenaBuilding[] buildings,
+            System.Func<float, float, float> sampleDem = null)
         {
+            if (sampleDem == null && owner != null) sampleDem = owner.SampleArenaDem;
             var shader = Shader.Find("Liftoff/ArenaBuilding");
             if (!shader || !shader.isSupported) throw new InvalidOperationException("Missing arena building shader");
             T Own<T>(T asset) where T : UnityEngine.Object => owner == null ? asset : owner.Own(asset);
@@ -34,7 +36,7 @@ namespace LiftoffPassthru
                 Vector2 center = Vector2.zero;
                 foreach (var p in building.Vertices) center += p;
                 int index = (center.x < 0 ? 0 : 1) + (center.y < 0 ? 0 : 2);
-                (chunks[index] ??= new Chunk()).Add(owner, building);
+                (chunks[index] ??= new Chunk()).Add(sampleDem, building);
             }
             foreach (var chunk in chunks)
                 if (chunk != null && chunk.Indices.Count > 0) _chunks.Add(Own(chunk.Build()));
@@ -198,14 +200,14 @@ namespace LiftoffPassthru
                 End(b, d, -left, true);
             }
 
-            internal void Add(RegionGreenery owner, ArenaBuilding building)
+            internal void Add(Func<float, float, float> sampleDem, ArenaBuilding building)
             {
                 var v = building.Vertices;
                 if (!Triangulate(v, _ring, _cap)) return;
                 float minDem = float.PositiveInfinity, maxDem = float.NegativeInfinity;
                 void Sample(Vector2 p)
                 {
-                    float h = owner == null ? building.BaseDemM + 1.5f : owner.SampleArenaDem(p.x, p.y);
+                    float h = sampleDem?.Invoke(p.x, p.y) ?? (building.BaseDemM + 1.5f);
                     minDem = Mathf.Min(minDem, h);
                     maxDem = Mathf.Max(maxDem, h);
                 }

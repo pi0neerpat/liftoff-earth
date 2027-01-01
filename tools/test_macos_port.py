@@ -1792,7 +1792,7 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("Version = 2;", (liftoff.parent / "Shared/Wire.cs").read_text())
 
     custom_shaders = ("CesiumMatteTerrain", "FpvSky", "PortalWindow", "AtmosphereRim", "GreeneryPlant", "GreeneryPatch",
-                      "ArenaTerrain", "ArenaBuilding", "ArenaRoad", "ArenaFoliage")
+                      "ArenaTerrain", "ArenaBuilding", "ArenaRoad", "ArenaFoliage", "ArenaPostProcess")
 
     def test_builtin_packages_and_quality_settings(self):
         project = self.assets.parent
@@ -2369,7 +2369,9 @@ class SourceChecks(unittest.TestCase):
                       'bool capture = toggle == "" || _arenaSweep;', "const int sampleCount = 10;"):
             self.assertIn(token, fulton)
         sweep = fulton.split("private IEnumerator SweepArena", 1)[1]
-        self.assertEqual(15, len(set(re.findall(r'\("([A-Za-z0-9_]+)", \(\) => ArenaDebugConfig', sweep))))
+        self.assertEqual(17, len(set(re.findall(r'\("([A-Za-z0-9_]+)", \(\) => ArenaDebugConfig', sweep))))
+        for flag in ("PostProcessSsaoBloom", "Phase3Streaming"):
+            self.assertIn(f'("{flag}_off", () => ArenaDebugConfig.{flag} = false)', sweep)
         loop = sweep.split("foreach (var (name, set) in toggles)", 1)[1]
         self.assertLess(loop.index("ResetDefaults()"), loop.index("ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid"))
         self.assertLess(loop.index("ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid"), loop.index("set();"))

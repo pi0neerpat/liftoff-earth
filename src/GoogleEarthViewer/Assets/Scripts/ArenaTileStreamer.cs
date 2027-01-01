@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
-using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
 using CesiumForUnity;
@@ -22,14 +21,7 @@ namespace LiftoffPassthru
         internal const int AtlasMaskRes = GridSide * TileMaskRes, AtlasDemRes = GridSide * (TileDemRes - 1) + 1;
         private const int MaxTextureUploadsPerFrame = 2, Side = TileDemRes - 1, Bytes = 4 * TileMaskRes * TileMaskRes;
         private const double Radius = 6378137, Half = Math.PI * Radius, Rad = Math.PI / 180;
-        private static readonly Func<bool> Phase3 = ResolveToggle();
-        private static Func<bool> ResolveToggle()
-        {
-            var getter = typeof(ArenaDebugConfig).GetProperty("Phase3Streaming",
-                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?.GetGetMethod(true);
-            if (getter == null) return () => true;
-            return (Func<bool>)getter.CreateDelegate(typeof(Func<bool>));
-        }
+        private static bool Phase3() => ArenaDebugConfig.Phase3Streaming;
 
         internal static ArenaTileCoord LatLonToTile(double lat, double lon, int zoom = Zoom)
         {
@@ -78,6 +70,7 @@ namespace LiftoffPassthru
         {
             internal ArenaTileCoord Coord;
             internal float Size, Min, Max;
+            internal int TreeCount;
             internal byte[] Mask, Arena, Extra;
             internal float[] Dem;
             internal Vector3[] Anchors;
@@ -156,6 +149,7 @@ namespace LiftoffPassthru
                 float u = Number(0, 1), v = Number(0, 1);
                 tile.Anchors[i] = new Vector3(u, Number(tile.Min - .01f, tile.Max + .01f), v);
             }
+            tile.TreeCount = trees;
             tile.Plants = new ArenaPlantRecord[trees + shrubs];
             for (int i = 0; i < tile.Plants.Length; i++)
                 tile.Plants[i] = new ArenaPlantRecord(Number(0, 1), Number(0, 1), Number(.001f, 200),
@@ -252,6 +246,7 @@ namespace LiftoffPassthru
         private readonly HashSet<ArenaTileCoord> _failed = new HashSet<ArenaTileCoord>();
         private float _retryAt;
         private readonly Vector4[] _loaded = new Vector4[3];
+        private readonly Plane[] _planes = new Plane[6];
         private Color32[] _scratch;
         private ArenaTileFetcher _fetcher;
         private RegionGreenery _owner;
@@ -268,6 +263,11 @@ namespace LiftoffPassthru
         internal float AtlasDemMin => _front?.Min ?? 0;
         internal float AtlasDemMax => _front?.Max ?? 0;
         internal bool StreamingActive => _front != null && _front.Bits != 0 && Phase3();
+        internal int TotalTrees { get; private set; }
+        internal bool HasDatumFit => _hasDatumFit;
+        internal ArenaTileCoord CenterCoord => _front?.Center ?? default;
+        internal bool ReadyForFocus => StreamingActive && _plane < 0 && !_dirty &&
+            _front.Center.Equals(_center) && _front.Tiles[4] != null && _front.Tiles[4].Coord.Equals(_center);
         internal Matrix4x4 FittedRegionToWorld => _world * Matrix4x4.Translate(Vector3.up * DatumOffset);
         internal Texture2D MaskAtlasTexture => _front?.Planes[0];
         internal Texture2D ArenaMaskAtlasTexture => _front?.Planes[1];
@@ -293,6 +293,7 @@ namespace LiftoffPassthru
             _front = _back = null;
             _scratch = null;
             if (_terrain) Destroy(_terrain);
+            TotalTrees = 0;
             _center = default;
             _plane = -1;
             _dirty = false;
@@ -496,17 +497,21 @@ namespace LiftoffPassthru
         private void Publish()
         {
             (_front, _back) = (_back, _front);
+            if (!_front.Center.Equals(_back.Center)) _nextFit = 0f;
             _plane = -1;
             foreach (var old in _back.Tiles)
                 if (old != null && Array.IndexOf(_front.Tiles, old) < 0) old.Release();
             Array.Clear(_back.Tiles, 0, 9);
+            TotalTrees = 0;
             for (int i = 0; i < 9; i++)
             {
                 var tile = _front.Tiles[i];
                 Debug.Assert(Loaded(i % 3, i / 3) == (tile != null));
                 Debug.Assert(tile == null || tile.Coord.Equals(Key(_front.Center, i)));
                 _loaded[i / 3][i % 3] = tile == null ? 0 : 1;
-                if (tile != null) StitchFloor(tile, i % 3, i / 3);
+                if (tile == null) continue;
+                TotalTrees += tile.TreeCount;
+                StitchFloor(tile, i % 3, i / 3);
             }
             _loaded[0].w = LoadedMask;
             _loaded[1].w = TileSizeM;
@@ -575,7 +580,9 @@ namespace LiftoffPassthru
         }
 
         private Vector3 Offset(int i) => new Vector3((i % 3 - 1) * TileSizeM, 0, (i / 3 - 1) * TileSizeM);
-        private readonly List<float> _deltas = new List<float>(720), _work = new List<float>(720);
+        private const int MaxDatumSamples = 24;
+        private static readonly int[] DatumTileOrder = { 4, 0, 1, 2, 3, 5, 6, 7, 8 };
+        private readonly List<float> _deltas = new List<float>(MaxDatumSamples), _work = new List<float>(MaxDatumSamples);
         private static float Percentile(List<float> sorted, float fraction)
         {
             float index = (sorted.Count - 1) * fraction;
@@ -585,24 +592,41 @@ namespace LiftoffPassthru
 
         private void UpdateDatum()
         {
+            if (_owner != null && _owner.TourDatumLocked)
+            {
+                DatumOffset = _targetDatumOffset = _owner.Stats.datumOffset;
+                _hasDatumFit = true;
+                return;
+            }
+            if (!_hasDatumFit && _owner != null && _owner.Ready && _owner.IsArenaPack)
+            {
+                DatumOffset = _targetDatumOffset = _owner.Stats.datumOffset;
+                _hasDatumFit = true;
+            }
+            if (_owner != null && _owner.Mode == GreeneryMode.Original) return;
             if (Time.unscaledTime >= _nextFit && WorldTiles.Instance && WorldTiles.Instance.IsGreeneryGroundCandidate)
             {
-                _nextFit = Time.unscaledTime + .25f;
                 _deltas.Clear();
                 var center = TileCenterLatLon(_front.Center.X, _front.Center.Y);
                 bool sf = Math.Abs(center.lat - 37.77) < .5 && Math.Abs(center.lon + 122.47) < .5;
-                for (int i = 0; i < 9; i++)
+                int samples = 0;
+                foreach (int i in DatumTileOrder)
                 {
+                    if (samples >= MaxDatumSamples) break;
                     var t = _front.Tiles[i];
                     if (t == null) continue;
-                    foreach (var anchor in t.Anchors)
+                    int stride = Mathf.Max(1, t.Anchors.Length / 4);
+                    for (int j = 0, tileSamples = 0; j < t.Anchors.Length && tileSamples < 4 && samples < MaxDatumSamples; j += stride)
                     {
+                        var anchor = t.Anchors[j];
                         int pixel = 4 * (Mathf.RoundToInt(anchor.z * (TileMaskRes - 1)) * TileMaskRes +
                             Mathf.RoundToInt(anchor.x * (TileMaskRes - 1)));
                         byte surface = t.Arena[pixel];
                         if (surface != 216 && surface != 0 && surface != 64) continue;
                         Vector3 p = _world.MultiplyPoint3x4(Offset(i) +
                             new Vector3((anchor.x - .5f) * TileSizeM, anchor.y, (anchor.z - .5f) * TileSizeM));
+                        tileSamples++;
+                        samples++;
                         if (!WorldTiles.GroundAt(p.x, p.z, out float y, out var normal, 250f, mainOnly: true) ||
                             !(normal.y >= .85f)) continue;
                         p.y = y;
@@ -632,6 +656,7 @@ namespace LiftoffPassthru
                         }
                     }
                 }
+                _nextFit = Time.unscaledTime + (_hasDatumFit ? 4.0f : 1.0f);
             }
             if (Mathf.Abs(_targetDatumOffset - DatumOffset) > .015f)
                 DatumOffset += (_targetDatumOffset - DatumOffset) * (1 - Mathf.Exp(-Time.unscaledDeltaTime / .65f));
@@ -642,11 +667,7 @@ namespace LiftoffPassthru
             active &= StreamingActive;
             _loaded[2].w = active ? 1 : 0;
             Shader.SetGlobalVectorArray("_ArenaLoadedMask", _loaded);
-            if (!active)
-            {
-                Shader.SetGlobalVector("_GreeneryHeightScale", Vector4.zero);
-                return;
-            }
+            if (!active) return;
             Shader.SetGlobalMatrix("_GreeneryWorldToRegion", _inverse);
             Shader.SetGlobalMatrix("_GreeneryRegionToWorld", _world);
             Shader.SetGlobalVector("_GreeneryGrid", new Vector4(1 / (3 * TileSizeM), AtlasMaskRes, AtlasDemRes, 0));
@@ -731,15 +752,13 @@ float ArenaFade3x3(float2 region)
             return p;
         }
 
-        // ArenaBuildings registers assets on RegionGreenery and has no Dispose.
-        // Transfer just this synchronous constructor's additions to the tile.
-        private static readonly FieldInfo Owned = typeof(RegionGreenery).GetField("_owned",
-            BindingFlags.Instance | BindingFlags.NonPublic);
         private void BuildBlocks(Tile t)
         {
-            if (!(Owned?.GetValue(_owner) is List<Object> owned)) return;
+            // Roads already sample t.Dem along the floor mesh's triangle diagonal.
+            Func<float, float, float> sampleTileDem = t.RoadMesh.SampleDem;
+            var owned = _owner.OwnedAssets;
             int start = owned.Count;
-            try { t.Blocks = new ArenaBuildings(_owner, t.Buildings); }
+            try { t.Blocks = new ArenaBuildings(_owner, t.Buildings, sampleTileDem); }
             catch (Exception ex) { Debug.LogWarning("Arena buildings unavailable: " + ex.Message); }
             finally
             {
@@ -753,8 +772,13 @@ float ArenaFade3x3(float2 region)
             }
         }
 
-        internal void Draw(Camera camera, Vector4 sunDir, GreeneryMode mode)
+        internal void Draw(Camera camera, Vector4 sunDir, GreeneryMode mode) =>
+            Draw(camera, sunDir, mode, out _, out _, out _, out _);
+
+        internal void Draw(Camera camera, Vector4 sunDir, GreeneryMode mode,
+            out int drawCalls, out int treesDrawn, out int shrubsDrawn, out int grassDrawn)
         {
+            drawCalls = treesDrawn = shrubsDrawn = grassDrawn = 0;
             if (!StreamingActive || !camera || (mode != GreeneryMode.ArenaHybrid && mode != GreeneryMode.ArenaModular)) return;
             if (!_terrain)
             {
@@ -763,21 +787,38 @@ float ArenaFade3x3(float2 region)
                 _terrain = new Material(shader);
             }
             Shader.SetGlobalFloat("_GreeneryMode", (float)mode);
+            _terrain.SetVector("_SunDir", sunDir);
             ArenaRoads.SyncGlobalFlags();
             Matrix4x4 fitted = FittedRegionToWorld;
+            GeometryUtility.CalculateFrustumPlanes(camera, _planes);
+            Vector3 eye = camera.transform.position;
+            float halfWidth = TileSizeM * 0.5f + 16f;
             for (int i = 0; i < 9; i++)
             {
                 var t = _front.Tiles[i];
                 if (t == null) continue;
+                Vector3 offset = Offset(i);
+                Vector3 center = offset + new Vector3(0, 0.5f * (t.Min + t.Max), 0);
+                float halfHeight = 0.5f * (t.Max - t.Min) + 80f;
+                // Project all three half-axes so rotation cannot shrink the enclosing bounds.
+                var extent = new Vector3(
+                    (Mathf.Abs(fitted.m00) + Mathf.Abs(fitted.m02)) * halfWidth + Mathf.Abs(fitted.m01) * halfHeight,
+                    (Mathf.Abs(fitted.m10) + Mathf.Abs(fitted.m12)) * halfWidth + Mathf.Abs(fitted.m11) * halfHeight,
+                    (Mathf.Abs(fitted.m20) + Mathf.Abs(fitted.m22)) * halfWidth + Mathf.Abs(fitted.m21) * halfHeight);
+                var worldBounds = new Bounds(fitted.MultiplyPoint3x4(center), 2 * extent);
+                if (!GeometryUtility.TestPlanesAABB(_planes, worldBounds)) continue;
+
                 Graphics.DrawMesh(t.Floor, fitted, _terrain, 0, camera, 0, null, ShadowCastingMode.Off,
                     ArenaDebugConfig.ShadowQualityLevel > 0, null, LightProbeUsage.Off);
+                drawCalls++;
                 var scale = new Vector3(TileSizeM / t.Size, 1, TileSizeM / t.Size);
-                Matrix4x4 local = fitted * Matrix4x4.TRS(Offset(i), Quaternion.identity, scale);
+                Matrix4x4 local = fitted * Matrix4x4.TRS(offset, Quaternion.identity, scale);
                 if (t.RoadMesh == null)
                 {
                     t.RoadMesh = new ArenaRoads(_owner, t.Arena, TileMaskRes, t.Dem, TileDemRes, t.Size, t.Roads, t.Crossings);
                     t.Props = new ArenaProps(t.RoadMesh);
-                    if (t.Plants.Length > 0) t.Foliage = FoliageLibrary.TryCreate(out _);
+                    if (t.Plants.Length > 0 || (t.Mask != null && t.Arena != null))
+                        t.Foliage = FoliageLibrary.TryCreate(out _);
                     if (t.Foliage != null)
                     {
                         var inputs = new FoliagePlantInput[t.Plants.Length];
@@ -790,11 +831,19 @@ float ArenaFade3x3(float2 region)
                                 (FoliageBiome)p.Meta.BiomeId, (FoliageLeafType)p.Meta.LeafType, p.Meta.Species);
                         }
                         t.Foliage.SetPlants(inputs, t.Size, local);
+                        t.Foliage.SetGrassTufts(FoliageLibrary.GenerateParkGrass(t.Mask, t.Arena, t.Dem,
+                            TileMaskRes, TileDemRes, t.Size, true), local);
                         t.LastLocal = local;
                     }
                 }
-                t.RoadMesh.Draw(local, camera, sunDir);
-                t.Props.Draw(local, camera, sunDir);
+                drawCalls += t.RoadMesh.Draw(local, camera, sunDir);
+                if (worldBounds.SqrDistance(new Vector3(eye.x, worldBounds.center.y, eye.z)) <= 340f * 340f)
+                    drawCalls += t.Props.Draw(local, camera, sunDir);
+                if (_owner != null && mode == GreeneryMode.ArenaModular && t.Buildings.Length > 0)
+                {
+                    if (t.Assets == null) BuildBlocks(t);
+                    if (t.Blocks != null) drawCalls += t.Blocks.Draw(local, camera, sunDir);
+                }
                 if (t.Foliage != null)
                 {
                     if (t.LastLocal != local)
@@ -803,16 +852,15 @@ float ArenaFade3x3(float2 region)
                         t.LastLocal = local;
                     }
                     if (ArenaDebugConfig.FoliageMode != 2) t.Foliage.Draw(camera, 650, 320, local);
-                }
-                if (_owner != null && mode == GreeneryMode.ArenaModular && t.Buildings.Length > 0)
-                {
-                    if (t.Assets == null) BuildBlocks(t);
-                    t.Blocks?.Draw(local, camera, sunDir);
+                    else continue;
+                    drawCalls += t.Foliage.LastDrawCalls;
+                    treesDrawn += t.Foliage.LastTreesDrawn;
+                    shrubsDrawn += t.Foliage.LastShrubsDrawn;
+                    grassDrawn += t.Foliage.LastGrassDrawn;
                 }
             }
         }
 
-        // ArenaCollisionSnapshot is rectangular. Consumers must check LoadedMask for holes.
         internal ArenaCollisionSnapshot BuildCollisionSnapshot()
         {
             if (!StreamingActive) return null;
@@ -842,7 +890,7 @@ float ArenaFade3x3(float2 region)
                 }
             }
             return new ArenaCollisionSnapshot(_front.Center.ResourcePath + "/" + LoadedMask, TileSizeM * 3,
-                AtlasDemRes, AtlasMaskRes, 8, (float[])_front.Dem.Clone(), mask, buildings.ToArray(), trees.ToArray());
+                AtlasDemRes, AtlasMaskRes, 8, (float[])_front.Dem.Clone(), mask, buildings.ToArray(), trees.ToArray(), LoadedMask);
         }
 
         internal string GetStatusSummary()

@@ -18,7 +18,7 @@ Shader "Liftoff/CesiumMatteTerrain"
         {
             Tags { "LightMode"="ForwardBase" }
             CGPROGRAM
-            #pragma multi_compile_fwdbase
+            #pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap novertexlight
             #pragma target 3.0
             #pragma vertex vert
             #pragma fragment frag

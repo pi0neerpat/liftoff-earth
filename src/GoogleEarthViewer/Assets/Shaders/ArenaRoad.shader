@@ -50,7 +50,7 @@ Shader "Liftoff/ArenaRoad"
             #pragma target 3.0
             #pragma vertex vert
             #pragma fragment frag
-            #pragma multi_compile_fwdbase
+            #pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap novertexlight
             #pragma multi_compile_instancing
             #include "AutoLight.cginc"
             #include "ArenaLighting.cginc"
@@ -131,13 +131,13 @@ Shader "Liftoff/ArenaRoad"
                 float3 n = normalize(i.normal);
                 float3 view = normalize(_WorldSpaceCameraPos-i.worldPos);
                 half3 baseColor;
-                float rough = .78, metal = 0, emission = 0, ao = 1;
+                float rough = .78, metallic = 0, emission = 0, ao = 1;
                 if (_SurfaceKind == 4)
                 {
                     baseColor = propColor.rgb;
                     ao = lerp(1.0,saturate(i.color.a),1.0);
                     float4 paramsPbr = UNITY_ACCESS_INSTANCED_PROP(Props,_PropParams);
-                    metal = paramsPbr.x; rough = paramsPbr.y; emission = paramsPbr.z;
+                    metallic = paramsPbr.x; rough = paramsPbr.y; emission = paramsPbr.z;
                     if (paramsPbr.w > .5)
                     {
                         float2 steel = float2(p.x+.65*p.y,i.worldPos.y)*24;
@@ -266,10 +266,10 @@ Shader "Liftoff/ArenaRoad"
                 float a2 = rough*rough*rough*rough;
                 float den = nh*nh*(a2-1)+1;
                 float k = (rough+1)*(rough+1)*.125;
-                float3 f0 = lerp(float3(.04,.04,.04),baseColor,metal);
+                float3 f0 = lerp(float3(.04,.04,.04),baseColor,metallic);
                 float3 f = f0+(1-f0)*pow(max(1e-5, 1-saturate(dot(view,h))),5);
                 float3 spec = f*a2/(4*UNITY_PI*den*den*lerp(nv,1,k)*lerp(nl,1,k));
-                float3 diffuse = baseColor * (1 - metal);
+                float3 diffuse = baseColor * (1 - metallic);
                 float3 lit = diffuse * ArenaEvalHemisphere(n) * .69
                     + (diffuse + spec) * _ArenaSunColor.rgb * nl * sunVisibility
                     + ArenaEvalSkyIbl(n, view, rough);

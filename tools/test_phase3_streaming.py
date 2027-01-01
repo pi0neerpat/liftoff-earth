@@ -232,6 +232,41 @@ class ViewerContracts(unittest.TestCase):
                       "MaxTextureUploadsPerFrame", "Task.Run", "_hasDatumFit", "Reproject", "BuildCollisionSnapshot"):
             self.assertIn(token, streamer)
 
+    def test_streaming_integration(self):
+        streamer = SCRIPTS[1].read_text()
+        region = (ASSETS / "Scripts/RegionGreenery.cs").read_text()
+        tour = (ASSETS / "Scripts/UiTourRunner.cs").read_text()
+        shader = (ASSETS / "Shaders/GreeneryCommon.cginc").read_text()
+        fade = streamer.split("float side = _ArenaLoadedMask", 1)[1].split('}";', 1)[0]
+        self.assertIn("float side = _ArenaLoadedMask" + fade, shader)
+        self.assertIn("if (_ArenaLoadedMask[2].w < 0.5)", shader)
+        for token in ("ArenaDebugConfig.Phase3Streaming", "_front.Tiles[4].Coord.Equals(_center)",
+                      "_plane < 0 && !_dirty", "_owner.TourDatumLocked", "sampleTileDem = t.RoadMesh.SampleDem",
+                      "new ArenaBuildings(_owner, t.Buildings, sampleTileDem)", '_terrain.SetVector("_SunDir", sunDir)',
+                      "t.Mask != null && t.Arena != null", "FoliageLibrary.GenerateParkGrass(t.Mask, t.Arena",
+                      "drawCalls += t.Foliage.LastDrawCalls", "grassDrawn += t.Foliage.LastGrassDrawn"):
+            self.assertIn(token, streamer)
+        for token in ("AddComponent<ArenaTileStreamer>()", "_streamer.UpdateStreaming(geo,",
+                      "_streamer.BindShaderGlobals(true)", "_streamer.BindShaderGlobals(false)",
+                      "_lastStreamCollisionKey.Value.center.Equals(_streamer.CenterCoord)",
+                      "_lastStreamCollisionKey.Value.mask != _streamer.LoadedMask",
+                      "ArenaCollisionProvider.SetSnapshot(_packSnapshot)", "_stats.treesTotal = _streamer.TotalTrees",
+                      "FoliageLibrary.GenerateParkGrass(_pack.Mask, _pack.ArenaMask"):
+            self.assertIn(token, region)
+        self.assertEqual(region.count("_streamer.BuildCollisionSnapshot()"), 1)
+        west = tour.split('const string west = "sf_multitile_west"', 1)[1].split("yield return CaptureSettledArena", 1)[0]
+        self.assertIn("Time.realtimeSinceStartup + 6f", west)
+        self.assertIn("!ArenaTileStreamer.Instance.ReadyForFocus", west)
+        self.assertIn("File.Replace(temp, path, null)", tour)
+
+    def test_tile_draw_culling(self):
+        draw = SCRIPTS[1].read_text().split("internal void Draw(", 1)[1].split("internal ArenaCollisionSnapshot", 1)[0]
+        self.assertLess(draw.index("CalculateFrustumPlanes(camera, _planes)"), draw.index("for (int i = 0; i < 9; i++)"))
+        self.assertLess(draw.index("if (!GeometryUtility.TestPlanesAABB(_planes, worldBounds)) continue;"),
+                        draw.index("Graphics.DrawMesh(t.Floor"))
+        self.assertRegex(draw, r"worldBounds\.SqrDistance\(new Vector3\(eye\.x, worldBounds\.center\.y, eye\.z\)\)"
+                               r" <= 340f \* 340f\)\s*drawCalls \+= t\.Props\.Draw")
+
     def test_streaming_guards(self):
         fetcher, streamer = (" ".join(p.read_text().split()) for p in SCRIPTS)
         self.assertIn("Path.Combine(PlatformPaths.DataRoot(", fetcher)

@@ -95,13 +95,15 @@ namespace LiftoffPassthru
 
             var region = RegionGreenery.Instance;
             bool ready = region && region.Ready;
-            if (ready && !_ready) SyncMode();
+            if (ready && !_ready && !UiTourRunner.Active) SyncMode();
             _ready = ready;
             if (!KeyPrompt.Active && !HomeMenu.Typing && Input.GetKeyDown(KeyCode.F8)) Toggle();
             if (_open && Time.unscaledTime >= _nextRefresh) Refresh();
         }
 
         private static bool HasSamples(ProfilerRecorder recorder) => recorder.Valid && recorder.Count > 0;
+
+        private float _perfHeight;
 
         private void Refresh()
         {
@@ -114,20 +116,19 @@ namespace LiftoffPassthru
             float p95 = _sorted[Mathf.Max(0, Mathf.CeilToInt(_count * 0.95f) - 1)];
             _text.Clear();
             _text.AppendFormat("{0:0} FPS    avg {1:0.0} ms    p95 {2:0.0} ms\n", avg > 0 ? 1000f / avg : 0, avg, p95);
+            _perfHeight = 60f;
             if (HasSamples(_draws) && HasSamples(_passes) && HasSamples(_triangles))
             {
+                _perfHeight = 94f;
                 _text.Append("Draw Calls  ").Append(_draws.LastValue).Append("     SetPass  ").Append(_passes.LastValue);
-                _text.Append("\nTriangles  ").Append(_triangles.LastValue);
+                _text.Append("\nTriangles  ").Append(_triangles.LastValue).Append('\n');
             }
-            else
-            {
-                var region = RegionGreenery.Instance;
-                var world = WorldTiles.Instance;
-                var stats = region ? region.Stats : default;
-                _text.Append("Arena Calls  ").Append(stats.drawCalls).Append("     Tiles  ").Append(world ? world.ActiveTileCount : 0);
-                _text.Append("\nTrees  ").Append(stats.treesDrawn).Append("   Shrubs  ").Append(stats.shrubsDrawn)
-                    .Append("   Grass  ").Append(stats.grassDrawn);
-            }
+            var region = RegionGreenery.Instance;
+            var world = WorldTiles.Instance;
+            var stats = region ? region.Stats : default;
+            _text.Append("Arena Calls  ").Append(stats.drawCalls).Append("     Tiles  ").Append(world ? world.ActiveTileCount : 0);
+            _text.Append("\nTrees  ").Append(stats.treesDrawn).Append("   Shrubs  ").Append(stats.shrubsDrawn)
+                .Append("   Grass  ").Append(stats.grassDrawn);
             _perf = _text.ToString();
         }
 
@@ -187,7 +188,7 @@ namespace LiftoffPassthru
                 EnsureStyles();
                 GUI.depth = -10;
                 const float margin = 12f, width = 304f, top = 34f, header = 36f;
-                const float contentHeight = 60f + 4 * 49f + 10 * 28f + 40f;
+                float contentHeight = _perfHeight + 4 * 49f + 10 * 28f + 40f;
                 float h = ViewerUi.Height;
                 float bottom = HomeMenu.Paused ? h - margin - HomeMenu.HotkeysHeight - margin : h - 140f;
                 float height = Mathf.Min(header + contentHeight, bottom - top);
@@ -205,8 +206,8 @@ namespace LiftoffPassthru
                 var viewport = new Rect(panelRect.x + 10, top + header, width - 20, height - header);
                 float w = viewport.width - (viewport.height < contentHeight ? 20f : 0f);
                 _scroll = GUI.BeginScrollView(viewport, _scroll, new Rect(0, 0, w, contentHeight));
-                GUI.Label(new Rect(0, 0, w, 56), _perf, _label);
-                float y = 60;
+                GUI.Label(new Rect(0, 0, w, _perfHeight - 4), _perf, _label);
+                float y = _perfHeight;
                 var next = (ArenaMode)Choices(ref y, w, "Arena Mode", Modes, (int)ArenaDebugConfig.Mode);
                 if (next != ArenaDebugConfig.Mode)
                 {

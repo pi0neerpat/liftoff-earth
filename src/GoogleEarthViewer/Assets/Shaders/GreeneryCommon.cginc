@@ -71,11 +71,33 @@ float4 ArenaMaskPoint(float2 uv)
     return tex2D(_ArenaMaskTex, center / maskRes);
 }
 
+float4 _ArenaLoadedMask[3];
+bool ArenaLoaded(int2 cell)
+{
+    float4 row = cell.y == 0 ? _ArenaLoadedMask[0] : cell.y == 1 ? _ArenaLoadedMask[1] : _ArenaLoadedMask[2];
+    float loaded = cell.x == 0 ? row.x : cell.x == 1 ? row.y : row.z;
+    return all(cell >= 0) && all(cell < 3) && loaded > 0.5;
+}
 float ArenaFade(float2 region)
 {
-    float halfSize = 0.5 / _GreeneryGrid.x;
-    float edgeDist = min(halfSize - abs(region.x), halfSize - abs(region.y));
-    return smoothstep(0.0, 25.0, edgeDist);
+    if (_ArenaLoadedMask[2].w < 0.5)
+    {
+        float halfSize = 0.5 / _GreeneryGrid.x;
+        float edgeDist = min(halfSize - abs(region.x), halfSize - abs(region.y));
+        return smoothstep(0.0, 25.0, edgeDist);
+    }
+    float side = _ArenaLoadedMask[1].w;
+    float2 grid = region / side + 1.5;
+    int2 cell = (int2)floor(grid);
+    if (!ArenaLoaded(cell)) return 0;
+    float2 local = frac(grid) - 0.5;
+    int2 toward = int2(local.x < 0 ? -1 : 1, local.y < 0 ? -1 : 1);
+    float2 d = (0.5 - abs(local)) * side;
+    float gap = 25;
+    if (!ArenaLoaded(cell + int2(toward.x,0))) gap = min(gap,d.x);
+    if (!ArenaLoaded(cell + int2(0,toward.y))) gap = min(gap,d.y);
+    if (!ArenaLoaded(cell + toward)) gap = min(gap,length(d));
+    return smoothstep(0,25,gap);
 }
 
 float ArenaDistance(float g)

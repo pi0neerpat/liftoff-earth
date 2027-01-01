@@ -368,14 +368,16 @@ class SourceContracts(unittest.TestCase):
         self.assertLess(tour.index("yield return CaptureFultonArena(home)"), tour.index("yield return CaptureGoldenGateGreenery(home)"))
         views = tour.split("yield return SweepArena(region, pose);", 1)[1].split("private IEnumerator Tour(", 1)[0]
         self.contains(views, "ArenaDebugConfig.ResetDefaults()", "region.SetMode(GreeneryMode.ArenaHybrid)",
-                      "WaitForMapFullyLoaded(15f)", "WaitForMapFullyLoaded(25f)", '"sf_multitile_west"',
+                      "WaitForMapFullyLoaded(Mathf.Min(28f, RemainingSeconds))", '"sf_multitile_west"',
+                      "westTimeout = Mathf.Min(45f, RemainingSeconds)", "westDeadline = Time.realtimeSinceStartup + westTimeout",
+                      "WaitForMapFullyLoaded(westTimeout)",
                       "if (WorldTiles.GroundAt(worldEye.x, worldEye.z", "mainOnly: true", "frame.inverse",
                       "westEdgeDem + 18f", "-750f", "-685f", "dx = -0.70710678f", "dz = 0.70710678f",
                       "220f + dx * d, eyeY, -180f + dz * d", "220f, 9f, -180f, 54f",
                       "eye.y = localEyeGround + 5f", "aim.y = localEyeGround + 6f",
                       "if (WorldTiles.GroundAt(worldAim.x, worldAim.z", "Mathf.Abs(localAimGround - localEyeGround) <= 8f",
                       "aim.y = localAimGround + 6f", "eye.y = westEdgeDem + 5f", "aim.y = westEdgeDem + 6f",
-                      "Mathf.Max(8f, Mathf.Min(12f, westDeadline - Time.realtimeSinceStartup))")
+                      "Mathf.Max(10f, Mathf.Min(18f, westDeadline - Time.realtimeSinceStartup))")
         for direction, x, z, aim_x, aim_z in (("n", -12, 340, -12, 300), ("e", 36, 185, -4, 185),
                                                ("s", -12, 128, -12, 168), ("w", -60, 185, -20, 185)):
             self.assertIn(f'"fulton_bldg_{direction}", FultonAimPose(region, {x}f, 7.5f, {z}f, '

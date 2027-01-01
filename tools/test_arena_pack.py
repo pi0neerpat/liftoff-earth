@@ -206,8 +206,9 @@ class ArenaTests(unittest.TestCase):
     def test_modular_grade_relief_and_materials(self):
         assets = Path(__file__).resolve().parents[1]/"src/GoogleEarthViewer/Assets"
         buildings = (assets/"Scripts/ArenaBuildings.cs").read_text()
-        for token in ("ArenaBuildings(RegionGreenery owner, ArenaBuilding[] buildings)",
-                      "owner.SampleArenaDem(p.x, p.y)", "building.BaseDemM + 1.5f",
+        for token in ("ArenaBuildings(RegionGreenery owner, ArenaBuilding[] buildings,",
+                      "Func<float, float, float> sampleDem = null", "sampleDem = owner.SampleArenaDem",
+                      "sampleDem?.Invoke(p.x, p.y)", "building.BaseDemM + 1.5f",
                       "Sample(v[i])", "Sample((v[i] + v[j]) * 0.5f)", "grade = maxDem + 0.06f",
                       "foundationBottom = Mathf.Min(building.BaseDemM, minDem - 2.0f)",
                       "grade + Mathf.Max(3.6f, building.HeightM)", "roof = top - 0.50f",
@@ -253,7 +254,11 @@ class ArenaTests(unittest.TestCase):
         self.assertIn("guid: " + guid, mat)
         self.assertIn("m_EnableInstancingVariants: 1", mat)
         self.assertIn("_SurfaceKind: 4", mat)
-        self.assertIn('Resources.Load<Material>("ArenaPropInstanced")', (assets/"Scripts/ArenaProps.cs").read_text())
+        props = (assets/"Scripts/ArenaProps.cs").read_text()
+        self.assertIn('Resources.Load<Material>("ArenaPropInstanced")', props)
+        for token in ("Vector3.Dot(delta, camFwd) < -10f", "0 => 320f", "1 => 150f", "2 => 160f",
+                      "_ => 280f", "shadows && (kind == 0 || kind >= 3)", "d <= 65f * 65f"):
+            self.assertIn(token, props)
         terrain = (assets/"Shaders/ArenaTerrain.shader").read_text()
         for edge in (32, 96, 152, 196, 236):
             self.assertIn(f"step({edge}.0, codes)", terrain)

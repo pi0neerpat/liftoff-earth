@@ -96,11 +96,13 @@ namespace LiftoffPassthru
         internal GreeneryMode Mode { get; private set; }
         internal bool AtSite { get; private set; }
         internal bool Ready { get; private set; }
-        internal bool FitCurrent => Ready && !_refit && _fitRevision == WorldTiles.Instance.GreeneryGeometryRevision;
+        internal bool FitCurrent => _lastStreamCollisionKey.HasValue || (_pack == null && _streamAvailable)
+            ? _streamer.ReadyForFocus && _streamer.HasDatumFit
+            : Ready && !_refit && _fitRevision == WorldTiles.Instance.GreeneryGeometryRevision;
         internal bool TourDatumLocked { get; set; }
         internal GreeneryStats Stats => _stats;
-        internal bool PackAvailable => _cells != null && !_failed;
-        internal bool IsArenaPack => _pack != null && _pack.IsArena;
+        internal bool PackAvailable => _cells != null || _streamAvailable;
+        internal bool IsArenaPack => _lastStreamCollisionKey.HasValue || (_pack?.IsArena ?? _streamAvailable);
         internal ArenaMode ActiveArenaMode => ArenaDebugConfig.FromGreeneryMode(Mode);
         internal int PackVersion => _pack?.Version ?? 0;
         internal float PackSizeM => _pack?.Size ?? 0f;
@@ -125,6 +127,7 @@ namespace LiftoffPassthru
         internal string TourPack { get; set; }
         internal bool HasPackNamed(string id) => _packs.Exists(p => p.Id == id);
         internal float SampleArenaDem(float eastM, float northM) =>
+            _pack == null ? (_streamAvailable ? _streamer.SampleArenaDem(eastM, northM) : 0f) :
             _pack.Sample(Mathf.Clamp01(.5f + eastM / _pack.Size), Mathf.Clamp01(.5f + northM / _pack.Size));
         private int ArenaPixel(float eastM, float northM)
         {
@@ -161,6 +164,7 @@ namespace LiftoffPassthru
         }
 
         internal string Status => ResearchTileCacheHost.Enabled ? "Turn off Tile cache in Home"
+            : _streamAvailable && (_pack == null || _lastStreamCollisionKey.HasValue) ? _streamer.GetStatusSummary()
             : _failed ? "Greenery unavailable" : !AtSite ? "Outside greenery area"
             : Ready ? _readyText : "Preparing ground...";
 
@@ -169,16 +173,23 @@ namespace LiftoffPassthru
             get
             {
                 var world = WorldTiles.Instance;
-                if (AtSite && world && world.Georeference) RefreshFrame(world.Georeference);
+                if (_pack == null) return _streamAvailable ? _streamer.FittedRegionToWorld : _fitted;
+                if (_cells != null && world && world.Georeference) RefreshFrame(world.Georeference);
                 return _fitted;
             }
         }
 
+        // Tour poses stay in pack coordinates even when collisions use a moving atlas.
+        internal Matrix4x4 CollisionFrame => _lastStreamCollisionKey.HasValue ? _streamer.FittedRegionToWorld : FittedRegionToWorld;
+
         internal void SetMode(GreeneryMode mode)
         {
             if (mode == GreeneryMode.Original) Mode = mode;
-            else if (Ready && (IsArenaPack ? mode == GreeneryMode.ClipExG || mode == GreeneryMode.ArenaModular ||
-                mode == GreeneryMode.ArenaHybrid : (uint)mode <= 3)) Mode = mode;
+            else if (mode == GreeneryMode.ArenaHybrid || mode == GreeneryMode.ArenaModular)
+            {
+                if (_streamAvailable || (_packReady && IsArenaPack)) Mode = mode;
+            }
+            else if (_packReady && (IsArenaPack ? mode == GreeneryMode.ClipExG : (uint)mode <= 3)) Mode = mode;
         }
 
         private const int MaskRes = 1024, DemRes = 257, MaskBytes = MaskRes * MaskRes * 4;
@@ -196,6 +207,11 @@ namespace LiftoffPassthru
             WorldToRegion = Shader.PropertyToID("_GreeneryWorldToRegion"), RegionToWorld = Shader.PropertyToID("_GreeneryRegionToWorld"),
             Tint = Shader.PropertyToID("_PlantTint"), SunDir = Shader.PropertyToID("_SunDir");
 
+        private ArenaTileStreamer _streamer;
+        private bool _streamAvailable, _packReady;
+        private float _packDatum;
+        private ArenaCollisionSnapshot _packSnapshot;
+        private (ArenaTileCoord center, int mask)? _lastStreamCollisionKey;
         private Pack _pack;
         private RegionFrame _frame;
         private Matrix4x4 _fitted;
@@ -212,11 +228,11 @@ namespace LiftoffPassthru
         private ArenaRoads _roads;
         private ArenaProps _props;
         private Material _patch;
-        private readonly List<UnityEngine.Object> _owned = new List<UnityEngine.Object>();
+        internal readonly List<UnityEngine.Object> OwnedAssets = new List<UnityEngine.Object>();
 
         internal T Own<T>(T asset) where T : UnityEngine.Object
         {
-            _owned.Add(asset);
+            OwnedAssets.Add(asset);
             return asset;
         }
 
@@ -351,6 +367,7 @@ namespace LiftoffPassthru
         private void Awake()
         {
             Instance = this;
+            _streamer = gameObject.AddComponent<ArenaTileStreamer>();
             ArenaDebugConfig.OnChanged += ApplyArenaMode;
             foreach (string path in PackPaths)
             {
@@ -367,6 +384,8 @@ namespace LiftoffPassthru
 
         private Pack SelectPack(CesiumGeoreference geo)
         {
+            // A tour can move the camera beyond a pack without changing its pose origin.
+            if (TourPack != null && _pack?.Id == TourPack) return _pack;
             var center = geo.ellipsoid.LongitudeLatitudeHeightToCenteredFixed(new double3(geo.longitude, geo.latitude, 0));
             Pack best = null;
             double nearest = double.MaxValue;
@@ -391,10 +410,15 @@ namespace LiftoffPassthru
             Debug.LogWarning("Greenery unavailable for this pack. Check the GRPK and rendering support. " + e.Message);
         }
 
-        private void OnDisable() => Release();
+        private void OnDisable()
+        {
+            if (_streamer) _streamer.enabled = false;
+            Release();
+        }
         private void OnDestroy()
         {
             ArenaDebugConfig.OnChanged -= ApplyArenaMode;
+            if (_streamer) Destroy(_streamer);
             Release();
             if (Instance == this) Instance = null;
         }
@@ -411,6 +435,10 @@ namespace LiftoffPassthru
             _arenaMask = _arenaExtra = null;
             Shader.SetGlobalFloat(ArenaSdfRange, 8f);
             ArenaCollisionProvider.ClearSnapshot();
+            _lastStreamCollisionKey = null;
+            _packSnapshot = null;
+            _streamAvailable = _packReady = false;
+            _packDatum = 0;
             _props?.Dispose();
             _props = null;
             _roads?.Dispose();
@@ -427,8 +455,8 @@ namespace LiftoffPassthru
             _stableSince = -1;
             _nextSample = 0;
             _refit = true;
-            foreach (var asset in _owned) Destroy(asset);
-            _owned.Clear();
+            foreach (var asset in OwnedAssets) Destroy(asset);
+            OwnedAssets.Clear();
             _cells = null;
             _grass = null;
             _models = null;
@@ -448,32 +476,106 @@ namespace LiftoffPassthru
 
         private void LateUpdate()
         {
-            if (_failed) return;
             try
             {
                 var world = WorldTiles.Instance;
                 var geo = world ? world.Georeference : null;
-                var selected = geo && !world.IsMoon ? SelectPack(geo) : null;
-                bool usable = selected != null && world.Tileset && !ResearchTileCacheHost.Enabled && !ViewerBoot.IsQuitting;
-                if (_pack != selected || (_cells != null && (!usable || _epoch != world.LoadStartedAt))) Release();
+                bool earth = geo && !world.IsMoon && !ResearchTileCacheHost.Enabled && !ViewerBoot.IsQuitting;
+                if (!_camera) _camera = Camera.main;
+                if (_streamer.enabled != earth) _streamer.enabled = earth;
+                if (earth) _streamer.UpdateStreaming(geo, _camera ? _camera.transform.position : Vector3.zero, this);
+
+                var selected = earth && !_failed ? SelectPack(geo) : null;
+                bool usable = selected != null && world.Tileset;
+                if (_pack != selected || (_cells != null && (!usable || _epoch != world.LoadStartedAt)))
+                {
+                    var previous = Mode;
+                    Release();
+                    if (_streamer.StreamingActive && (previous == GreeneryMode.ArenaHybrid || previous == GreeneryMode.ArenaModular))
+                        Mode = previous;
+                }
                 _pack = selected;
                 AtSite = selected != null;
-                if (!usable) return;
-                if (_cells == null)
+                Ready = _packReady;
+                _stats.datumOffset = _packDatum;
+                if (usable)
                 {
-                    _epoch = world.LoadStartedAt;
-                    Prepare();
+                    if (_cells == null)
+                    {
+                        _epoch = world.LoadStartedAt;
+                        Prepare();
+                    }
+                    RefreshFrame(geo);
+                    UpdateFit(world);
                 }
-                RefreshFrame(geo);
-                UpdateFit(world);
+
+                _streamAvailable = _streamer.StreamingActive;
+                AtSite |= _streamAvailable;
+                if (_pack == null && _streamAvailable)
+                {
+                    Ready = _streamer.HasDatumFit;
+                    _stats.datumOffset = _streamer.DatumOffset;
+                }
+                bool streamingArena = _streamer != null && _streamer.StreamingActive &&
+                    (Mode == GreeneryMode.ArenaHybrid || Mode == GreeneryMode.ArenaModular);
                 _stats.treesDrawn = _stats.shrubsDrawn = _stats.grassDrawn = _stats.drawCalls = 0;
-                if (!_camera) _camera = Camera.main;
-                bool active = Ready && Mode != GreeneryMode.Original && _camera && _camera.enabled && !HomeMenu.Open;
+                bool visible = _camera && _camera.enabled && !HomeMenu.Open;
+                if (streamingArena)
+                {
+                    Ready = _streamer.HasDatumFit;
+                    _streamer.BindShaderGlobals(true);
+                    Shader.SetGlobalFloat(ModeId, Ready && visible ? (float)Mode : 0);
+                    if (!_lastStreamCollisionKey.HasValue ||
+                        !_lastStreamCollisionKey.Value.center.Equals(_streamer.CenterCoord) ||
+                        _lastStreamCollisionKey.Value.mask != _streamer.LoadedMask)
+                    {
+                        ArenaCollisionProvider.SetSnapshot(_streamer.BuildCollisionSnapshot());
+                        _lastStreamCollisionKey = (_streamer.CenterCoord, _streamer.LoadedMask);
+                    }
+                    _stats.datumOffset = _streamer.DatumOffset;
+                    _stats.treesTotal = _streamer.TotalTrees;
+                    if (Ready && visible)
+                    {
+                        var sun = RenderSettings.sun;
+                        Vector4 light = sun ? -sun.transform.forward : Vector3.up;
+                        _streamer.Draw(_camera, light, Mode, out int dc, out int td, out int sd, out int gd);
+                        _stats.drawCalls = dc;
+                        _stats.treesDrawn = td;
+                        _stats.shrubsDrawn = sd;
+                        _stats.grassDrawn = gd;
+                    }
+                    return;
+                }
+
+                _streamer.BindShaderGlobals(false);
+                if (_lastStreamCollisionKey.HasValue)
+                {
+                    ArenaCollisionProvider.SetSnapshot(_packSnapshot);
+                    _lastStreamCollisionKey = null;
+                    if (usable) BindPackGlobals();
+                }
+                _stats.treesTotal = usable ? _pack.Trees : _streamer.TotalTrees;
+                bool active = usable && Ready && Mode != GreeneryMode.Original && visible &&
+                    (IsArenaPack || (uint)Mode < (uint)GreeneryMode.ArenaModular);
                 Shader.SetGlobalFloat(ModeId, active ? (float)Mode : 0);
+                if (!usable) return;
                 Shader.SetGlobalVector(HeightScale, new Vector4(_pack.Min, _pack.Range, _stats.datumOffset, active ? 1 : 0));
                 if (active) Draw();
             }
             catch (Exception e) { Fail(e); }
+        }
+
+        private void BindPackGlobals()
+        {
+            Shader.SetGlobalMatrix(WorldToRegion, _frame.ToRegion);
+            Shader.SetGlobalMatrix(RegionToWorld, _frame.ToWorld);
+            Shader.SetGlobalTexture(MaskTex, _mask);
+            Shader.SetGlobalTexture(HeightTex, _height);
+            Shader.SetGlobalVector(Grid, new Vector4(1f / _pack.Size, MaskRes, DemRes, 0));
+            Shader.SetGlobalTexture(ArenaMaskTex, _arenaMask);
+            Shader.SetGlobalTexture(ArenaExtraTex, _arenaExtra);
+            Shader.SetGlobalVector(ArenaExtraParams, new Vector4(_arenaExtra ? 1f : 0f, 32f, 128f, 0f));
+            Shader.SetGlobalFloat(ArenaSdfRange, ArenaSdfRangeM);
         }
 
         private void RefreshFrame(CesiumGeoreference geo)
@@ -556,7 +658,7 @@ namespace LiftoffPassthru
             _fitRevision = revision;
             _refit = false;
             bool firstReady = !Ready;
-            Ready = true;
+            _packReady = Ready = true;
             if (firstReady && !UiTourRunner.Active && Mode == GreeneryMode.Original && ArenaDebugConfig.Mode != ArenaMode.Off)
                 ApplyArenaMode();
             _stats.anchors = n;
@@ -565,7 +667,7 @@ namespace LiftoffPassthru
             _stats.mad = mad;
             if (candidate != _stats.datumOffset)
             {
-                _stats.datumOffset = candidate;
+                _packDatum = _stats.datumOffset = candidate;
                 Reproject();
             }
             if (now >= _nextLog && (FlightCamera.ViewerDiagnostics || UiTourRunner.Active))
@@ -627,12 +729,10 @@ namespace LiftoffPassthru
             if (r16) _height.LoadRawTextureData(heights);
             else _height.SetPixelData(normalized, 0);
             _height.Apply(false, true);
-            Shader.SetGlobalTexture(MaskTex, _mask);
-            Shader.SetGlobalTexture(HeightTex, _height);
-            Shader.SetGlobalVector(Grid, new Vector4(1f / _pack.Size, MaskRes, DemRes, 0));
             if (!IsArenaPack) _floor = BuildFloor(false);
             BuildPlants(reader);
             if (IsArenaPack) PrepareArena(reader);
+            BindPackGlobals();
             Require(reader.BaseStream.Position == raw.Length, "Unexpected GRPK record length");
             _readyText = (IsArenaPack ? BuildingCount.ToString("N0", CultureInfo.InvariantCulture) + " bldgs · " : "")
                 + _pack.Trees.ToString("N0", CultureInfo.InvariantCulture) + " trees";
@@ -652,7 +752,17 @@ namespace LiftoffPassthru
             }
             _foliage.SetPlants(inputs, _pack.Size, _fitted);
 
-            // Bound the work even for packs with little or no lawn.
+            if (IsArenaPack && _pack.ArenaMask != null)
+            {
+                _foliage.SetGrassTufts(FoliageLibrary.GenerateParkGrass(_pack.Mask, _pack.ArenaMask, _pack.Dem,
+                    MaskRes, DemRes, _pack.Size, IsArenaPack), _fitted);
+                return;
+            }
+            _foliage.SetGrassTufts(SampleLawnGrass(), _fitted);
+        }
+
+        private FoliagePlantInput[] SampleLawnGrass()
+        {
             var grassInputs = new FoliagePlantInput[5000];
             uint state = 1;
             int tufts = 0;
@@ -665,7 +775,7 @@ namespace LiftoffPassthru
                 grassInputs[tufts++] = new FoliagePlantInput(p, height, height, p.y, state, false);
             }
             Array.Resize(ref grassInputs, tufts);
-            _foliage.SetGrassTufts(grassInputs, _fitted);
+            return grassInputs;
         }
 
         private void PrepareArena(BinaryReader reader)
@@ -719,10 +829,6 @@ namespace LiftoffPassthru
             }
             _arenaMask = Upload(_pack.ArenaMask);
             _arenaExtra = hasExtra ? Upload(_pack.ArenaExtraMask) : null;
-            Shader.SetGlobalTexture(ArenaMaskTex, _arenaMask);
-            Shader.SetGlobalTexture(ArenaExtraTex, _arenaExtra);
-            Shader.SetGlobalVector(ArenaExtraParams, new Vector4(hasExtra ? 1f : 0f, 32f, 128f, 0f));
-            Shader.SetGlobalFloat(ArenaSdfRange, range);
             var shader = Shader.Find("Liftoff/ArenaTerrain");
             Require(shader && shader.isSupported, "Missing arena terrain shader");
             _terrain = Own(new Material(shader));
@@ -741,8 +847,9 @@ namespace LiftoffPassthru
                 Vector3 p = _pack.Point(t.U, t.V, _pack.Sample(t.U, t.V));
                 return ArenaTreeCollider.FromTree(p.x, p.z, p.y, t.RadiusM, t.HeightM);
             });
-            ArenaCollisionProvider.SetSnapshot(new ArenaCollisionSnapshot(_pack.Id, _pack.Size, DemRes, MaskRes,
-                _pack.SdfRange, _pack.Dem, _pack.ArenaMask, _pack.Buildings, treeColliders));
+            _packSnapshot = new ArenaCollisionSnapshot(_pack.Id, _pack.Size, DemRes, MaskRes,
+                _pack.SdfRange, _pack.Dem, _pack.ArenaMask, _pack.Buildings, treeColliders);
+            ArenaCollisionProvider.SetSnapshot(_packSnapshot);
         }
 
         private void ReadRoads(BinaryReader reader)
@@ -1031,7 +1138,7 @@ namespace LiftoffPassthru
 
         private void Reproject()
         {
-            _fitted = _frame.ToWorld * Matrix4x4.Translate(Vector3.up * _stats.datumOffset);
+            _fitted = _frame.ToWorld * Matrix4x4.Translate(Vector3.up * _packDatum);
             if (_cells == null) return;
             foreach (var cell in _cells) if (cell != null) Project(cell);
             _foliage?.Reproject(_fitted);
@@ -1075,7 +1182,7 @@ namespace LiftoffPassthru
             int mx = Mathf.FloorToInt(u * (MaskRes - 1) + .5f), mz = Mathf.FloorToInt(v * (MaskRes - 1) + .5f);
             if (_pack.Mask[4 * (mz * MaskRes + mx) + 1] == 128) return false;
             int pixel = 4 * (mz * MaskRes + mx);
-            if (IsArenaPack && (_pack.ArenaMask[pixel] >= 128 || _pack.ArenaMask[pixel + 1] < 141)) return false;
+            if (_pack.IsArena && (_pack.ArenaMask[pixel] >= 128 || _pack.ArenaMask[pixel + 1] < 141)) return false;
             return true;
         }
 

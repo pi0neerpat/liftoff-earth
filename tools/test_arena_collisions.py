@@ -57,6 +57,13 @@ class ArenaContracts(unittest.TestCase):
                       "_arena.TrimFiltered(_listed)", "_arena.TryGetSyntheticPayload(", "_arena.HasSyntheticKey("):
             self.assertIn(token, STREAM)
 
+    def test_partial_atlas_ground(self):
+        self.assertIn("Fitted = region.CollisionFrame", PROVIDER)
+        self.assertIn("3 * Cell(northM) + Cell(eastM)", PROVIDER)
+        self.assertIn("if (!Snapshot.ContainsRegionXZ((xs[x] + xs[x + 1])", PROVIDER)
+        self.assertIn("if (_chunks[id] == null) continue;", PROVIDER)
+        self.assertIn("TileOverlap.Inside && _arena.Snapshot.FullyLoaded", STREAM)
+
     def test_ground_path(self):
         ground = STREAM.split("private bool ComputeGroundReady(", 1)[1].split("private void AddTilesNear", 1)[0]
         self.assertLess(ground.index("ContainsRegionXZ"), ground.index("NearestTile("))

@@ -260,6 +260,7 @@ namespace LiftoffPassthru
 
         readonly Mesh[] meshes;
         readonly List<Instance>[] groups = new List<Instance>[6];
+        readonly List<int> casters = new List<int>();
         readonly Material material, shadowMat;
         readonly Mesh shadowQuad = ShadowQuad();
         readonly MaterialPropertyBlock block = new MaterialPropertyBlock();
@@ -428,27 +429,39 @@ namespace LiftoffPassthru
             bool shadows = ArenaDebugConfig.ShadowQualityLevel > 0;
             bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
             Vector3 eye = camera.transform.position;
+            Vector3 camFwd = camera.transform.forward;
             int calls = 0;
             for (int kind = 0; kind < groups.Length; kind++)
-            for (int tier = 0; tier < (shadows ? 2 : 1); tier++)
             {
+                var group = groups[kind];
+                float limit = kind switch { 0 => 320f, 1 => 150f, 2 => 160f, _ => 280f };
+                bool canCast = shadows && (kind == 0 || kind >= 3);
                 int count = 0;
-                float limit = kind == 0 ? 520 : 420;
-                bool cast = shadows && tier == 0;
-                foreach (var item in groups[kind])
+                casters.Clear();
+                for (int i = 0; i < group.Count; i++)
                 {
-                    Matrix4x4 m = fitted*item.Matrix;
-                    float d = (m.MultiplyPoint3x4(Vector3.zero)-eye).sqrMagnitude;
-                    if (d > limit*limit || (shadows && (d <= 160*160) != cast)) continue;
+                    var item = group[i];
+                    Vector3 delta = fitted.MultiplyPoint3x4(item.Matrix.GetColumn(3)) - eye;
+                    float d = delta.sqrMagnitude;
+                    if (d > limit * limit || Vector3.Dot(delta, camFwd) < -10f) continue;
+                    if (canCast && d <= 65f * 65f) casters.Add(i);
+                    else Add(item, false);
+                }
+                if (count > 0) calls += Flush(kind,count,camera,false,shadows);
+                count = 0;
+                foreach (int i in casters) Add(group[i], true);
+                if (count > 0) calls += Flush(kind,count,camera,true,shadows);
+
+                void Add(in Instance item, bool cast)
+                {
                     Color color = linear ? item.Color.linear : item.Color;
                     color.a = 1f;
                     shadowMatrices[count] = fitted*item.Shadow.Matrix;
                     shadowColors[count] = new Vector4(0,0,0,item.Shadow.Alpha);
-                    matrices[count] = m;
+                    matrices[count] = fitted*item.Matrix;
                     colors[count++] = color;
                     if (count == Limit) { calls += Flush(kind,count,camera,cast,shadows); count = 0; }
                 }
-                if (count > 0) calls += Flush(kind,count,camera,cast,shadows);
             }
             return calls;
         }
