@@ -328,7 +328,7 @@ namespace LiftoffPassthru
             Color nightTint = new Color(0.43f, 0.61f, 0.88f);
             Color sunTint = Color.Lerp(Color.white, warm, twilight);
             float terrainCloudShade, haze = 0f, fogStart, fogEnd;
-            float cloudCoverage = 0f, cloudSoftness = 0.28f;
+            float cloudCoverage = 0f, cloudSoftness = 0.13f;
             Color cloudLight = new Color(1.0f, 0.96f, 0.88f);
             Color cloudShadow = new Color(0.57f, 0.64f, 0.74f);
             switch (Sky)
@@ -338,7 +338,7 @@ namespace LiftoffPassthru
                     break;
                 case SkyPreset.Overcast:
                     terrainCloudShade = 0.30f; fogStart = 320f; fogEnd = 1550f;
-                    cloudCoverage = 0.85f; cloudSoftness = 0.32f;
+                    cloudCoverage = 0.85f; cloudSoftness = 0.23f;
                     cloudLight = new Color(0.92f, 0.94f, 0.98f);
                     cloudShadow = new Color(0.40f, 0.46f, 0.55f);
                     break;

@@ -100,7 +100,6 @@ Shader "Liftoff/ArenaPostProcess"
             float2 axis;
             sincos(noise * 6.2831853, axis.y, axis.x);
             float obscurance = 0.0;
-            const float sampleCount = 4.0;
             [unroll]
             for (int k = 0; k < 4; ++k)
             {
@@ -112,8 +111,8 @@ Shader "Liftoff/ArenaPostProcess"
                 axis = float2(-axis.y, axis.x);
             }
             float fade = 1.0 - smoothstep(55.0, 90.0, z);
-            float ao = saturate(1.0 - 0.85 * (obscurance / sampleCount) * fade);
-            return max(0.25h, (half)ao);
+            half ao = max(0.30h, saturate(1.0h - 1.35h * ((half)obscurance / 4.0h) * (half)fade));
+            return ao;
         }
 
         float depthWeight(float z, float other)
@@ -157,7 +156,7 @@ Shader "Liftoff/ArenaPostProcess"
                        + karis(i.uv + float2(d.x, -d.y)) + karis(i.uv + float2(-d.x, d.y));
             half3 c = taps.rgb / taps.a;
             half brightness = max(c.r, max(c.g, c.b));
-            const half threshold = 1.05h, knee = 0.45h;
+            const half threshold = 0.95h, knee = 0.45h;
             half soft = clamp(brightness - threshold + knee, 0.0h, 2.0h * knee);
             soft = soft * soft / (4.0h * knee);
             half scale = max(soft, brightness - threshold) / max(brightness, 0.0001h);
@@ -227,19 +226,19 @@ Shader "Liftoff/ArenaPostProcess"
                 {
                     half ao = upsampleAO(uv, z);
                     half luma = dot(col, half3(0.2126h, 0.7152h, 0.0722h));
-                    half ambient = lerp(0.45h, 1.0h, 1.0h - smoothstep(0.35h, 1.8h, luma));
+                    half ambient = lerp(0.68h, 1.0h, 1.0h - smoothstep(0.5h, 2.2h, luma));
                     half3 ambientSky = dot(_ArenaAmbientSky.rgb, half3(1.0h, 1.0h, 1.0h)) > 1e-4h
                         ? _ArenaAmbientSky.rgb
                         : _ArenaSkyColor.rgb;
                     half3 skyFill = 0.14h * saturate(ambientSky);
-                    col *= 1.0h - (1.0h - skyFill) * (ambient * (1.0h - ao) * 0.85h);
+                    col *= 1.0h - (1.0h - skyFill) * (ambient * (1.0h - ao) * 0.92h);
                 }
                 float3 worldRay = lerp(lerp(_ArenaCornerBL.xyz, _ArenaCornerBR.xyz, uv.x),
                                        lerp(_ArenaCornerTL.xyz, _ArenaCornerTR.xyz, uv.x), uv.y);
                 float3 worldPos = _WorldSpaceCameraPos + worldRay * linear01Depth;
                 col = ArenaApplyDirectionalHeightFog(col, worldPos, _WorldSpaceCameraPos, _EnvFogColor.rgb, _EnvFogParams);
             }
-            col += tex2D(_ArenaBloom, i.uv).rgb * 0.14h;
+            col += tex2D(_ArenaBloom, i.uv).rgb * 0.18h;
             if (_ArenaLightingFlags.x > 0.5)
             {
                 col = ArenaFilmic(col);

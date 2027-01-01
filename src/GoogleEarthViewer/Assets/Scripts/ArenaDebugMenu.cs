@@ -17,7 +17,8 @@ namespace LiftoffPassthru
         private int _index, _count;
         private float _nextRefresh;
         private string _perf;
-        private bool _open, _ready;
+        private bool _open, _ready, _awaitingProfilerSamples;
+        private ArenaMode _lastMode;
         private ProfilerRecorder _draws, _passes, _triangles;
         private Vector2 _scroll;
         private GUIStyle _panel, _title, _label, _button, _selected;
@@ -30,8 +31,10 @@ namespace LiftoffPassthru
             {
                 if (!_instance || _instance._open == value || (value && !_instance.isActiveAndEnabled)) return;
                 _instance._open = value;
+                _instance._awaitingProfilerSamples = value;
                 if (value)
                 {
+                    _instance.ResetFrameStats();
                     _instance._draws = StartCounter("Draw Calls Count");
                     _instance._passes = StartCounter("SetPass Calls Count");
                     _instance._triangles = StartCounter("Triangles Count");
@@ -43,12 +46,34 @@ namespace LiftoffPassthru
 
         internal static void Toggle() => Open = !Open;
 
+        internal static void RefreshNow()
+        {
+            if (_instance && _instance._open) _instance.Refresh();
+        }
+
         private void Awake()
         {
             if (_instance && _instance != this) { enabled = false; Destroy(this); return; }
             useGUILayout = false;
             _instance = this;
+            _lastMode = ArenaDebugConfig.Mode;
+            ArenaDebugConfig.OnChanged += OnChanged;
             Open = false;
+        }
+
+        private void OnChanged()
+        {
+            if (_lastMode == ArenaDebugConfig.Mode) return;
+            _lastMode = ArenaDebugConfig.Mode;
+            ResetFrameStats();
+        }
+
+        private void ResetFrameStats()
+        {
+            Array.Clear(_frames, 0, _frames.Length);
+            _index = 0;
+            _count = 0;
+            _nextRefresh = 0f;
         }
 
         private static ProfilerRecorder StartCounter(string name)
@@ -73,6 +98,7 @@ namespace LiftoffPassthru
         private void OnDestroy()
         {
             if (_instance != this) return;
+            ArenaDebugConfig.OnChanged -= OnChanged;
             Open = false;
             _instance = null;
             if (_background) Destroy(_background);
@@ -98,10 +124,13 @@ namespace LiftoffPassthru
             if (ready && !_ready && !UiTourRunner.Active) SyncMode();
             _ready = ready;
             if (!KeyPrompt.Active && !HomeMenu.Typing && Input.GetKeyDown(KeyCode.F8)) Toggle();
-            if (_open && Time.unscaledTime >= _nextRefresh) Refresh();
+            if (_open && (Time.unscaledTime >= _nextRefresh ||
+                (_awaitingProfilerSamples && _count > 0 && CountersReady))) Refresh();
         }
 
         private static bool HasSamples(ProfilerRecorder recorder) => recorder.Valid && recorder.Count > 0;
+
+        private bool CountersReady => HasSamples(_draws) && HasSamples(_passes) && HasSamples(_triangles);
 
         private float _perfHeight;
 
@@ -112,13 +141,14 @@ namespace LiftoffPassthru
             for (int i = 0; i < _count; i++) sum += _frames[i];
             Array.Copy(_frames, _sorted, _count);
             Array.Sort(_sorted, 0, _count);
-            float avg = sum / Mathf.Max(1, _count);
-            float p95 = _sorted[Mathf.Max(0, Mathf.CeilToInt(_count * 0.95f) - 1)];
+            float avg = _count == 0 ? 0f : sum / _count;
+            float p95 = _count == 0 ? 0f : _sorted[Mathf.CeilToInt(_count * 0.95f) - 1];
             _text.Clear();
             _text.AppendFormat("{0:0} FPS    avg {1:0.0} ms    p95 {2:0.0} ms\n", avg > 0 ? 1000f / avg : 0, avg, p95);
             _perfHeight = 60f;
-            if (HasSamples(_draws) && HasSamples(_passes) && HasSamples(_triangles))
+            if (CountersReady)
             {
+                if (_count > 0) _awaitingProfilerSamples = false;
                 _perfHeight = 94f;
                 _text.Append("Draw Calls  ").Append(_draws.LastValue).Append("     SetPass  ").Append(_passes.LastValue);
                 _text.Append("\nTriangles  ").Append(_triangles.LastValue).Append('\n');

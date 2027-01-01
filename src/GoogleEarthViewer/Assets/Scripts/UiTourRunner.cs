@@ -1257,7 +1257,11 @@ namespace LiftoffPassthru
 
                     BeginStep("fulton_debug_menu", "capture");
                     ArenaDebugMenu.Open = true;
-                    yield return Frames(3);
+                    float menuWarmupEnd = Time.realtimeSinceStartup + 0.35f;
+                    for (int menuFrames = 0; menuFrames < 20 || Time.realtimeSinceStartup < menuWarmupEnd; menuFrames++)
+                        yield return null;
+                    ArenaDebugMenu.RefreshNow();
+                    yield return null;
                     Require(_controls.ContainsKey("debug.menu.panel"), "F8 debug menu was not drawn.");
                     Rect panel = _controls["debug.menu.panel"];
                     Require(OnScreen(panel) && panel.yMax <= Screen.height - 72f * ViewerUi.Scale,
@@ -1462,13 +1466,22 @@ namespace LiftoffPassthru
             }
             Array.Sort(samples, 0, sampleCount);
             var stats = region.Stats;
+            int buildingCount = 0;
+            if (mode == GreeneryMode.ArenaModular)
+            {
+                var streamer = ArenaTileStreamer.Instance;
+                var snapshot = ArenaCollisionProvider.CurrentSnapshot;
+                buildingCount = ArenaDebugConfig.Phase3Streaming && streamer != null && streamer.StreamingActive &&
+                    snapshot != null && snapshot.PackId == streamer.CenterCoord.ResourcePath + "/" + streamer.LoadedMask
+                    ? snapshot.Buildings.Length : region.BuildingCount;
+            }
             var perf = new ArenaPerf
             {
                 mode = mode.ToString(), pose = pose, toggle = toggle, frames = sampleCount,
                 avgFrameMs = total / sampleCount, fps = 1000f * sampleCount / total,
                 p95FrameMs = samples[Mathf.CeilToInt(.95f * sampleCount) - 1],
                 treesDrawn = stats.treesDrawn, shrubsDrawn = stats.shrubsDrawn, grassDrawn = stats.grassDrawn,
-                buildings = mode == GreeneryMode.ArenaModular ? region.BuildingCount : 0, drawCalls = stats.drawCalls
+                buildings = buildingCount, drawCalls = stats.drawCalls
             };
             _report.arenaPerf.Add(perf);
             Debug.Log(FormattableString.Invariant(
