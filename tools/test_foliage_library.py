@@ -153,7 +153,8 @@ class FoliageTests(unittest.TestCase):
                     self.assertTrue(stream.eof and not stream.unused_data)
                     self.assertEqual(len(raw), size)
                     self.assertGreater(nv, 0)
-                    xyz = zip(*struct.iter_unpack("<3f", raw[:12*nv]))
+                    positions = list(struct.iter_unpack("<3f", raw[:12*nv]))
+                    xyz = zip(*positions)
                     bounds = [(min(axis), max(axis)) for axis in xyz]
                     self.assertAlmostEqual(bounds[1][0], root, delta=.05)
                     extents = [hi-lo for lo, hi in bounds]
@@ -174,16 +175,36 @@ class FoliageTests(unittest.TestCase):
                             self.assertLess(min(ao)/255, .65)
                             self.assertGreaterEqual(max(ao)/255, .90)
                     data = io.BytesIO(raw[52*nv:])
+                    triangles = {}
                     slots = []
                     for _ in range(groups):
                         slot, wide, n = struct.unpack("<BBi", data.read(6))
                         slots.append(slot)
+                        triangles[slot] = n // 3
                         self.assertIn(wide, (0, 1))
                         self.assertGreater(n, 0)
                         self.assertEqual(n % 3, 0)
                         indices = struct.unpack(f"<{n}{'I' if wide else 'H'}", data.read(n*(4 if wide else 2)))
                         self.assertLess(max(indices), nv)
                     self.assertCountEqual(slots, [2] if lod == 2 else [0, 1] if tree else [1])
+                    if tree and lod < 2:
+                        if lod == 0:
+                            self.assertTrue(2400 <= sum(triangles.values()) <= 3650, triangles)
+                        pairs, remainder = divmod(triangles[1], 8)
+                        self.assertEqual(remainder, 0)
+                        self.assertIn(pairs, range(52, 59) if lod else range(196, 201))
+                        uv = list(struct.iter_unpack("<2f", raw[40*nv:48*nv]))
+                        for i in range(nv - pairs*12, nv, 12):
+                            tiles = {(int(u*2), int(v*2)) for u, v in (uv[i], uv[i+6])}
+                            self.assertEqual(len(tiles), 2)
+                            # The bend from each end chord to its middle row is the cup normal.
+                            cups = []
+                            for j in (i, i+6):
+                                cup = [b - (a+c)/2 for a, b, c in zip(positions[j], positions[j+2], positions[j+4])]
+                                self.assertGreater(math.hypot(*cup), 0)
+                                cups.append(cup)
+                            dot = sum(a*b for a, b in zip(*cups))
+                            self.assertAlmostEqual(dot / (math.hypot(*cups[0])*math.hypot(*cups[1])), 0, delta=.0001)
                     self.assertEqual(data.read(), b"")
                 self.assertEqual(file.read(), b"")
 
@@ -215,9 +236,23 @@ class FoliageTests(unittest.TestCase):
         self.assertIn("clip(coverage - dither)", shader)
         self.assertIn("clip(dither - (1.0 + coverage))", shader)
 
+    def test_backfaces_and_shadows(self):
+        shader = (ASSETS / "Shaders/ArenaFoliage.shader").read_text()
+        self.assertNotRegex(shader, r"\bn\s*=\s*-\s*n\b")
+        self.assertIn("if (facing < 0) map.xy = -map.xy;", shader)
+        self.assertIn("tangent * map.x + bitangent * map.y + baseNormal * map.z", shader)
+        shadow = shader.split("float4 fragShadow", 1)[1].split("SHADOW_CASTER_FRAGMENT(i)", 1)[0]
+        self.assertIn("if (_IsBark <= 0.5) clip(tex2D(_MainTex, i.uv).a - _Cutoff);", shadow)
+        self.assertNotIn("ClipCoverage", shadow)
+
+    def test_no_card_twist(self):
+        foliage = (ROOT / "tools/build_foliage_library.py").read_text().split("def _foliage(", 1)[1]
+        self.assertNotRegex(foliage.split("def _model(", 1)[0], r"0?\.42\s*\*\s*u\b")
+
     def test_runtime(self):
         source = (ASSETS / "Scripts/FoliageLibrary.cs").read_text()
-        for token in ("GenerateParkGrass(", "lod == 0 && cast0", '"eucalyptus_coast"', "spec.impostor_norm",
+        for token in ("quality > 0 && distance < 68f", "!plant.Grass && quality >= 2 && distance < start01",
+                      "GenerateParkGrass(", "lod == 0 && cast0", '"eucalyptus_coast"', "spec.impostor_norm",
                       "start01 = plant.Tree ? 67", "end01 = plant.Tree ? 83",
                       "start12 = plant.Tree ? 158", "end12 = plant.Tree ? 182"):
             self.assertIn(token, source)
