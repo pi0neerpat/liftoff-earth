@@ -2,15 +2,15 @@
 
 These 1024 × 1024 JPEGs in `Assets/Resources/ArenaTextures/` are from [Poly Haven](https://polyhaven.com/). All seven assets are dedicated to the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Dimensions describe one texture repeat. Normal maps use OpenGL orientation.
 
-## [Asphalt 02](https://polyhaven.com/a/asphalt_02) (`asphalt_02`)
+## [Asphalt Pit Lane](https://polyhaven.com/a/asphalt_pit_lane) (`asphalt_pit_lane`)
 
-Rob Tuytel (All) · 3 × 3 m
+Dimitrios Savva (All) · 2 × 2 m
 
 | File and direct download | Bytes | SHA-256 |
 | --- | ---: | --- |
-| [asphalt_albedo.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_diff_1k.jpg) | 731707 | `1aa5ce99f58a625c71d48cfc3e68b65ca85ccb00f39e045c0a928608a0ea25ed` |
-| [asphalt_normal.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_nor_gl_1k.jpg) | 1240122 | `42a1c381b53204e83a982db2864479a30bc127bbdeebb1006f8ee51bff099df3` |
-| [asphalt_roughness.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_rough_1k.jpg) | 544032 | `70ba3edc65525eb4dc366cf010ca7ae0bd34e0251ff0225c2dad627a873d0712` |
+| [asphalt_albedo.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_pit_lane/asphalt_pit_lane_diff_1k.jpg) | 1015369 | `8aad5097f6de913aebc33f2b9b9271834b55c6942359955722db3196a9ce9bca` |
+| [asphalt_normal.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_pit_lane/asphalt_pit_lane_nor_gl_1k.jpg) | 1066208 | `a215356a1180664fbbf94076f3720a4620a1121e137780ce98059621bf8b444e` |
+| [asphalt_roughness.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_pit_lane/asphalt_pit_lane_rough_1k.jpg) | 443992 | `c6341db99340082f93b5f5252e9b0d320379d48783984618812feb238b940b67` |
 
 ## [Granular Concrete](https://polyhaven.com/a/granular_concrete) (`granular_concrete`)
 
@@ -22,25 +22,27 @@ Dario Barresi (Processing), Michael Jenkins (Photography) · 2.4 × 2.4 m
 | [curb_normal.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/granular_concrete/granular_concrete_nor_gl_1k.jpg) | 1234017 | `f1ebde28f46d5660d991c3b72fe9333c0fd0a966403ab1dadf5a9c7b16523806` |
 | [curb_roughness.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/granular_concrete/granular_concrete_rough_1k.jpg) | 392344 | `0935fe9620fca3e33356bd92cfab120549ce3a0bae1104736b952d427b74f2cc` |
 
-## [Grass Ground](https://polyhaven.com/a/grass_ground) (`grass_ground`)
+## [Sparse Grass](https://polyhaven.com/a/sparse_grass) (`sparse_grass`)
 
-Charlotte Baglioni (All) · 2.51 × 2.51 m
+Amal Kumar (All) · 2 × 2 m
 
-| File and direct download | Bytes | SHA-256 |
-| --- | ---: | --- |
-| [grass_albedo.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/grass_ground/grass_ground_diff_1k.jpg) | 876584 | `a79cc5ed65af0f80261b39a383b64a8c5272c5144d724deb43dbc29f0e4cd19b` |
-| [grass_normal.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/grass_ground/grass_ground_nor_gl_1k.jpg) | 1310516 | `7000e2ccd479bb7b66dcdf4faef7b47554324566886314ca620cbf03e274e826` |
-| [grass_roughness.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/grass_ground/grass_ground_rough_1k.jpg) | 328190 | `111341f948b7e073edf7ac6add8777e1bf10df8959400df3863243e89bbc8c08` |
-
-## [Gravelly Sand](https://polyhaven.com/a/gravelly_sand) (`gravelly_sand`)
-
-Dario Barresi (All) · 2.48 × 2.48 m
+The installed albedo was calibrated locally in ImageMagick for coastal California. The [original albedo](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/sparse_grass/sparse_grass_diff_1k.jpg) is 955945 bytes with SHA-256 `ae94f2b34597b9108eefd88217f55eccaec6d6b382e858a478ee92df90e66617`. The table records installed files.
 
 | File and direct download | Bytes | SHA-256 |
 | --- | ---: | --- |
-| [gravel_albedo.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/gravelly_sand/gravelly_sand_diff_1k.jpg) | 1062525 | `bc1624594ce807f04eaa023f6f9df93ffefd20904570cd46ca302b954ef80eec` |
-| [gravel_normal.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/gravelly_sand/gravelly_sand_nor_gl_1k.jpg) | 1387739 | `7ccb08525d46520a6d00262f4f73483b3569cc6cbc2908da069f033290d1c2f8` |
-| [gravel_roughness.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/gravelly_sand/gravelly_sand_rough_1k.jpg) | 419895 | `57188f62c17950f96a5f2b8ce11bc9776e2b5bff8eff5c903402d89553ba3654` |
+| [grass_albedo.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/sparse_grass/sparse_grass_diff_1k.jpg) | 482250 | `ddb50f4276a2a624c72cc39c0b08d0ad4a216c0df65bd06067853f290025f35f` |
+| [grass_normal.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/sparse_grass/sparse_grass_nor_gl_1k.jpg) | 1440314 | `1c840a24807346ddaaf94a5057aee4078fcec3a4cd84bfe45da7d3b480ef460b` |
+| [grass_roughness.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/sparse_grass/sparse_grass_rough_1k.jpg) | 463340 | `9ebe6d03a9551c17d1802835c92c1442acb8f5d38d4874ee8c37770f11c4bed1` |
+
+## [Floor Pebbles 01](https://polyhaven.com/a/floor_pebbles_01) (`floor_pebbles_01`)
+
+Rob Tuytel (All) · 3 × 3 m
+
+| File and direct download | Bytes | SHA-256 |
+| --- | ---: | --- |
+| [gravel_albedo.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/floor_pebbles_01/floor_pebbles_01_diff_1k.jpg) | 649770 | `975dbfbd4e855c517f7f945bef7d8ea55edc5a7a208f5c690a724c13269a3b0c` |
+| [gravel_normal.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/floor_pebbles_01/floor_pebbles_01_nor_gl_1k.jpg) | 1229861 | `4f6ee9d0370facf2ff8ca929008ebc3806ebf7b41f52605a09eb95e5f1a2fe3e` |
+| [gravel_roughness.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/floor_pebbles_01/floor_pebbles_01_rough_1k.jpg) | 447347 | `3db9aa082d8abab3ea59d90c377a9af30e0e43c7324e35160c8631fedf9085c3` |
 
 ## [Aerial Asphalt 01](https://polyhaven.com/a/aerial_asphalt_01) (`aerial_asphalt_01`)
 
@@ -51,22 +53,24 @@ Rob Tuytel (All) · 30 × 30 m
 | [macro_albedo.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/aerial_asphalt_01/aerial_asphalt_01_diff_1k.jpg) | 635143 | `28bfd71288b364f825e0feb750e487410422d80bf3c31d32da01cae3bf085b58` |
 | [macro_roughness.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/aerial_asphalt_01/aerial_asphalt_01_rough_1k.jpg) | 312445 | `19ca745417e36a1cd1114411801933b3144a351d1409d0d9caa1046b9a20c0ec` |
 
-## [Concrete Pavement](https://polyhaven.com/a/concrete_pavement) (`concrete_pavement`)
+## [Gravel Concrete 03](https://polyhaven.com/a/gravel_concrete_03) (`gravel_concrete_03`)
 
-Charlotte Baglioni (All) · 1.8 × 1.8 m
-
-| File and direct download | Bytes | SHA-256 |
-| --- | ---: | --- |
-| [sidewalk_albedo.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/concrete_pavement/concrete_pavement_diff_1k.jpg) | 926197 | `70d3ff969a7421c7ae057b5d16386d11f5e59c6740db643352e1039413f419c4` |
-| [sidewalk_normal.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/concrete_pavement/concrete_pavement_nor_gl_1k.jpg) | 1184345 | `a5009e409ff0f7b2d19e1316fe5e2b2b4f28e4a6b79990a664be69d4e8a0e690` |
-| [sidewalk_roughness.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/concrete_pavement/concrete_pavement_rough_1k.jpg) | 475799 | `99f81099af07b009134b6a81bf0f95ab16da09c57156cc2ed534975664a68533` |
-
-## [Forest Ground 01](https://polyhaven.com/a/forrest_ground_01) (`forrest_ground_01`)
-
-Rob Tuytel (All) · 2 × 2 m
+Charlotte Baglioni (All) · 2.1 × 2.1 m
 
 | File and direct download | Bytes | SHA-256 |
 | --- | ---: | --- |
-| [woodland_albedo.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/forrest_ground_01/forrest_ground_01_diff_1k.jpg) | 833711 | `3dd6875cb3908e022a3c45ebbffa5e84c670ff2691fbbb6dc9ea4bff88523800` |
-| [woodland_normal.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/forrest_ground_01/forrest_ground_01_nor_gl_1k.jpg) | 1428763 | `32528a7cdee962cc0b248ee4023a74d0df175737ea90e1eb425122351e0bdab4` |
-| [woodland_roughness.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/forrest_ground_01/forrest_ground_01_rough_1k.jpg) | 257165 | `30d8b56a03d7b12da16f58011b675662a40e58e1cdc768119a5f03968140058c` |
+| [sidewalk_albedo.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/gravel_concrete_03/gravel_concrete_03_diff_1k.jpg) | 858933 | `ba89e69d3eaf9e4568d5ae62171f042d1ca20f8b500e1d7ff293a99fb4e7cb8d` |
+| [sidewalk_normal.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/gravel_concrete_03/gravel_concrete_03_nor_gl_1k.jpg) | 790467 | `a2340aa024cd6c0cf8779eddabcf859effd52303073848225e654d106279accc` |
+| [sidewalk_roughness.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/gravel_concrete_03/gravel_concrete_03_rough_1k.jpg) | 355734 | `e285f57403a21a39ee5ee00eb91e01dc1de43b2601f5fcec1e5a247f40a6f603` |
+
+## [Forest Ground 06](https://polyhaven.com/a/forest_ground_06) (`forest_ground_06`)
+
+Charlotte Baglioni (All) · 2.11 × 2.11 m
+
+The installed albedo was calibrated locally in ImageMagick for coastal California. The [original albedo](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/forest_ground_06/forest_ground_06_diff_1k.jpg) is 851532 bytes with SHA-256 `2bcfe6e3de263e50c236b1e7db09b674a4385e79f8906c94dce4c9d10afa7e18`. The table records installed files.
+
+| File and direct download | Bytes | SHA-256 |
+| --- | ---: | --- |
+| [woodland_albedo.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/forest_ground_06/forest_ground_06_diff_1k.jpg) | 304899 | `2bb7ff71293f760dfd24d5f408864eea809fc4865396c6f57bad3696a0633e42` |
+| [woodland_normal.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/forest_ground_06/forest_ground_06_nor_gl_1k.jpg) | 1392106 | `73d28252b149b46c9274b3da84d2ffb6b7749ad9e2cf1c73906811dd90643822` |
+| [woodland_roughness.jpg](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/forest_ground_06/forest_ground_06_rough_1k.jpg) | 745145 | `7eae1a43d6aaf62d5cfa421588348da44deffcbe7bdfe61ed758aef7a57a036e` |
