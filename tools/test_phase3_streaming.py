@@ -255,8 +255,14 @@ class ViewerContracts(unittest.TestCase):
             self.assertIn(token, region)
         self.assertEqual(region.count("_streamer.BuildCollisionSnapshot()"), 1)
         west = tour.split('const string west = "sf_multitile_west"', 1)[1].split("yield return CaptureSettledArena", 1)[0]
-        self.assertIn("Time.realtimeSinceStartup + 6f", west)
-        self.assertIn("!ArenaTileStreamer.Instance.ReadyForFocus", west)
+        self.assertIn("Mathf.Min(maxSeconds, Mathf.Max(0f, RemainingSeconds))", tour)
+        self.assertIn("!ArenaTileStreamer.Instance.ReadyForFocus", tour)
+        inspect = tour.split("IEnumerator Inspect(", 1)[1].split("yield return CaptureSettledArena", 1)[0]
+        wait = "yield return WaitForStreamerReady(10f);"
+        self.assertIn(f"{wait} yield return WaitForMapFullyLoaded(Mathf.Min(28f, RemainingSeconds)); {wait}",
+                      " ".join(inspect.split()))
+        self.assertIn("yield return WaitForMapFullyLoaded(westTimeout); " + wait, " ".join(west.split()))
+        self.assertTrue(west.rstrip().endswith(wait))
         self.assertIn("File.Replace(temp, path, null)", tour)
 
     def test_tile_draw_culling(self):

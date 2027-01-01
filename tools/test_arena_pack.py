@@ -182,24 +182,20 @@ class ArenaTests(unittest.TestCase):
             self.assertIn(token, runtime)
         for token in ("sampler2D _ArenaExtraTex", "float4 _ArenaExtraParams",
                       "bool GreeneryStrictGreen(float3 albedo)", "LinearToGammaSpace(saturate(albedo))",
-                      "exg >= 0.06 && c.g >= max(c.r, c.b) * 1.02", "bool shouldClip = false",
-                      "surface = floor(ArenaMaskPoint(uv).r * 255.0 + 0.5)",
+                      "exg >= 0.06 && c.g >= max(c.r, c.b) * 1.02",
                       "chmDilated = hasExtra ? arenaExtra.r * _ArenaExtraParams.y : chm",
                       "ny = abs(worldN.y)", "strictGreen = GreeneryStrictGreen(albedo)",
-                      "abs(surface - 216.0) < 0.5", "abs(surface - 176.0) < 0.5", "surface <= 128.5",
-                      "surface >= 236.0", "(ny <= 0.55) && (dh > 0.45)"):
+                      "if (arenaFade <= 0.0) return;"):
             self.assertIn(token, common)
         strict = common.split("bool GreeneryStrictGreen(", 1)[1].split("void GreeneryClip(", 1)[0]
         self.assertIn("#ifndef UNITY_COLORSPACE_GAMMA", strict)
         self.assertIn("2.0 * c.g - c.r - c.b", strict)
-        high, low = common.split("if (dh > 2.4)", 1)[1].split("else", 1)
-        self.assertIn("chmDilated >= 2.0 && d_bldg > 1.8 && strictGreen", high)
-        self.assertIn("chmDilated >= 2.0 && d_bldg > 4.5 && surface < 128.0", high)
-        for rule in ("isRoad && d_bldg > 1.2 && dh <= 2.3",
-                     "isGroundOrSidewalk && d_bldg > 1.2 && !isVerticalWall && (dh <= 0.45 || (ny > 0.65 && dh <= 1.25))",
-                     "chmDilated >= 2.0 && d_bldg > 2.2 && dh > 0.4",
-                     "chmDilated >= 2.0 && d_bldg > 0.8 && d_bldg <= 2.2 && dh > 0.4 && strictGreen"):
-            self.assertIn(f"if ({rule}) shouldClip = true;", " ".join(low.split()))
+        self.assertIn("if (d_bldg > 2.5) { shouldClip = true; } else if (d_bldg > 0.35) { "
+                      "bool isVerticalWall = (ny <= 0.55) && (dh > 0.45); "
+                      "bool flatShelf = (dh <= 1.6 && ny > 0.60) || (dh <= 0.45); "
+                      "bool overhangGreen = (chmDilated >= 2.0 && strictGreen) || (dh > 2.0 && strictGreen); "
+                      "shouldClip = (!isVerticalWall && flatShelf) || overhangGreen; } "
+                      "else { shouldClip = false; }", " ".join(common.split()))
         for obsolete in ("GreeneryHaloFoliage", "bark", "allowDark", "overhangAboveRoof", "expectedRoofH"):
             self.assertNotIn(obsolete, common)
 
@@ -216,6 +212,8 @@ class ArenaTests(unittest.TestCase):
                       "roof ? 128 : 1024", "cell >= 8", "TextureFormat.RGBA32",
                       "top - 0.52f", "top + 0.08f", "grade + 3.25f", "length >= 4.6f",
                       "grade + 3.35f", "roof - 0.40f", "0.42f", "0.12f", "0.36f",
+                      "else if (length >= 4.0f)", "Wall(a, b, grade, plinthTop, 4,",
+                      "Wall(a, b, plinthTop, roof, mode, 255, 255, left, bays, 1f, stories + 1f)",
                       "Belt(a, b, outward, belt)", "Projection(l, r, depth", "underside: true",
                       "half += Vector2.one * 0.8f", "Mathf.Abs(Cross(edge, a))", "inside = !inside",
                       "if (!FitsRoof(v, p, half)) continue", "penthouse ? 3 : skylight ? 2 : 5",

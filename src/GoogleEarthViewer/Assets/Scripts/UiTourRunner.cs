@@ -1123,7 +1123,7 @@ namespace LiftoffPassthru
                 if (arena)
                 {
                     yield return CaptureFultonViews(region);
-                    WriteReport();
+                    if (!_fultonOnly && !_arenaSweep) WriteReport("report_fulton.json");
                 }
                 else yield return CaptureParkViews(home, region);
             }
@@ -1277,19 +1277,29 @@ namespace LiftoffPassthru
                 ArenaDebugConfig.Phase3Streaming = streaming;
                 ArenaDebugConfig.Mode = ArenaMode.ArenaHybrid;
                 region.SetMode(GreeneryMode.ArenaHybrid);
+                IEnumerator WaitForStreamerReady(float maxSeconds = 10f)
+                {
+                    float deadline = Time.realtimeSinceStartup + Mathf.Min(maxSeconds, Mathf.Max(0f, RemainingSeconds));
+                    while (ArenaDebugConfig.Phase3Streaming && ArenaTileStreamer.Instance &&
+                        !ArenaTileStreamer.Instance.ReadyForFocus && Time.realtimeSinceStartup < deadline)
+                        yield return null;
+                }
+
                 IEnumerator Inspect(string name, GreeneryPose view)
                 {
                     BeginStep(name, "capture");
                     _greeneryPose = view;
                     yield return null;
+                    yield return WaitForStreamerReady(10f);
                     yield return WaitForMapFullyLoaded(Mathf.Min(28f, RemainingSeconds));
+                    yield return WaitForStreamerReady(10f);
                     yield return CaptureSettledArena(region, GreeneryMode.ArenaHybrid, name);
                 }
 
-                yield return Inspect("fulton_bldg_n", FultonAimPose(region, -12f, 7.5f, 340f, -12f, 5f, 300f, 66f));
-                yield return Inspect("fulton_bldg_e", FultonAimPose(region, 36f, 7.5f, 185f, -4f, 5f, 185f, 66f));
-                yield return Inspect("fulton_bldg_s", FultonAimPose(region, -12f, 7.5f, 128f, -12f, 5f, 168f, 66f));
-                yield return Inspect("fulton_bldg_w", FultonAimPose(region, -60f, 7.5f, 185f, -20f, 5f, 185f, 66f));
+                yield return Inspect("fulton_bldg_n", FultonAimPose(region, -18f, 8.5f, 340f, -18f, 6f, 300f, 66f));
+                yield return Inspect("fulton_bldg_e", FultonAimPose(region, 36f, 8.5f, 185f, -4f, 6f, 185f, 66f));
+                yield return Inspect("fulton_bldg_s", FultonAimPose(region, -18f, 8.5f, 132f, -18f, 6f, 168f, 66f));
+                yield return Inspect("fulton_bldg_w", FultonAimPose(region, -60f, 8.5f, 185f, -20f, 6f, 185f, 66f));
 
                 const float dx = -0.70710678f, dz = 0.70710678f;
                 foreach (var (name, d, eyeY) in new[]
@@ -1303,19 +1313,35 @@ namespace LiftoffPassthru
                 const string west = "sf_multitile_west";
                 BeginStep(west, "capture");
                 // Outside the current pack, use the clamped DEM for warmup and as a fallback.
-                float westEdgeDem = region.SampleArenaDem(-750f, 132f);
-                var eye = new Vector3(-750f, westEdgeDem + 18f, 132f);
-                var aim = new Vector3(-685f, westEdgeDem + 6f, 140f);
+                float westEdgeDem = region.SampleArenaDem(-750f, 88f);
+                var eye = new Vector3(-750f, westEdgeDem + 18f, 88f);
+                var aim = new Vector3(-685f, westEdgeDem + 6f, 92f);
                 _greeneryPose = new GreeneryPose(eye, aim, 66f);
                 yield return null;
                 float westTimeout = Mathf.Min(45f, RemainingSeconds);
                 float westDeadline = Time.realtimeSinceStartup + westTimeout;
                 yield return WaitForMapFullyLoaded(westTimeout);
+                yield return WaitForStreamerReady(10f);
                 var frame = region.FittedRegionToWorld;
                 var inverse = frame.inverse;
                 var worldEye = frame.MultiplyPoint3x4(eye);
                 var worldAim = frame.MultiplyPoint3x4(aim);
-                if (WorldTiles.GroundAt(worldEye.x, worldEye.z, out float groundY, out _, float.MaxValue, mainOnly: true))
+                var streamer = ArenaTileStreamer.Instance;
+                if (ArenaDebugConfig.Phase3Streaming && streamer != null && streamer.StreamingActive)
+                {
+                    // The streamed atlas can recenter independently of the tour's fitted pack.
+                    var streamFrame = streamer.FittedRegionToWorld;
+                    var streamInverse = streamFrame.inverse;
+                    var sEye = streamInverse.MultiplyPoint3x4(worldEye);
+                    var sAim = streamInverse.MultiplyPoint3x4(worldAim);
+                    sEye.y = streamer.SampleArenaDem(sEye.x, sEye.z);
+                    sAim.y = streamer.SampleArenaDem(sAim.x, sAim.z);
+                    float localEyeDem = inverse.MultiplyPoint3x4(streamFrame.MultiplyPoint3x4(sEye)).y;
+                    float localAimDem = inverse.MultiplyPoint3x4(streamFrame.MultiplyPoint3x4(sAim)).y;
+                    eye.y = localEyeDem + 5f;
+                    aim.y = localAimDem + 6f;
+                }
+                else if (WorldTiles.GroundAt(worldEye.x, worldEye.z, out float groundY, out _, float.MaxValue, mainOnly: true))
                 {
                     float localEyeGround = inverse.MultiplyPoint3x4(new Vector3(worldEye.x, groundY, worldEye.z)).y;
                     eye.y = localEyeGround + 5f;
@@ -1335,12 +1361,7 @@ namespace LiftoffPassthru
                 _greeneryPose = new GreeneryPose(eye, aim, 66f);
                 yield return null;
                 yield return WaitForMapFullyLoaded(Mathf.Max(10f, Mathf.Min(18f, westDeadline - Time.realtimeSinceStartup)));
-                if (ArenaDebugConfig.Phase3Streaming && ArenaTileStreamer.Instance != null)
-                {
-                    float uploadDeadline = Time.realtimeSinceStartup + 6f;
-                    while (ArenaTileStreamer.Instance && !ArenaTileStreamer.Instance.ReadyForFocus &&
-                        Time.realtimeSinceStartup < uploadDeadline) yield return null;
-                }
+                yield return WaitForStreamerReady(10f);
                 yield return CaptureSettledArena(region, GreeneryMode.ArenaHybrid, west);
             }
             finally
@@ -1993,7 +2014,7 @@ namespace LiftoffPassthru
             yield return Frames(2);
         }
 
-        private void WriteReport()
+        private void WriteReport(string filename = "report.json")
         {
             _report.passed = _report.exceptions.Count == 0 && _report.steps.TrueForAll(step => step.passed || step.skipped);
             var camera = Camera.main;
@@ -2007,7 +2028,7 @@ namespace LiftoffPassthru
             Debug.Log(FormattableString.Invariant($"UI tour display: screen={_report.width}x{_report.height} mode={_report.fullScreenMode} dpi={_report.dpi:0.##} camera={_report.cameraPixelWidth}x{_report.cameraPixelHeight} allowHDR={_report.cameraAllowHDR}"));
             try
             {
-                string path = Path.Combine(_outDir, "report.json");
+                string path = Path.Combine(_outDir, filename);
                 string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try
                 {

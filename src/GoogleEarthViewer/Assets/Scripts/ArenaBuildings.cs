@@ -252,8 +252,17 @@ namespace LiftoffPassthru
                         Wall(a, b, belt, roof, 0, 255, 255, left, bays, 1, stories);
                         Belt(a, b, outward, belt);
                     }
+                    else if (length >= 4.0f)
+                        Wall(a, b, grade, roof, 0, 255, 255, left, bays, 0, stories);
                     else
-                        Wall(a, b, grade, roof, length < 1.1f ? 3 : 0, 255, 255, left, bays, 0, stories);
+                    {
+                        // Bay facets and narrow returns skip the garage and storefront atlas cells.
+                        float plinthTop = roof - grade > 1.5f ? Mathf.Min(grade + 0.72f, roof - 0.5f) : grade;
+                        if (plinthTop > grade)
+                            Wall(a, b, grade, plinthTop, 4, 190, 232, 0, length, 0f, plinthTop - grade);
+                        int mode = length < 1.1f ? 3 : 0;
+                        Wall(a, b, plinthTop, roof, mode, 255, 255, left, bays, 1f, stories + 1f);
+                    }
 
                     Vector2 outerA = Offset(v, i, cornice), outerB = Offset(v, j, cornice);
                     Vector2 innerA = Offset(v, i, -0.18f), innerB = Offset(v, j, -0.18f);
@@ -363,7 +372,7 @@ namespace LiftoffPassthru
             var trim = Trim[style];
             var shade = new Color32(78,72,66,0);
             int sky = y / 12;
-            var glass = new Color32((byte)(22 + sky), (byte)(32 + sky), (byte)(43 + sky), 255);
+            var glass = new Color32((byte)(34 + sky), (byte)(46 + sky), (byte)(58 + sky), 255);
             if (y >= 244) return y < 248 ? shade : trim;
             if (street && y < 203 && x >= 18 && x < 238)
             {

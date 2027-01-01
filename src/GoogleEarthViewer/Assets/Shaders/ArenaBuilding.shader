@@ -98,7 +98,7 @@ Shader "Liftoff/ArenaBuilding"
                     else if (i.uv.w < 4.5)
                     {
                         float joint = smoothstep(0.0, 0.06, frac(uv.y * 2.5));
-                        wall = half3(0.52, 0.51, 0.48) * lerp(0.88h, 1.0h, joint);
+                        wall = half3(0.58, 0.56, 0.52) * lerp(0.88h, 1.0h, joint);
                     }
                     else
                     {
@@ -121,6 +121,10 @@ Shader "Liftoff/ArenaBuilding"
                         + ArenaNightFill(_EnvNightAmount) + ArenaHeadlight(i.worldPos);
                     half roughness = lerp(0.84h, 0.14h, paint.a);
                     half3 color = paint.rgb * i.color.a * lighting;
+                    float3 refl = reflect(-view, n);
+                    half3 skyRefl = ArenaEvalHemisphere(refl);
+                    half fresnel = 0.14h + 0.86h * pow(max(1e-5, 1.0 - saturate(dot(n, view))), 4.0);
+                    color = lerp(color, skyRefl * (_EnvTint.rgb * _EnvExposure * 0.72h), paint.a * fresnel * 0.65h);
                     color += ArenaEvalSkyIbl(n, view, roughness) * (0.45h * paint.a);
                     if (paint.a > 0.5 && dot(n, _ArenaSunDir.xyz) > 0.0)
                     {
